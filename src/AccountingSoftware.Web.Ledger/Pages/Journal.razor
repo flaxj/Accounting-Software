@@ -1,0 +1,105 @@
+@page "/ledger/journal"
+@inherits BookComponentBase
+
+<PageTitle>General journal</PageTitle>
+<LedgerStyles />
+<PageHeader Title="General journal" Subtitle="Every transaction of the book with all of its splits"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("General journal") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="New"><Icon Name="plus" /> New transaction</button>
+        <a class="btn" href="/ledger/find"><Icon Name="search" /> Find</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        <div class="card no-print">
+            <div class="lg-toolbar" role="toolbar" aria-label="Journal view">
+                <div class="btn-group" role="group" aria-label="Style">
+                    <button type="button" class="btn btn-sm @(_style == RegisterStyle.Journal ? "active" : "")" aria-pressed="@(_style == RegisterStyle.Journal ? "true" : "false")" @onclick="() => _style = RegisterStyle.Journal">All splits</button>
+                    <button type="button" class="btn btn-sm @(_style == RegisterStyle.AutoLedger ? "active" : "")" aria-pressed="@(_style == RegisterStyle.AutoLedger ? "true" : "false")" @onclick="() => _style = RegisterStyle.AutoLedger">Splits of the selected row</button>
+                    <button type="button" class="btn btn-sm @(_style == RegisterStyle.Ledger ? "active" : "")" aria-pressed="@(_style == RegisterStyle.Ledger ? "true" : "false")" @onclick="() => _style = RegisterStyle.Ledger">One line</button>
+                </div>
+                <label class="checkbox"><input type="checkbox" @bind="_doubleLine" /> Notes line</label>
+                <label class="lg-inline">From <DateInput Value="_options.From" ValueChanged="d => Change(_options with { From = d })" AriaLabel="From date" /></label>
+                <label class="lg-inline">To <DateInput Value="_options.To" ValueChanged="d => Change(_options with { To = d })" AriaLabel="To date" /></label>
+                <label class="lg-inline">Status
+                    <select class="input" value="@(((int)_options.Status).ToString(CultureInfo.InvariantCulture))" @onchange="StatusChanged">
+                        <option value="31">All</option>
+                        <option value="1">Has not reconciled splits</option>
+                        <option value="2">Has cleared splits</option>
+                        <option value="4">Has reconciled splits</option>
+                        <option value="16">Voided</option>
+                    </select>
+                </label>
+                <label class="lg-inline">Sort
+                    <select class="input" value="@_options.Sort.ToString()" @onchange="SortChanged">
+                        <option value="Standard">Standard order</option>
+                        <option value="DateEntered">Date entered</option>
+                        <option value="Num">Number</option>
+                        <option value="Description">Description</option>
+                        <option value="Notes">Notes</option>
+                    </select>
+                </label>
+                <label class="checkbox"><input type="checkbox" checked="@_options.ReverseOrder" @onchange="e => Change(_options with { ReverseOrder = (bool)(e.Value ?? false) })" /> Newest first</label>
+                <span class="spacer"></span>
+                <span class="muted small">@_rows.Count.ToString(CultureInfo.InvariantCulture) transactions</span>
+            </div>
+        </div>
+
+        <RegisterTable Rows="_rows" Style="_style" DoubleLine="_doubleLine" ShowTransfer="false" Caption="General journal"
+                       SelectedId="_selected" OnSelect="r => _selected = r.TxnId" OnOpen="Open" FutureIndex="_futureIndex"
+                       StartAtEnd="@(!_options.ReverseOrder)" ResetKey="_resetKey" />
+        <p class="muted small no-print">Click selects a transaction, double-click or Enter opens it with all actions (edit, duplicate, reverse, void, delete, approve).</p>
+    </div>
+
+    <Modal Visible="_panelOpen" Title="@(_panelAction == "new" ? "New transaction" : "Transaction")" Size="xl" OnClose="ClosePanel" CloseOnBackdrop="false">
+        <TxnPanel TransactionId="_panelTxn" InitialAction="@_panelAction" OnClose="ClosePanel" OnNavigate="Navigate" />
+    </Modal>
+</RequireBook>
+
+@code {
+    private IReadOnlyList<RowVm> _rows = Array.Empty<RowVm>();
+    private RegisterOptions _options = new() { Style = RegisterStyle.Journal };
+    private RegisterStyle _style = RegisterStyle.Journal;
+    private bool _doubleLine;
+    private int _futureIndex = -1;
+    private int _resetKey;
+    private Guid? _selected;
+    private bool _panelOpen;
+    private Guid? _panelTxn;
+    private string? _panelAction;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        var options = _options;
+        (_rows, _futureIndex) = ReadOr<(IReadOnlyList<RowVm>, int)>((Array.Empty<RowVm>(), -1), book =>
+        {
+            var view = new RegisterService(book).LoadGeneralJournal(options);
+            return (LedgerMaps.Rows(view), view.FirstFutureRowIndex);
+        });
+    }
+
+    private void Change(RegisterOptions options) { _options = options; _resetKey++; Load(); }
+
+    private void StatusChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int flags))
+            Change(_options with { Status = (ReconcileFlags)flags });
+    }
+
+    private void SortChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<RegisterSort>(e.Value?.ToString(), out var sort)) Change(_options with { Sort = sort });
+    }
+
+    private void Open(RowVm row) { _selected = row.TxnId; _panelTxn = row.TxnId; _panelAction = null; _panelOpen = true; }
+    private void New() { _panelTxn = null; _panelAction = "new"; _panelOpen = true; }
+    private void ClosePanel() { _panelOpen = false; _panelTxn = null; _panelAction = null; }
+    private void Navigate(Guid id) { _selected = id; _panelTxn = id; _panelAction = null; _panelOpen = true; }
+}

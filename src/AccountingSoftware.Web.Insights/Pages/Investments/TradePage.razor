@@ -1,0 +1,563 @@
+@page "/insights/investments/trade"
+@inherits BookComponentBase
+
+<PageTitle>Stock transaction</PageTitle>
+<PageHeader Title="Stock transaction assistant" Subtitle="Buy, sell, dividends, splits, return of capital and the other security transactions. Lots, capital gains and the price are recorded for you."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Stock transaction") })">
+    <InvestNav Active="trade" />
+</PageHeader>
+
+<RequireBook>
+    <div class="grid" style="grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--sp-4); align-items: start">
+        <form class="form card" @onsubmit="Submit" @onsubmit:preventDefault novalidate>
+            <FormError Message="@Error" />
+            @if (!CanEdit)
+            {
+                <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only." : "Your role cannot enter transactions.")</span></div>
+            }
+
+            <fieldset disabled="@(!CanEdit)">
+                <legend>1. Security and date</legend>
+                <div class="form-grid">
+                    <FormField Label="Stock or fund account" For="tr-account" Required Error="@_accountError">
+                        <select id="tr-account" class="input input-select" @onchange="SetAccount">
+                            <option value="" selected="@(_accountId is null)">(choose an account)</option>
+                            @foreach (var a in _accounts)
+                            {
+                                <option value="@a.Id" selected="@(a.Id == _accountId)">@a.Name (@a.Symbol)</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="Date" For="tr-date" Required Error="@_dateError">
+                        <DateInput Id="tr-date" Value="_date" ValueChanged="d => { _date = d; LoadInfo(); Changed(); }" Required />
+                    </FormField>
+                </div>
+                @if (_accounts.Count == 0)
+                {
+                    <p class="muted small mb-0">The book has no stock or fund account yet. Create an account of type Stock or Mutual fund with the security as its commodity first.</p>
+                }
+            </fieldset>
+
+            @if (_info is { } info)
+            {
+                <fieldset disabled="@(!CanEdit)">
+                    <legend>2. Kind of transaction</legend>
+                    <div class="btn-group" role="group" aria-label="Common transactions" style="flex-wrap: wrap">
+                        @foreach (var (label, kinds) in Assistants)
+                        {
+                            var match = kinds.Cast<StockTransactionKind?>().FirstOrDefault(k => info.Kinds.Contains(k!.Value));
+                            <button type="button" class="btn @(!_reinvest && match == _kind ? "active" : "")" disabled="@(match is null && !_allKinds)" @onclick="() => SetKind(match ?? kinds[0])">@label</button>
+                        }
+                        <button type="button" class="btn @(_reinvest ? "active" : "")" disabled="@(!info.Units.IsPositive && !_allKinds)" @onclick="SetReinvest">Reinvest dividend</button>
+                    </div>
+                    <div class="form-row mt-2">
+                        <FormField Label="All kinds" For="tr-kind" Hint="@("The share balance on that day is " + Ui.Shares(info.Units) + " " + info.Symbol + ".")">
+                            <select id="tr-kind" class="input input-select" @onchange="e => SetKind(Enum.Parse<StockTransactionKind>(e.Value!.ToString()!))">
+                                @foreach (var k in KindChoices(info))
+                                {
+                                    <option value="@k" selected="@(k == _kind && !_reinvest)">@KindLabel(k)</option>
+                                }
+                            </select>
+                        </FormField>
+                        <label class="checkbox" title="Offer every kind regardless of the share balance, for example when back-filling history">
+                            <input type="checkbox" checked="@_allKinds" @onchange="e => { _allKinds = e.Value is true; EnsureKind(); Changed(); }" /> Offer every kind (back-filling history)
+                        </label>
+                    </div>
+                </fieldset>
+
+                @* keyed: the amount boxes are rebuilt (and forget rejected text) when the form is reset or the kind changes *@
+                <fieldset @key="_formVersion" disabled="@(!CanEdit)">
+                    <legend>3. @(_reinvest ? "Reinvested dividend" : StockTransactions.DisplayName(_kind))</legend>
+                    <div class="form-grid">
+                        @if (ShowShares)
+                        {
+                            <FormField Label="@(_reinvest ? "Shares received" : "Shares")" For="tr-shares" Required>
+                                <AmountInput Id="tr-shares" ErrorChanged="@(m => SetFieldError("tr-shares", m))" Value="_shares" ValueChanged="v => { _shares = v; FromSharesOrPrice(); }" Fraction="info.Scu" AllowNegative="false" />
+                            </FormField>
+                        }
+                        @if (ShowShares && ShowValue && !_reinvest)
+                        {
+                            <FormField Label="@("Price per share (" + info.Currency.Mnemonic + ")")" For="tr-price" Hint="Sets the total; or type the total and the price follows.">
+                                <AmountInput Id="tr-price" ErrorChanged="@(m => SetFieldError("tr-price", m))" Value="_price" ValueChanged="v => { _price = v; FromSharesOrPrice(); }" Fraction="1000000" AllowNegative="false" />
+                            </FormField>
+                        }
+                        @if (ShowValue && !_reinvest)
+                        {
+                            <FormField Label="@(ShowShares ? "Total value of the shares" : "Amount (change of the stock value)")" For="tr-value" Required>
+                                <AmountInput Id="tr-value" ErrorChanged="@(m => SetFieldError("tr-value", m))" Value="_stockValue" ValueChanged="v => { _stockValue = v; FromValue(); }" Commodity="info.Currency" AllowNegative="false" />
+                            </FormField>
+                        }
+                        @if (Spec.IsSplit && !_reinvest)
+                        {
+                            <FormField Label="Split ratio: new shares" For="tr-ratio-new" Hint="For 2-for-1 enter 2 and 1; for a 1-for-10 reverse split enter 1 and 10.">
+                                <AmountInput Id="tr-ratio-new" ErrorChanged="@(m => SetFieldError("tr-ratio-new", m))" Value="_ratioNew" ValueChanged="v => { _ratioNew = v; FromRatio(); }" Fraction="10000" AllowNegative="false" />
+                            </FormField>
+                            <FormField Label="for old shares" For="tr-ratio-old">
+                                <AmountInput Id="tr-ratio-old" ErrorChanged="@(m => SetFieldError("tr-ratio-old", m))" Value="_ratioOld" ValueChanged="v => { _ratioOld = v; FromRatio(); }" Fraction="10000" AllowNegative="false" />
+                            </FormField>
+                            <FormField Label="Share balance after the split" For="tr-newbalance" Required Hint="@("Now " + Ui.Shares(info.Units) + ".")">
+                                <AmountInput Id="tr-newbalance" ErrorChanged="@(m => SetFieldError("tr-newbalance", m))" Value="_newBalance" ValueChanged="v => { _newBalance = v; Changed(); }" Fraction="info.Scu" />
+                            </FormField>
+                        }
+                        @if (Spec.Div != 0 || _reinvest)
+                        {
+                            <FormField Label="Dividend amount" For="tr-div" Required>
+                                <AmountInput Id="tr-div" ErrorChanged="@(m => SetFieldError("tr-div", m))" Value="_dividend" ValueChanged="v => { _dividend = v; Changed(); }" Commodity="info.Currency" AllowNegative="false" />
+                            </FormField>
+                            <FormField Label="@(Spec.Div > 0 && !_reinvest ? "Dividend expense account" : "Dividend income account")" For="tr-divacc" Required>
+                                <AccountPicker Id="tr-divacc" Value="_divAcc" ValueChanged="v => { _divAcc = v; Changed(); }" Types="IncomeTypes" />
+                            </FormField>
+                        }
+                        <FormField Label="Fees or commission" For="tr-fees" Hint="@(_reinvest ? "Taken from the dividend; needs a fees account." : Spec.Val != 0 ? "Without a fees account the fees become part of the cost of the shares." : "Needs a fees account.")">
+                            <AmountInput Id="tr-fees" ErrorChanged="@(m => SetFieldError("tr-fees", m))" Value="_fees" ValueChanged="v => { _fees = v; Changed(); }" Commodity="info.Currency" AllowNegative="false" />
+                        </FormField>
+                        <FormField Label="Fees account" For="tr-feesacc">
+                            <AccountPicker Id="tr-feesacc" Value="_feesAcc" ValueChanged="v => { _feesAcc = v; Changed(); }" Types="ExpenseTypes" />
+                        </FormField>
+                        @if (Spec.Cg != 0 && !_reinvest)
+                        {
+                            <FormField Label="@GainLabel" For="tr-gain" Required="@(!Spec.CgInStock && !Spec.IsSplit)"
+                                       Hint="@(Spec.CgInStock ? "Leave empty to compute the gain from the lots (recommended)." : null)">
+                                <AmountInput Id="tr-gain" ErrorChanged="@(m => SetFieldError("tr-gain", m))" Value="_gain" ValueChanged="v => { _gain = v; Changed(); }" Commodity="info.Currency" />
+                            </FormField>
+                            <FormField Label="Capital gains account" For="tr-gainacc" Hint="@(Spec.CgInStock ? "Empty = the account remembered for this security." : null)">
+                                <AccountPicker Id="tr-gainacc" Value="_gainAcc" ValueChanged="v => { _gainAcc = v; Changed(); }" Types="IncomeTypes" />
+                            </FormField>
+                        }
+                        @if (Spec.Cash != 0 && !_reinvest)
+                        {
+                            <FormField Label="@(Spec.Cash > 0 ? "Cash received" : "Cash paid")" For="tr-cash" Required="@(!Spec.IsSplit)">
+                                <AmountInput @key="_cashVersion" Id="tr-cash" ErrorChanged="@(m => SetFieldError("tr-cash", m))" Value="_cash" ValueChanged="v => { _cash = v; _autoCash = false; Changed(); }" Commodity="info.Currency" AllowNegative="false" Disabled="_autoCash" />
+                            </FormField>
+                            <FormField Label="@(Spec.Cash > 0 ? "Deposit to account" : "Pay from account")" For="tr-cashacc" Required="@(!Spec.IsSplit)">
+                                <AccountPicker Id="tr-cashacc" Value="_cashAcc" ValueChanged="v => { _cashAcc = v; Changed(); }" Types="CashTypes" />
+                            </FormField>
+                        }
+                    </div>
+                    @if (Spec.Cash != 0 && !_reinvest)
+                    {
+                        <label class="checkbox"><input type="checkbox" checked="@_autoCash" @onchange="e => SetAutoCash(e.Value is true)" /> Calculate the cash amount from the other figures</label>
+                    }
+
+                    @if (Spec.CgInStock && !_reinvest && info.Lots.Count > 0)
+                    {
+                        <details class="mt-2" open="@_lotsOpen">
+                            <summary @onclick="() => _lotsOpen = !_lotsOpen" @onclick:preventDefault>Choose the lots to close (specific identification) - optional</summary>
+                            <p class="muted small">Leave everything empty to let the account's lot policy (@info.Policy) decide. The shares entered here must add up to the shares of the transaction.</p>
+                            <div class="table-scroll">
+                                <table class="table table-dense">
+                                    <caption class="sr-only">Open lots</caption>
+                                    <thead><tr><th scope="col">Lot</th><th scope="col">Opened</th><th scope="col" class="num">Shares held</th><th scope="col" class="num">Remaining basis</th><th scope="col" class="num">Shares to close</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var lot in info.Lots)
+                                        {
+                                            <tr @key="lot.Id">
+                                                <td>@lot.Title</td>
+                                                <td>@Money.Date(lot.Opened)</td>
+                                                <td class="num">@Ui.Shares(lot.Balance)</td>
+                                                <td class="num">@Money.Format(lot.Basis, info.Currency)</td>
+                                                <td class="num"><AmountInput Value="@_lotShares.GetValueOrDefault(lot.Id)" ValueChanged="v => { _lotShares[lot.Id] = v; Changed(); }" ErrorChanged="@(m => SetFieldError(LotField(lot.Id), m))" Fraction="info.Scu" AllowNegative="false" AriaLabel="@("Shares to close from " + lot.Title)" /></td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                    }
+                </fieldset>
+
+                <fieldset disabled="@(!CanEdit)">
+                    <legend>4. Description</legend>
+                    <div class="form-grid">
+                        <FormField Label="Description" For="tr-desc" Hint="Empty = a standard description."><input id="tr-desc" class="input" @bind="_description" maxlength="200" /></FormField>
+                        @if (!_reinvest)
+                        {
+                            @* the engine's dividend reinvestment takes a description only *@
+                            <FormField Label="Number" For="tr-num"><input id="tr-num" class="input" @bind="_num" maxlength="40" /></FormField>
+                            <FormField Label="Notes" For="tr-notes"><input id="tr-notes" class="input" @bind="_notes" maxlength="400" /></FormField>
+                        }
+                    </div>
+                </fieldset>
+
+                @if (_fieldErrors.Count > 0)
+                {
+                    <div class="alert alert-warning" role="status"><Icon Name="warning" /><span>An amount box holds an entry that was not understood; its previous value is still in use. Correct or empty the highlighted box before recording.</span></div>
+                }
+                @if (_messages.Count > 0)
+                {
+                    <ul style="list-style: none; padding: 0; margin: 0" aria-live="polite">
+                        @foreach (var m in _messages)
+                        {
+                            <li class="alert @(m.IsError ? "alert-danger" : "alert-warning")" style="margin-bottom: var(--sp-1)"><Icon Name="@(m.IsError ? "close" : "warning")" /><span>@m.Text</span></li>
+                        }
+                    </ul>
+                }
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary" disabled="@(!CanEdit)"><Icon Name="check" /> Record transaction</button>
+                    <button type="button" class="btn" @onclick="Clear">Clear</button>
+                </div>
+            }
+        </form>
+
+        <aside class="stack">
+            @if (_info is { } side)
+            {
+                <div class="card">
+                    <h2>@side.Symbol</h2>
+                    <dl class="kv mb-0">
+                        <dt>Account</dt><dd><a href="@(Ui.Invest + "/security/" + _accountId!.Value.ToString("D"))">@side.Name</a></dd>
+                        <dt>Shares on the date</dt><dd>@Ui.Shares(side.Units)</dd>
+                        <dt>Currency</dt><dd>@side.Currency.Mnemonic</dd>
+                        <dt>Lot policy</dt><dd>@side.Policy</dd>
+                        <dt>Open lots</dt><dd>@side.Lots.Count</dd>
+                        @if (side.LastPrice is { } lp) { <dt>Latest price</dt><dd>@Ui.Price(lp.Value) (@Money.Date(lp.Date))</dd> }
+                    </dl>
+                </div>
+            }
+            @if (_result is { } r)
+            {
+                <div class="card" role="status">
+                    <h2><Icon Name="check" /> Recorded</h2>
+                    <dl class="kv">
+                        <dt>Transaction</dt><dd><button type="button" class="link" @onclick="() => _transactionId = r.TransactionId">@r.Description</button></dd>
+                        <dt>Date</dt><dd>@Money.Date(r.Date)</dd>
+                        @if (r.HasGain) { <dt>Realized gain</dt><dd class="@(r.Gain.IsNegative ? "neg" : "")">@Money.Format(r.Gain, r.Currency, showCommodity: true)</dd> }
+                        @if (r.Price is not null) { <dt>Price recorded</dt><dd>@r.Price</dd> }
+                    </dl>
+                    @foreach (string w in r.Warnings)
+                    {
+                        <div class="alert alert-warning"><Icon Name="warning" /><span>@w</span></div>
+                    }
+                    <p class="muted small mb-0">Entered by @User.DisplayName. Remember to save the book.</p>
+                </div>
+            }
+            <div class="card">
+                <h2>How it works</h2>
+                <ul class="small muted mb-0" style="padding-left: 1.1rem">
+                    <li>A purchase opens a lot; a sale closes lots by the account's policy unless you choose them.</li>
+                    <li>The capital gain of a sale is posted as a separate "Realized Gain/Loss" transaction.</li>
+                    <li>Return of capital and distributions adjust the basis of the open lots.</li>
+                    <li>The implied price is added to the price list.</li>
+                </ul>
+            </div>
+        </aside>
+    </div>
+    <TransactionDetail TransactionId="_transactionId" OnClose="() => _transactionId = null" />
+</RequireBook>
+
+@code {
+    // legs per kind: +1 debit, -1 credit, 0 unused (mirrors the table in docs/modules/investments.md)
+    private sealed record KindSpec(int Amt, int Val, int Cash, int Div, int Cg, bool IsSplit = false, bool CgInStock = false);
+    private static readonly Dictionary<StockTransactionKind, KindSpec> Specs = new()
+    {
+        [StockTransactionKind.OpenBuy] = new(+1, +1, -1, 0, 0),
+        [StockTransactionKind.Buy] = new(+1, +1, -1, 0, 0),
+        [StockTransactionKind.Sell] = new(-1, -1, +1, 0, -1, CgInStock: true),
+        [StockTransactionKind.Dividend] = new(0, 0, +1, -1, 0),
+        [StockTransactionKind.ReturnOfCapital] = new(0, -1, +1, 0, 0),
+        [StockTransactionKind.ReturnOfCapitalReclassification] = new(0, -1, 0, +1, 0),
+        [StockTransactionKind.NotionalDistributionDividend] = new(0, +1, 0, -1, 0),
+        [StockTransactionKind.NotionalDistributionCapitalGain] = new(0, +1, 0, 0, -1),
+        [StockTransactionKind.StockSplit] = new(+1, 0, +1, 0, -1, IsSplit: true),
+        [StockTransactionKind.ReverseSplit] = new(-1, 0, +1, 0, -1, IsSplit: true),
+        [StockTransactionKind.OpenShort] = new(-1, -1, +1, 0, 0),
+        [StockTransactionKind.ShortSell] = new(-1, -1, +1, 0, 0),
+        [StockTransactionKind.BuyToCoverShort] = new(+1, +1, -1, 0, -1, CgInStock: true),
+        [StockTransactionKind.CompensatoryDividend] = new(0, 0, -1, +1, 0),
+        [StockTransactionKind.CompensatoryReturnOfCapital] = new(0, +1, -1, 0, 0),
+        [StockTransactionKind.CompensatoryReturnOfCapitalReclassification] = new(0, +1, 0, -1, 0),
+        [StockTransactionKind.CompensatoryNotionalDistributionDividend] = new(0, -1, 0, +1, 0),
+        [StockTransactionKind.CompensatoryNotionalDistributionCapitalGain] = new(0, -1, 0, 0, +1),
+    };
+
+    private static readonly (string Label, StockTransactionKind[] Kinds)[] Assistants =
+    {
+        ("Buy", new[] { StockTransactionKind.Buy, StockTransactionKind.OpenBuy, StockTransactionKind.BuyToCoverShort }),
+        ("Sell", new[] { StockTransactionKind.Sell, StockTransactionKind.ShortSell, StockTransactionKind.OpenShort }),
+        ("Dividend", new[] { StockTransactionKind.Dividend, StockTransactionKind.CompensatoryDividend }),
+        ("Stock split", new[] { StockTransactionKind.StockSplit }),
+        ("Reverse split", new[] { StockTransactionKind.ReverseSplit }),
+        ("Return of capital", new[] { StockTransactionKind.ReturnOfCapital, StockTransactionKind.CompensatoryReturnOfCapital }),
+    };
+
+    private static readonly AccountType[] CashTypes = { AccountType.Bank, AccountType.Cash, AccountType.Asset, AccountType.Liability, AccountType.Credit };
+    private static readonly AccountType[] IncomeTypes = { AccountType.Income, AccountType.Expense };
+    private static readonly AccountType[] ExpenseTypes = { AccountType.Expense, AccountType.Income };
+
+    private sealed record LotOption(Guid Id, string Title, DateOnly? Opened, Rational Balance, Rational Basis);
+    private sealed record PricePoint(DateOnly Date, Rational Value);
+    private sealed record Info(string Name, string Symbol, Commodity Currency, int Scu, Rational Units, IReadOnlyList<StockTransactionKind> Kinds, string Policy, List<LotOption> Lots,
+        PricePoint? LastPrice, Guid? Cash, Guid? Fees, Guid? Dividend, Guid? Gains);
+    private sealed record Outcome(Guid TransactionId, string Description, DateOnly Date, bool HasGain, Rational Gain, Commodity Currency, string? Price, List<string> Warnings);
+
+    [SupplyParameterFromQuery(Name = "account")] public Guid? Account { get; set; }
+    [SupplyParameterFromQuery(Name = "kind")] public string? Kind { get; set; }
+
+    private List<SecurityAccount> _accounts = new();
+    private Info? _info;
+    private Guid? _accountId;
+    private DateOnly? _date;
+    private StockTransactionKind _kind = StockTransactionKind.Buy;
+    private bool _allKinds, _reinvest, _autoCash = true, _lotsOpen, _queryApplied;
+    private Rational? _shares, _price, _stockValue, _newBalance, _ratioNew, _ratioOld, _cash, _fees, _dividend, _gain;
+    private Guid? _cashAcc, _feesAcc, _divAcc, _gainAcc;
+    private readonly Dictionary<Guid, Rational?> _lotShares = new();
+    private string _description = "", _num = "", _notes = "";
+    private string? _accountError, _dateError;
+    private List<StockTransactionMessage> _messages = new();
+    private Outcome? _result;
+    private Guid? _transactionId;
+    // amount boxes whose text was rejected (the bound value is then still the previous one): box id -> message
+    private readonly Dictionary<string, string> _fieldErrors = new();
+    private int _formVersion, _cashVersion;
+
+    private static string LotField(Guid lotId) => "lot-" + lotId.ToString("N");
+
+    private void SetFieldError(string field, string? message)
+    {
+        if (message is null) _fieldErrors.Remove(field);
+        else _fieldErrors[field] = message;
+    }
+
+    private void SetAutoCash(bool on)
+    {
+        _autoCash = on;
+        if (on) { _fieldErrors.Remove("tr-cash"); _cashVersion++; }     // the box is computed again: drop a rejected entry
+        Changed();
+    }
+
+    /// <summary>Forgets rejected entries and rebuilds the amount boxes so none keeps showing one.</summary>
+    private void ClearFieldErrors()
+    {
+        _fieldErrors.Clear();
+        _formVersion++;
+    }
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private KindSpec Spec => Specs[_kind];
+    private bool ShowShares => _reinvest || (Spec.Amt != 0 && !Spec.IsSplit);
+    private bool ShowValue => Spec.Val != 0;
+    private string GainLabel => Spec.CgInStock ? "Capital gain (optional)" : Spec.IsSplit ? "Gain on cash in lieu (optional)" : "Capital gain amount";
+
+    private IEnumerable<StockTransactionKind> KindChoices(Info info) => _allKinds ? Enum.GetValues<StockTransactionKind>() : info.Kinds;
+
+    private string KindLabel(StockTransactionKind kind) =>
+        StockTransactions.DisplayName(kind) + (_allKinds && kind is StockTransactionKind.OpenBuy or StockTransactionKind.OpenShort ? " (opening)" : "");
+
+    protected override void OnParametersSet()
+    {
+        if (_queryApplied) return;
+        _queryApplied = true;
+        if (Account is { } id && _accounts.Any(a => a.Id == id)) _accountId = id;
+        LoadInfo();
+        if (Enum.TryParse<StockTransactionKind>(Kind, true, out var kind)) SetKind(kind);
+    }
+
+    protected override void OnBookChanged()
+    {
+        _accounts = ReadOr(new List<SecurityAccount>(), InvestQueries.SecurityAccounts);
+        _date ??= ReadOr<DateOnly?>(null, book => book.Clock.Today());
+        if (_accountId is { } id && _accounts.All(a => a.Id != id)) _accountId = null;
+        if (_queryApplied) LoadInfo();
+    }
+
+    private void SetAccount(ChangeEventArgs e)
+    {
+        _accountId = Guid.TryParse(e.Value?.ToString(), out var id) ? id : null;
+        _accountError = null;
+        _cashAcc = _feesAcc = _divAcc = _gainAcc = null;       // take the accounts remembered for the new security
+        _lotShares.Clear();
+        ClearFieldErrors();
+        LoadInfo();
+        Changed();
+    }
+
+    private void LoadInfo()
+    {
+        _info = null;
+        if (_accountId is not { } id || _date is not { } date || !Host.IsOpen) return;
+        _info = ReadOr<Info?>(null, book =>
+        {
+            var account = book.FindAccount(id);
+            if (account?.Commodity is null) return null;
+            var lots = new LotService(book);
+            var trades = new StockTransactions(book, lots);
+            var currency = trades.GetTransactionCurrency(account);
+            var remembered = trades.GetRememberedAccounts(account);
+            var latest = book.Prices.LookupLatest(account.Commodity, currency);
+            return new Info(account.FullName, account.Commodity.Mnemonic, currency, account.Scu, account.GetBalanceAsOf(date), trades.AvailableKinds(account, date),
+                LotPolicies.Resolve(LotPolicies.Get(account)).DisplayName,
+                lots.DescribeLots(account, includeClosed: false).Select(l => new LotOption(l.Lot.Id, l.Lot.Title, l.OpenedOn, l.Balance, l.RemainingBasis)).ToList(),
+                latest is null ? null : new PricePoint(latest.Date, latest.Value),
+                remembered.Cash?.Id, remembered.Fees?.Id, remembered.Dividend?.Id, remembered.CapitalGains?.Id);
+        });
+        if (_info is { } info)
+        {
+            _cashAcc ??= info.Cash;
+            _feesAcc ??= info.Fees;
+            _divAcc ??= info.Dividend;
+            _gainAcc ??= info.Gains;
+            foreach (var stale in _lotShares.Keys.Where(k => info.Lots.All(l => l.Id != k)).ToList()) { _lotShares.Remove(stale); _fieldErrors.Remove(LotField(stale)); }
+        }
+        EnsureKind();
+    }
+
+    private void EnsureKind()
+    {
+        if (_info is null || _allKinds || _reinvest || _info.Kinds.Contains(_kind)) return;
+        // the same intent for the day's share balance: Buy / OpenBuy / BuyToCover, Sell / ShortSell / OpenShort ...
+        var family = Assistants.FirstOrDefault(a => a.Kinds.Contains(_kind)).Kinds;
+        _kind = family?.Cast<StockTransactionKind?>().FirstOrDefault(k => _info.Kinds.Contains(k!.Value)) ?? _info.Kinds[0];
+        ClearFieldErrors();             // other boxes are shown for the new kind
+    }
+
+    private void SetKind(StockTransactionKind kind)
+    {
+        _reinvest = false;
+        _kind = kind;
+        ClearFieldErrors();
+        EnsureKind();
+        Changed();
+    }
+
+    private void SetReinvest()
+    {
+        _reinvest = true;
+        ClearFieldErrors();
+        Changed();
+    }
+
+    private void FromSharesOrPrice()
+    {
+        if (_shares is { } s && _price is { } p && _info is { } info && ShowValue) _stockValue = info.Currency.Round(s * p);
+        Changed();
+    }
+
+    private void FromValue()
+    {
+        if (_stockValue is { } v && _shares is { IsPositive: true } s && ShowShares) _price = (v / s).Round(6);
+        Changed();
+    }
+
+    private void FromRatio()
+    {
+        if (_ratioNew is { IsPositive: true } n && _ratioOld is { IsPositive: true } o && _info is { } info)
+            _newBalance = (info.Units * n / o).ConvertTo(info.Scu);
+        Changed();
+    }
+
+    /// <summary>Recomputes the cash amount (when automatic) and validates the form with the engine.</summary>
+    private void Changed()
+    {
+        _result = null;
+        if (_info is not { } info) { _messages = new(); return; }
+        var spec = Spec;
+        if (_autoCash && spec.Cash != 0 && !_reinvest)
+        {
+            Rational rest = spec.Val * (_stockValue ?? Rational.Zero) + (_fees ?? Rational.Zero) + spec.Div * (_dividend ?? Rational.Zero);
+            if (_gain is { } g && spec.Cg != 0 && !spec.CgInStock) rest += spec.Cg * g;
+            var cash = -rest;
+            _cash = !cash.IsZero && cash.Sign == spec.Cash ? info.Currency.Round(cash.Abs()) : null;
+        }
+        if (_reinvest || !HasInput) { _messages = new(); return; }
+        try { _messages = Read(book => new StockTransactions(book).Validate(Build(book)).ToList()); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _messages = new() { new StockTransactionMessage(true, Errors.Friendly(ex)) }; }
+        // (Selling or covering more than the position has is refused by the engine; history that needs a sale
+        // through zero can still be entered with "Offer every kind".)
+    }
+
+    private bool HasInput => _shares is not null || _stockValue is not null || _newBalance is not null || _dividend is not null || _cash is not null;
+
+    private StockTransactionRequest Build(Book book)
+    {
+        var stock = InvestQueries.RequireSecurity(book, _accountId ?? Guid.Empty);
+        Account? Find(Guid? id) => id is { } g ? book.FindAccount(g) : null;
+        var spec = Spec;
+        List<LotSelection>? selections = null;
+        if (spec.CgInStock)
+        {
+            selections = _lotShares.Where(kv => kv.Value is { IsPositive: true }).Select(kv => (Lot: book.Lots.Find(kv.Key), Shares: kv.Value!.Value))
+                .Where(x => x.Lot is not null).Select(x => new LotSelection(x.Lot!, x.Shares)).ToList();
+            if (selections.Count == 0) selections = null;
+        }
+        return new StockTransactionRequest
+        {
+            Kind = _kind, StockAccount = stock, Date = _date ?? book.Clock.Today(),
+            Description = string.IsNullOrWhiteSpace(_description) ? null : _description.Trim(), Num = _num.Trim(), Notes = string.IsNullOrWhiteSpace(_notes) ? null : _notes.Trim(),
+            Shares = spec.Amt != 0 && !spec.IsSplit ? _shares ?? Rational.Zero : Rational.Zero,
+            NewShareBalance = spec.IsSplit ? _newBalance : null,
+            StockValue = spec.Val != 0 ? _stockValue ?? Rational.Zero : Rational.Zero,
+            CashAccount = spec.Cash != 0 ? Find(_cashAcc) : null, CashValue = spec.Cash != 0 ? _cash ?? Rational.Zero : Rational.Zero,
+            FeesAccount = Find(_feesAcc), FeesValue = _fees ?? Rational.Zero,
+            DividendAccount = spec.Div != 0 ? Find(_divAcc) : null, DividendValue = spec.Div != 0 ? _dividend ?? Rational.Zero : Rational.Zero,
+            CapitalGainsAccount = spec.Cg != 0 ? Find(_gainAcc) : null, CapitalGainsValue = spec.Cg != 0 ? _gain : null,
+            Lots = selections, SkipKindCheck = _allKinds,
+        };
+    }
+
+    private void Submit()
+    {
+        if (!CanEdit) return;
+        _accountError = _accountId is null ? "Choose the stock or fund account." : null;
+        _dateError = _date is null ? "Enter the date." : null;
+        if (_accountError is not null || _dateError is not null || _info is null) return;
+        if (_fieldErrors.Count > 0) { Error = "Correct the highlighted amounts first; nothing was recorded."; return; }
+
+        if (_reinvest)
+        {
+            if (_dividend is not { IsPositive: true } || _shares is not { IsPositive: true }) { Error = "Enter the dividend amount and the shares received."; return; }
+            if (_divAcc is null) { Error = "Choose the dividend income account."; return; }
+            if (_fees is { IsPositive: true } fee)
+            {
+                if (_feesAcc is null) { Error = "Choose the fees account: a reinvested dividend with fees needs one."; return; }
+                if (fee >= _dividend.Value) { Error = "The fees must be less than the dividend amount."; return; }
+            }
+        }
+        else
+        {
+            Changed();
+            if (_messages.Any(m => m.IsError)) { Error = "Correct the problems listed below the form."; return; }
+        }
+
+        bool ok = Try(book =>
+        {
+            var trades = new StockTransactions(book);
+            StockTransactionResult result;
+            if (_reinvest)
+            {
+                var stock = InvestQueries.RequireSecurity(book, _accountId!.Value);
+                var income = book.GetAccount(_divAcc!.Value);
+                result = trades.ReinvestDividend(stock, income, _date!.Value, _dividend!.Value, _shares!.Value, _fees, _feesAcc is { } f ? book.FindAccount(f) : null,
+                    string.IsNullOrWhiteSpace(_description) ? null : _description.Trim());
+            }
+            else result = trades.Create(Build(book));
+            var t = result.Transaction;
+            return new Outcome(t.Id, t.Description, t.PostedDate, !result.RealizedGain.IsZero, result.RealizedGain, t.Currency,
+                result.Price is { } p ? Ui.Price(p.Value) + " " + p.Currency.Mnemonic + " on " + Money.Date(p.Date) : null, result.Warnings.ToList());
+        }, out var outcome, "Stock transaction recorded.");
+        if (!ok || outcome is null) return;
+
+        ResetAmounts();
+        LoadInfo();
+        _messages = new();
+        _result = outcome;
+    }
+
+    private void ResetAmounts()
+    {
+        _shares = _price = _stockValue = _newBalance = _ratioNew = _ratioOld = _cash = _fees = _dividend = _gain = null;
+        _lotShares.Clear();
+        _description = _num = _notes = "";
+        _autoCash = true;
+        ClearFieldErrors();
+    }
+
+    private void Clear()
+    {
+        ResetAmounts();
+        _messages = new();
+        _result = null;
+        Error = null;
+    }
+}

@@ -1,0 +1,11 @@
+@* Legend of a chart: a swatch and the name per series. Shown by the charts for two or more series. *@
+<ul class="chart-legend">
+    @for (int i = 0; i < Names.Count; i++)
+    {
+        <li><span class="chart-swatch" style="background:@ChartMath.Color(i)"></span>@Names[i]</li>
+    }
+</ul>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<string> Names { get; set; } = Array.Empty<string>();
+}

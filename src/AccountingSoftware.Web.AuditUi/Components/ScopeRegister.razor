@@ -1,0 +1,76 @@
+@* Register of limitations on the scope of the audit: add, resolve. *@
+<DataTable TItem="ScopeLimitation" Items="Ctx.E.ScopeLimitations" PageSize="25" Caption="Limitations of scope" Key="s => s.Id" EmptyText="No limitations of scope."
+           RowClass="@(s => !s.Resolved ? "au-flag" : null)">
+    <Toolbar>
+        @if (Ctx.CanEdit) { <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Add limitation of scope</button> }
+    </Toolbar>
+    <ChildContent>
+        <Column TItem="ScopeLimitation" Title="Area" Value="s => L.Area(s.Area)" />
+        <Column TItem="ScopeLimitation" Title="Description" Value="s => s.Description" />
+        <Column TItem="ScopeLimitation" Title="Significance" SortBy="s => (int)s.Significance"><Template Context="s"><Badge Kind="@(s.Significance == ScopeSignificance.Pervasive ? "danger" : "warning")" Text="@L.Of(s.Significance)" /></Template></Column>
+        <Column TItem="ScopeLimitation" Title="Imposed by client" Value="@(s => s.ImposedByClient ? "Yes" : "No")" />
+        <Column TItem="ScopeLimitation" Title="Origin" Value="@(s => s.ConfirmationId is not null ? "Confirmation without reply" : s.ProcedureId is not null ? "Procedure not performed" : "Auditor")" />
+        <Column TItem="ScopeLimitation" Title="Status" SortBy="@(s => s.Resolved ? 1 : 0)">
+            <Template Context="s">
+                @if (s.Resolved) { <Badge Kind="success" Text="Resolved" Title="@s.Resolution" /> <span class="small muted">@s.Resolution</span> }
+                else
+                {
+                    <Badge Kind="warning" Text="Unresolved" />
+                    @if (Ctx.CanEdit) { <button type="button" class="btn btn-sm" @onclick="() => OpenResolve(s)">Resolve...</button> }
+                }
+            </Template>
+        </Column>
+    </ChildContent>
+</DataTable>
+<p class="muted small mt-2">An unresolved limitation leads to a qualified opinion (limited) or a disclaimer of opinion (pervasive).</p>
+
+<Modal Visible="@(_mode != 0)" Title="@(_mode == 1 ? "Add limitation of scope" : "Resolve the limitation of scope")" OnClose="() => _mode = 0" CloseOnBackdrop="false">
+    <ChildContent>
+        <FormError Message="@_dlgError" />
+        <form id="sr-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+            @if (_mode == 1)
+            {
+                <FormField Label="What could not be examined" For="sr-desc" Required Error="@_textError"><textarea id="sr-desc" class="input" rows="3" @bind="_text"></textarea></FormField>
+                <div class="form-grid">
+                    <FormField Label="Area" For="sr-area"><select id="sr-area" class="input input-select" @bind="_area">@foreach (var a in Enum.GetValues<AccountArea>()) { <option value="@a">@L.Area(a)</option> }</select></FormField>
+                    <FormField Label="Significance" For="sr-sig"><select id="sr-sig" class="input input-select" @bind="_significance">@foreach (var x in Enum.GetValues<ScopeSignificance>()) { <option value="@x">@L.Of(x)</option> }</select></FormField>
+                </div>
+                <label class="checkbox"><input type="checkbox" @bind="_imposed" /> Imposed by the client</label>
+            }
+            else
+            {
+                <FormField Label="How the limitation was resolved" For="sr-res" Required Error="@_textError"><textarea id="sr-res" class="input" rows="3" @bind="_text" placeholder="e.g. Evidence obtained by alternative procedures"></textarea></FormField>
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _mode = 0">Cancel</button>
+        <button type="submit" form="sr-form" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    private int _mode;
+    private Guid _id;
+    private string _text = "";
+    private AccountArea _area;
+    private ScopeSignificance _significance;
+    private bool _imposed;
+    private string? _dlgError, _textError;
+
+    private void New() { _mode = 1; _text = ""; _area = AccountArea.None; _significance = ScopeSignificance.Limited; _imposed = false; _dlgError = _textError = null; }
+    private void OpenResolve(ScopeLimitation s) { _mode = 2; _id = s.Id; _text = ""; _dlgError = _textError = null; }
+
+    private void Save()
+    {
+        _textError = string.IsNullOrWhiteSpace(_text) ? "This field is required." : null;
+        if (_textError is not null) return;
+        var (text, area, sig, imposed, id) = (_text.Trim(), _area, _significance, _imposed, _id);
+        bool ok = _mode == 1
+            ? Ctx.Act((a, e) => a.AddScopeLimitation(e, text, area, sig, imposed), "Limitation of scope added.")
+            : Ctx.Act((a, e) => a.ResolveScopeLimitation(e, id, text), "Limitation of scope resolved.");
+        _dlgError = ok ? null : Ctx.Error;
+        if (ok) _mode = 0;
+    }
+}

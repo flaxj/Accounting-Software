@@ -1,0 +1,12 @@
+@* Inline error summary of a form: shows Message (e.g. the Error of BookComponentBase) when it is set. *@
+@if (!string.IsNullOrEmpty(Message))
+{
+    <div class="alert alert-danger" role="alert">
+        <Icon Name="warning" />
+        <span>@Message</span>
+    </div>
+}
+
+@code {
+    [Parameter] public string? Message { get; set; }
+}

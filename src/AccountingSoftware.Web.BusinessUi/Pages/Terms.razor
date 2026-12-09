@@ -1,0 +1,167 @@
+@page "/business/terms"
+@inherits BookComponentBase
+
+<PageTitle>Billing terms</PageTitle>
+<BizStyles />
+<PageHeader Title="Billing terms" Subtitle="When documents fall due"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Billing terms") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" @onclick="New" disabled="@(!CanEdit)"><Icon Name="plus" /> New billing terms</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <DataTable TItem="Row" Items="_rows" PageSize="50" Caption="Billing terms" SearchText="@(r => r.Name + " " + r.Description)" OnRowClick="Edit" Key="r => r.Id"
+               EmptyText="No billing terms yet.">
+        <Column TItem="Row" Title="Name" Value="r => r.Name" InitialSort="asc" />
+        <Column TItem="Row" Title="Description" Value="r => r.Description" />
+        <Column TItem="Row" Title="Kind" Value="r => r.Kind" Width="8em" />
+        <Column TItem="Row" Title="Due" Value="r => r.Due" />
+        <Column TItem="Row" Title="Early-payment discount" Value="r => r.Discount" />
+        <Column TItem="Row" Title="Posted today, due" Value="r => Money.Date(r.Example)" Width="10em" />
+        <Column TItem="Row" Title="Used by" Numeric Value="r => r.References" Width="7em" />
+        <Column TItem="Row" Title="Actions" Sortable="false" Width="8em">
+            <Template Context="r">
+                <button type="button" class="btn btn-sm btn-ghost" title="Edit" aria-label="@("Edit " + r.Name)" disabled="@(!CanEdit)" @onclick="() => Edit(r)" @onclick:stopPropagation><Icon Name="edit" /></button>
+                <button type="button" class="btn btn-sm btn-ghost" title="@(r.References > 0 ? "In use: cannot be deleted" : "Delete")" aria-label="@("Delete " + r.Name)"
+                        disabled="@(!CanEdit || r.References > 0)" @onclick="() => _deleteRow = r" @onclick:stopPropagation><Icon Name="trash" /></button>
+            </Template>
+        </Column>
+    </DataTable>
+    <p class="muted small mt-2">Posted documents keep the terms that were in force when they were posted.</p>
+</RequireBook>
+
+<Modal Visible="_open" Title="@(_id is null ? "New billing terms" : "Edit billing terms")" Size="md" OnClose="() => _open = false" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="term-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_error" />
+            <div class="form-grid">
+                <FormField Label="Name" For="term-name" Required Error="@_nameError"><input id="term-name" class="input" @bind="_name" maxlength="80" /></FormField>
+                <FormField Label="Description" For="term-desc" Hint="Printed on documents."><input id="term-desc" class="input" @bind="_description" maxlength="200" /></FormField>
+                <FormField Label="Kind" For="term-type">
+                    <select id="term-type" class="input input-select" @bind="_type">
+                        <option value="@BillTermType.Days">Days after posting</option>
+                        <option value="@BillTermType.Proximo">Fixed day of a following month (proximo)</option>
+                    </select>
+                </FormField>
+                <FormField Label="@(_type == BillTermType.Days ? "Days until due" : "Due day of the month")" For="term-due" Required Error="@_dueError">
+                    <input id="term-due" class="input input-amount" type="number" step="1" min="0" max="@(_type == BillTermType.Days ? 3650 : 31)" @bind="_dueDays" />
+                </FormField>
+                @if (_type == BillTermType.Proximo)
+                {
+                    <FormField Label="Cut-off day" For="term-cutoff" Error="@_cutoffError"
+                               Hint="Posted after this day: due one month later. 0 = last day of the month, negative counts back from the end.">
+                        <input id="term-cutoff" class="input input-amount" type="number" step="1" min="-30" max="31" @bind="_cutoff" />
+                    </FormField>
+                }
+                <FormField Label="@(_type == BillTermType.Days ? "Discount days" : "Discount day of the month")" For="term-ddays" Error="@_discountDaysError" Hint="Informational.">
+                    <input id="term-ddays" class="input input-amount" type="number" step="1" min="0" @bind="_discountDays" />
+                </FormField>
+                <FormField Label="Early-payment discount %" For="term-disc" Hint="Informational.">
+                    <QtyInput Id="term-disc" @bind-Value="_discount" Max="@(new Rational(100))" ErrorChanged="@(e => _discountError = e)" />
+                </FormField>
+            </div>
+            <p class="field-hint" aria-live="polite">Example: a document posted today falls due on <strong>@Money.Date(Preview)</strong>.</p>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _open = false">Cancel</button>
+        <button type="submit" form="term-form" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+<ConfirmDialog Visible="_deleteRow is not null" Title="@("Delete billing terms " + _deleteRow?.Name + "?")" Message="The billing terms are removed permanently." Danger ConfirmText="Delete"
+               OnConfirm="Delete" OnCancel="() => _deleteRow = null" />
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Description, string Kind, string Due, string Discount, DateOnly Example, int References);
+
+    private List<Row> _rows = new();
+    private DateOnly _today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private bool _open;
+    private Guid? _id;
+    private string _name = "", _description = "";
+    private BillTermType _type = BillTermType.Days;
+    // number boxes are nullable: a cleared box must not silently keep the previous number
+    private int? _dueDays, _discountDays, _cutoff;
+    private Rational _discount;
+    private string? _error, _nameError, _dueError, _cutoffError, _discountDaysError, _discountError;
+    private Row? _deleteRow;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    // a detached object: nothing of the book is touched
+    private DateOnly Preview => new BillTerm { Type = _type, DueDays = Math.Clamp(_dueDays ?? 0, 0, 3650), Cutoff = Math.Clamp(_cutoff ?? 0, -30, 31) }.ComputeDueDate(_today);
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => _rows = ReadOr(new List<Row>(), book =>
+    {
+        var biz = book.Business();
+        _today = book.Clock.Today();
+        return biz.VisibleBillTerms.Select(t => new Row(t.Id, t.Name, t.Description, t.Type == BillTermType.Days ? "Days" : "Proximo",
+            t.Type == BillTermType.Days ? Biz.Int(t.DueDays) + " days after posting" : "Day " + Biz.Int(t.DueDays) + " of the next month, cut-off " + Biz.Int(t.Cutoff),
+            t.Discount.IsZero ? "" : Biz.Qty(t.Discount) + " % within " + (t.Type == BillTermType.Days ? Biz.Int(t.DiscountDays) + " days" : "day " + Biz.Int(t.DiscountDays)),
+            t.ComputeDueDate(_today), biz.ReferenceCount(t))).ToList();
+    });
+
+    private void New()
+    {
+        _id = null; _name = _description = ""; _type = BillTermType.Days; _dueDays = 30; _discountDays = 0; _cutoff = 0; _discount = Rational.Zero;
+        _error = _nameError = _dueError = _cutoffError = _discountDaysError = _discountError = null;
+        _open = true;
+    }
+
+    private void Edit(Row row)
+    {
+        if (!CanEdit) return;
+        _error = _nameError = _dueError = _cutoffError = _discountDaysError = _discountError = null;
+        bool found = ReadOr(false, book =>
+        {
+            if (book.Business().BillTerms.Find(row.Id) is not { } t) return false;
+            _name = t.Name; _description = t.Description; _type = t.Type; _dueDays = t.DueDays; _discountDays = t.DiscountDays; _cutoff = t.Cutoff; _discount = t.Discount;
+            return true;
+        });
+        if (!found) { Toasts.Warning("Those billing terms no longer exist."); Load(); return; }
+        _id = row.Id;
+        _open = true;
+    }
+
+    private void Save()
+    {
+        _error = null;
+        string name = _name.Trim();
+        _nameError = name.Length == 0 ? "Enter a name."
+            : _rows.Any(r => r.Id != _id && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) ? "Other billing terms already have this name." : null;
+        _dueError = _type == BillTermType.Days
+            ? (_dueDays is null or < 0 or > 3650 ? "Enter a number of days from 0 to 3650." : null)
+            : (_dueDays is null or < 1 or > 31 ? "Enter a day of the month from 1 to 31." : null);
+        _cutoffError = _type == BillTermType.Proximo && _cutoff is < -30 or > 31 ? "Enter a day from -30 to 31." : null;
+        _discountDaysError = _discountDays < 0 ? "Enter a number that is not negative." : null;
+        if (_nameError is not null || _dueError is not null || _cutoffError is not null || _discountDaysError is not null) return;
+        if (_discountError is not null) { _error = "The early-payment discount is not valid (" + _discountError.TrimEnd('.') + "). Correct it before saving."; return; }
+        var id = _id;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            var term = id is { } existing ? biz.BillTerms.Get(existing) : new BillTerm();
+            var before = (term.Name, term.Description, term.Type, term.DueDays, term.DiscountDays, term.Discount, term.Cutoff);
+            term.Name = name; term.Description = _description.Trim(); term.Type = _type; term.DueDays = _dueDays!.Value; term.DiscountDays = _discountDays ?? 0;
+            term.Discount = _discount; term.Cutoff = _type == BillTermType.Proximo ? _cutoff ?? 0 : 0;
+            try { biz.Save(term); }
+            catch { (term.Name, term.Description, term.Type, term.DueDays, term.DiscountDays, term.Discount, term.Cutoff) = before; throw; }
+        }, "Billing terms saved.");
+        if (!ok) { _error = Error; return; }
+        _open = false;
+        Load();
+    }
+
+    private void Delete()
+    {
+        if (_deleteRow is not { } row) return;
+        _deleteRow = null;
+        Try(book => { var biz = book.Business(); biz.Delete(biz.BillTerms.Get(row.Id)); }, "Billing terms deleted.");
+        Load();
+    }
+}

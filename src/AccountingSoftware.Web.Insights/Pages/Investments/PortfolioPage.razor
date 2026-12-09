@@ -1,0 +1,142 @@
+@page "/insights/investments"
+@inherits BookComponentBase
+
+<PageTitle>Portfolio</PageTitle>
+<PageHeader Title="Investment portfolio" Subtitle="Holdings of every stock and fund account, valued at a date."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments") })">
+    <Actions>
+        <a class="btn btn-primary" href="@(Ui.Invest + "/trade")"><Icon Name="plus" /> Stock transaction</a>
+        <a class="btn" href="@(Ui.Invest + "/quotes")"><Icon Name="refresh" /> Update quotes</a>
+    </Actions>
+    <ChildContent><InvestNav Active="portfolio" /></ChildContent>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <form class="card no-print form-row" @onsubmit:preventDefault novalidate>
+            <FormField Label="Valuation date" For="pf-date"><DateInput Id="pf-date" Value="_date" ValueChanged="d => { _date = d; Load(); }" /></FormField>
+            <FormField Label="Price source" For="pf-source">
+                <select id="pf-source" class="input input-select" @onchange="e => { _source = Enum.Parse<ReportPriceSource>(e.Value!.ToString()!); Load(); }">
+                    @foreach (var s in Enum.GetValues<ReportPriceSource>())
+                    {
+                        <option value="@s" selected="@(s == _source)">@SourceLabel(s)</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="Report currency" For="pf-currency"><CommodityPicker Id="pf-currency" Value="@_currency" ValueChanged="c => { _currency = c; Load(); }" AllowEmpty /></FormField>
+            <label class="checkbox"><input type="checkbox" checked="@_zero" @onchange="e => { _zero = e.Value is true; Load(); }" /> Include accounts without shares</label>
+            <span class="spacer"></span>
+            <button type="button" class="btn" onclick="window.print()" title="Prints the rows visible on screen; the CSV download has every row"><Icon Name="print" /> Print</button>
+            <DownloadButton Label="CSV" FileName="portfolio.csv" Text="Csv" Disabled="@(_view is null)" />
+        </form>
+
+        <FormError Message="@Error" />
+
+        @if (_view is { } v)
+        {
+            @foreach (string w in v.Warnings)
+            {
+                <div class="alert alert-warning" role="status"><Icon Name="warning" /><span>@w</span></div>
+            }
+            <div class="grid grid-3">
+                <StatTile Label="Portfolio value" Amount="v.Total" Commodity="v.Currency" Note="@("At " + Money.Date(v.Date))" />
+                <StatTile Label="Holdings" Text="@v.Rows.Count.ToString(CultureInfo.InvariantCulture)" Note="Stock and fund accounts shown." />
+                <StatTile Label="Largest position" Text="@(v.Rows.Count == 0 ? "n/a" : v.Rows.MaxBy(r => r.Value.ToDouble())!.Symbol)"
+                          Note="@(v.Rows.Count == 0 || v.Total.IsZero ? null : Ui.Percent(v.Rows.Max(r => r.Value.ToDouble()) / v.Total.ToDouble()) + " of the portfolio")" />
+            </div>
+            @if (v.Rows.Count == 0)
+            {
+                <EmptyState Icon="invest" Title="No holdings" Text="There are no stock or fund accounts with shares at this date.">
+                    <a class="btn btn-primary" href="@(Ui.Invest + "/trade")">Enter a stock transaction</a>
+                </EmptyState>
+            }
+            else
+            {
+                <div class="grid grid-2" style="grid-template-columns: minmax(0, 2fr) minmax(0, 1fr)">
+                    <div class="card card-flush">
+                        <PrintNotice Count="v.Rows.Count" />
+                        <DataTable TItem="Row" Items="v.Rows" PageSize="50" Caption="Holdings" SearchText="@(r => r.Account + " " + r.Symbol + " " + r.Security)" Key="@(r => r.Id)" OnRowClick="Open" SearchPlaceholder="Filter holdings...">
+                            <Column TItem="Row" Title="Account" Value="@(r => r.Account)" InitialSort="asc">
+                                <Template Context="r"><a href="@(Ui.Invest + "/security/" + r.Id.ToString("D"))" @onclick:stopPropagation>@r.Account</a></Template>
+                            </Column>
+                            <Column TItem="Row" Title="Symbol" Value="@(r => r.Symbol)" />
+                            <Column TItem="Row" Title="Shares" Numeric SortBy="@(r => r.Units)"><Template Context="r"><span class="@Ui.Css(r.Units)">@Ui.Shares(r.Units)</span></Template></Column>
+                            <Column TItem="Row" Title="Price" Numeric SortBy="@(r => r.Price)"><Template Context="r">@Ui.Price(r.Price)@r.Marker</Template></Column>
+                            <Column TItem="Row" Title="Value" Numeric SortBy="@(r => r.Value)">
+                                <Template Context="r"><MoneyText Value="r.Value" Commodity="V.Currency" /></Template>
+                                <Footer><strong><MoneyText Value="V.Total" Commodity="V.Currency" ShowCommodity /></strong></Footer>
+                            </Column>
+                            <Column TItem="Row" Title="Share" Numeric SortBy="@(r => r.Value)"><Template Context="r">@(V.Total.IsZero ? "" : Ui.Percent(r.Value / V.Total, 1))</Template></Column>
+                        </DataTable>
+                        <p class="muted small" style="padding: var(--sp-2) var(--sp-3); margin: 0">* price derived from the account's own transactions. ** no price found, 1 assumed.</p>
+                    </div>
+                    <div class="card">
+                        <PieChart Slices="@v.Rows.Where(r => r.Value.IsPositive).OrderByDescending(r => r.Value.ToDouble()).Select(r => new PieSlice(r.Symbol, Money.ToChartValue(r.Value))).ToList()"
+                                  Title="Allocation by security" AriaLabel="Portfolio allocation by security" />
+                    </div>
+                </div>
+            }
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Row(Guid Id, string Account, string Symbol, string Security, Rational Units, Rational Price, string Marker, Rational Value);
+    private sealed record View(DateOnly Date, Commodity Currency, List<Row> Rows, Rational Total, List<string> Warnings);
+
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    // The shared DataTable builds its header, cells and footer from the Column parameters of the previous render
+    // (the columns receive their new parameters only after the table's markup is built). Column content therefore
+    // must not capture a local of the page's render: it reads the current view through this property instead.
+    private View V => _view!;
+
+    private DateOnly? _date;
+    private ReportPriceSource _source = ReportPriceSource.PriceDbLatest;
+    private string? _currency;
+    private bool _zero;
+    private View? _view;
+
+    internal static string SourceLabel(ReportPriceSource s) => s switch
+    {
+        ReportPriceSource.PriceDbLatest => "Most recent price",
+        ReportPriceSource.PriceDbNearest => "Price nearest to the date",
+        ReportPriceSource.PriceDbBefore => "Last price up to the date",
+        ReportPriceSource.WeightedAverage => "Weighted average of trades",
+        ReportPriceSource.AverageCost => "Average cost",
+        _ => s.ToString(),
+    };
+
+    internal static string Marker(PriceOrigin origin) => origin switch { PriceOrigin.Transaction => " *", PriceOrigin.None => " **", _ => "" };
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        if (!Host.IsOpen) { _view = null; return; }
+        TryRun(() => _view = Read(book =>
+        {
+            var report = new PortfolioService(book).Portfolio(new PortfolioOptions
+            {
+                Date = _date, PriceSource = _source, IncludeZeroShares = _zero,
+                Currency = _currency is { Length: > 0 } name ? book.Commodities.LookupUnique(name) : null,
+            });
+            return new View(report.Date, report.Currency,
+                report.Rows.Select(r => new Row(r.Account.Id, r.Account.FullName, r.Commodity.Mnemonic, r.Commodity.FullName, r.Units, r.Price, Marker(r.PriceOrigin), r.Value)).ToList(),
+                report.TotalValue, report.Warnings.ToList());
+        }));
+    }
+
+    private void Open(Row row) => Nav.NavigateTo(Ui.Invest + "/security/" + row.Id.ToString("D"));
+
+    private string Csv()
+    {
+        var sb = new System.Text.StringBuilder("Account,Symbol,Shares,Price,Value,Currency\r\n");
+        if (_view is { } v)
+            foreach (var r in v.Rows)
+                sb.Append('"').Append(r.Account.Replace("\"", "\"\"")).Append("\",").Append(r.Symbol).Append(',')
+                  .Append(Money.Number(r.Units, 4, group: false)).Append(',').Append(Money.Number(r.Price, 6, group: false)).Append(',')
+                  .Append(Money.Format(r.Value, v.Currency, group: false)).Append(',').Append(v.Currency.Mnemonic).Append("\r\n");
+        return sb.ToString();
+    }
+}

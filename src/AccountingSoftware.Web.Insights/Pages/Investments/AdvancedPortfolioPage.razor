@@ -1,0 +1,155 @@
+@page "/insights/investments/advanced"
+@inherits BookComponentBase
+
+<PageTitle>Advanced portfolio</PageTitle>
+<PageHeader Title="Advanced portfolio" Subtitle="Cost basis, realized and unrealized gains, income, fees and total return per security."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Advanced portfolio") })">
+    <InvestNav Active="advanced" />
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <form class="card no-print form-row" @onsubmit:preventDefault novalidate>
+            <FormField Label="Valuation date" For="ap-date"><DateInput Id="ap-date" Value="_date" ValueChanged="d => { _date = d; Load(); }" /></FormField>
+            <FormField Label="Price source" For="ap-source">
+                <select id="ap-source" class="input input-select" @onchange="e => { _source = Enum.Parse<ReportPriceSource>(e.Value!.ToString()!); Load(); }">
+                    @foreach (var s in Enum.GetValues<ReportPriceSource>())
+                    {
+                        <option value="@s" selected="@(s == _source)">@PortfolioPage.SourceLabel(s)</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="Basis method" For="ap-basis">
+                <select id="ap-basis" class="input input-select" @onchange="e => { _basis = Enum.Parse<BasisMethod>(e.Value!.ToString()!); Load(); }">
+                    <option value="Average" selected="@(_basis == BasisMethod.Average)">Average cost</option>
+                    <option value="Fifo" selected="@(_basis == BasisMethod.Fifo)">First in, first out</option>
+                    <option value="Lifo" selected="@(_basis == BasisMethod.Lifo)">Last in, first out</option>
+                </select>
+            </FormField>
+            <FormField Label="Brokerage fees" For="ap-fees">
+                <select id="ap-fees" class="input input-select" @onchange="e => { _fees = Enum.Parse<FeeHandling>(e.Value!.ToString()!); Load(); }">
+                    <option value="IncludeInBasis" selected="@(_fees == FeeHandling.IncludeInBasis)">Include in basis</option>
+                    <option value="IncludeInGain" selected="@(_fees == FeeHandling.IncludeInGain)">Include in gain</option>
+                    <option value="Ignore" selected="@(_fees == FeeHandling.Ignore)">Ignore</option>
+                </select>
+            </FormField>
+            <FormField Label="Report currency" For="ap-currency"><CommodityPicker Id="ap-currency" Value="@_currency" ValueChanged="c => { _currency = c; Load(); }" AllowEmpty /></FormField>
+            <label class="checkbox"><input type="checkbox" checked="@_preferList" @onchange="e => { _preferList = e.Value is true; Load(); }" /> Prefer the price list over trade prices</label>
+            <label class="checkbox"><input type="checkbox" checked="@_zero" @onchange="e => { _zero = e.Value is true; Load(); }" /> Include accounts without shares</label>
+            <span class="spacer"></span>
+            <button type="button" class="btn" onclick="window.print()" title="Prints the rows visible on screen; the CSV download has every row"><Icon Name="print" /> Print</button>
+            <DownloadButton Label="CSV" FileName="advanced-portfolio.csv" Text="Csv" Disabled="@(_view is null)" />
+        </form>
+
+        <FormError Message="@Error" />
+
+        @if (_view is { } v)
+        {
+            @foreach (string w in v.Warnings)
+            {
+                <div class="alert alert-warning" role="status"><Icon Name="warning" /><span>@w</span></div>
+            }
+            <div class="grid grid-4">
+                <StatTile Label="Market value" Amount="v.Totals.Value" Commodity="v.Currency" Note="@("At " + Money.Date(v.Date))" />
+                <StatTile Label="Cost basis" Amount="v.Totals.Basis" Commodity="v.Currency" />
+                <StatTile Label="Unrealized gain" Amount="v.Totals.Unrealized" Commodity="v.Currency" />
+                <StatTile Label="Realized gain" Amount="v.Totals.Realized" Commodity="v.Currency" />
+                <StatTile Label="Total gain" Amount="v.Totals.TotalGain" Commodity="v.Currency" Note="@("Rate of gain " + Ui.Percent(v.Totals.RateOfGain))" />
+                <StatTile Label="Income" Amount="v.Totals.Income" Commodity="v.Currency" Note="Dividends and interest." />
+                <StatTile Label="Brokerage fees" Amount="v.Totals.Fees" Commodity="v.Currency" />
+                <StatTile Label="Total return" Amount="v.Totals.TotalReturn" Commodity="v.Currency" Note="@("Rate of return " + Ui.Percent(v.Totals.RateOfReturn))" />
+            </div>
+            @if (v.Rows.Count == 0)
+            {
+                <EmptyState Icon="invest" Title="No holdings" Text="There are no stock or fund accounts to report at this date." />
+            }
+            else
+            {
+                <div class="card">
+                    <BarChart Categories="@v.Rows.Select(r => r.Symbol).ToList()" Stacked Height="220" Title="Gain by security" AriaLabel="Realized and unrealized gain by security"
+                              Series="@(new[] { new ChartSeriesModel("Realized gain", v.Rows.Select(r => Money.ToChartValue(r.Realized)).ToList()), new ChartSeriesModel("Unrealized gain", v.Rows.Select(r => Money.ToChartValue(r.Unrealized)).ToList()), new ChartSeriesModel("Income", v.Rows.Select(r => Money.ToChartValue(r.Income)).ToList()) })" />
+                </div>
+                <div class="card card-flush">
+                    <PrintNotice Count="v.Rows.Count" />
+                    <DataTable TItem="Row" Items="v.Rows" PageSize="50" Caption="Advanced portfolio" SearchText="@(r => r.Account + " " + r.Symbol)" Key="@(r => r.Id)" SearchPlaceholder="Filter holdings...">
+                        <Column TItem="Row" Title="Account" Value="@(r => r.Account)" InitialSort="asc">
+                            <Template Context="r"><a href="@(Ui.Invest + "/security/" + r.Id.ToString("D"))">@r.Account</a>@if (r.Warnings.Count > 0) { <span title="@string.Join(" ", r.Warnings)"> <Icon Name="warning" Title="@string.Join(" ", r.Warnings)" /></span> }</Template>
+                            <Footer><strong>Total</strong></Footer>
+                        </Column>
+                        <Column TItem="Row" Title="Symbol" Value="@(r => r.Symbol)" />
+                        <Column TItem="Row" Title="Shares" Numeric SortBy="@(r => r.Units)"><Template Context="r"><span class="@Ui.Css(r.Units)">@Ui.Shares(r.Units)</span></Template></Column>
+                        <Column TItem="Row" Title="Price" Numeric SortBy="@(r => r.Price)"><Template Context="r">@Ui.Price(r.Price)@r.Marker</Template></Column>
+                        <Column TItem="Row" Title="Basis" Numeric SortBy="@(r => r.Basis)"><Template Context="r"><MoneyText Value="r.Basis" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Basis" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Value" Numeric SortBy="@(r => r.Value)"><Template Context="r"><MoneyText Value="r.Value" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Value" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Money in" Numeric SortBy="@(r => r.MoneyIn)"><Template Context="r"><MoneyText Value="r.MoneyIn" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.MoneyIn" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Money out" Numeric SortBy="@(r => r.MoneyOut)"><Template Context="r"><MoneyText Value="r.MoneyOut" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.MoneyOut" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Realized" Numeric SortBy="@(r => r.Realized)"><Template Context="r"><MoneyText Value="r.Realized" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Realized" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Unrealized" Numeric SortBy="@(r => r.Unrealized)"><Template Context="r"><MoneyText Value="r.Unrealized" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Unrealized" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Total gain" Numeric SortBy="@(r => r.TotalGain)"><Template Context="r"><MoneyText Value="r.TotalGain" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.TotalGain" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Gain %" Numeric SortBy="@(r => r.RateOfGain ?? Rational.Zero)"><Template Context="r">@Ui.Percent(r.RateOfGain)</Template><Footer>@Ui.Percent(V.Totals.RateOfGain)</Footer></Column>
+                        <Column TItem="Row" Title="Income" Numeric SortBy="@(r => r.Income)"><Template Context="r"><MoneyText Value="r.Income" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Income" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Fees" Numeric SortBy="@(r => r.Fees)"><Template Context="r"><MoneyText Value="r.Fees" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.Fees" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Total return" Numeric SortBy="@(r => r.TotalReturn)"><Template Context="r"><MoneyText Value="r.TotalReturn" Commodity="V.Currency" /></Template><Footer><MoneyText Value="V.Totals.TotalReturn" Commodity="V.Currency" /></Footer></Column>
+                        <Column TItem="Row" Title="Return %" Numeric SortBy="@(r => r.RateOfReturn ?? Rational.Zero)"><Template Context="r">@Ui.Percent(r.RateOfReturn)</Template><Footer>@Ui.Percent(V.Totals.RateOfReturn)</Footer></Column>
+                    </DataTable>
+                    <p class="muted small" style="padding: var(--sp-2) var(--sp-3); margin: 0">* price derived from the account's own transactions. ** no price found, 1 assumed. Amounts in @v.Currency.Mnemonic.</p>
+                </div>
+            }
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Row(Guid Id, string Account, string Symbol, Rational Units, Rational Price, string Marker, Rational Basis, Rational Value, Rational MoneyIn, Rational MoneyOut,
+        Rational Realized, Rational Unrealized, Rational TotalGain, Rational? RateOfGain, Rational Income, Rational Fees, Rational TotalReturn, Rational? RateOfReturn, IReadOnlyList<string> Warnings);
+    private sealed record View(DateOnly Date, Commodity Currency, List<Row> Rows, Row Totals, List<string> Warnings);
+
+    private DateOnly? _date;
+
+    // The shared DataTable builds its header, cells and footer from the Column parameters of the previous render
+    // (the columns receive their new parameters only after the table's markup is built). Column content therefore
+    // must not capture a local of the page's render: it reads the current view through this property instead.
+    private View V => _view!;
+    private ReportPriceSource _source = ReportPriceSource.PriceDbNearest;
+    private BasisMethod _basis = BasisMethod.Average;
+    private FeeHandling _fees = FeeHandling.IncludeInBasis;
+    private string? _currency;
+    private bool _zero, _preferList = true;
+    private View? _view;
+
+    protected override void OnBookChanged() => Load();
+
+    private static Row ToRow(AdvancedPortfolioFigures f, Guid id, string account, string symbol, Rational units, Rational price, string marker, IReadOnlyList<string> warnings) =>
+        new(id, account, symbol, units, price, marker, f.Basis, f.Value, f.MoneyIn, f.MoneyOut, f.RealizedGain, f.UnrealizedGain, f.TotalGain, f.RateOfGain, f.Income,
+            f.BrokerageFees, f.TotalReturn, f.RateOfReturn, warnings);
+
+    private void Load()
+    {
+        if (!Host.IsOpen) { _view = null; return; }
+        TryRun(() => _view = Read(book =>
+        {
+            var report = new PortfolioService(book).AdvancedPortfolio(new AdvancedPortfolioOptions
+            {
+                Date = _date, PriceSource = _source, BasisMethod = _basis, FeeHandling = _fees, PreferPriceList = _preferList, IncludeZeroShares = _zero,
+                Currency = _currency is { Length: > 0 } name ? book.Commodities.LookupUnique(name) : null,
+            });
+            return new View(report.Date, report.Currency,
+                report.Rows.Select(r => ToRow(r, r.Account.Id, r.Account.FullName, r.Commodity.Mnemonic, r.Units, r.Price, PortfolioPage.Marker(r.PriceOrigin), r.Warnings)).ToList(),
+                ToRow(report.Totals, Guid.Empty, "Total", "", Rational.Zero, Rational.Zero, "", Array.Empty<string>()), report.Warnings.ToList());
+        }));
+    }
+
+    private string Csv()
+    {
+        var sb = new System.Text.StringBuilder("Account,Symbol,Shares,Price,Basis,Value,MoneyIn,MoneyOut,RealizedGain,UnrealizedGain,TotalGain,Income,Fees,TotalReturn\r\n");
+        if (_view is { } v)
+            foreach (var r in v.Rows.Append(v.Totals))
+            {
+                sb.Append('"').Append(r.Account.Replace("\"", "\"\"")).Append("\",").Append(r.Symbol).Append(',').Append(Money.Number(r.Units, 4, group: false)).Append(',').Append(Money.Number(r.Price, 6, group: false));
+                foreach (var amount in new[] { r.Basis, r.Value, r.MoneyIn, r.MoneyOut, r.Realized, r.Unrealized, r.TotalGain, r.Income, r.Fees, r.TotalReturn })
+                    sb.Append(',').Append(Money.Format(amount, v.Currency, group: false));
+                sb.Append("\r\n");
+            }
+        return sb.ToString();
+    }
+}

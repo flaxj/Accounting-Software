@@ -1,0 +1,247 @@
+@page "/banking/budgets/{Id:guid}/report"
+@inherits BankingPage
+
+<PageTitle>Budget vs actual</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="@("Budget vs actual" + (_name.Length > 0 ? ": " + _name : ""))" Subtitle="What was planned, what happened and the difference, per account and period"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Budgets", AreaNav.Budgets), new Crumb(_name.Length > 0 ? _name : "Budget", $"{AreaNav.Budgets}/{Id}"), new Crumb("Budget vs actual") })">
+    <Actions>
+        <a class="btn" href="@($"{AreaNav.Budgets}/{Id}")"><Icon Name="edit" /> Edit budget</a>
+        <DownloadButton Label="Download CSV" FileName="budget-vs-actual.csv" ContentType="text/csv" Text="Csv" Disabled="@(_rows.Count == 0)" />
+        <button type="button" class="btn no-print" onclick="window.print()"><Icon Name="print" /> Print</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (_missing)
+    {
+        <EmptyState Icon="warning" Title="Not found" Text="This budget does not exist (any more).">
+            <a class="btn" href="@AreaNav.Budgets">Back to the budgets</a>
+        </EmptyState>
+    }
+    else
+    {
+        <FormError Message="@Error" />
+        <div class="bk-toolbar no-print">
+            <div class="field">
+                <label for="br-from">From period</label>
+                <select id="br-from" class="input" value="@Bk.Int(_from)" @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int v)) { _from = v; if (_to < v) _to = v; _window = 0; Load(); } }">
+                    @foreach (var p in _allPeriods)
+                    {
+                        <option value="@Bk.Int(p.Index)">@Bk.Int(p.Index + 1): @Money.Date(p.Start)</option>
+                    }
+                </select>
+            </div>
+            <div class="field">
+                <label for="br-to">To period</label>
+                <select id="br-to" class="input" value="@Bk.Int(_to)" @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int v)) { _to = Math.Max(v, _from); _window = 0; Load(); } }">
+                    @foreach (var p in _allPeriods.Where(p => p.Index >= _from))
+                    {
+                        <option value="@Bk.Int(p.Index)">@Bk.Int(p.Index + 1): @Money.Date(p.End)</option>
+                    }
+                </select>
+            </div>
+            <button type="button" class="btn" @onclick="CurrentPeriod">Current period</button>
+            <button type="button" class="btn" @onclick="ToDate">Start to current</button>
+            <button type="button" class="btn" @onclick="WholeBudget">Whole budget</button>
+            <div class="field">
+                <label for="br-scope">Accounts</label>
+                <select id="br-scope" class="input" value="@_scope" @onchange="e => { _scope = e.Value?.ToString() ?? string.Empty; Load(); }">
+                    <option value="ie">Income and expenses</option>
+                    <option value="all">All accounts</option>
+                </select>
+            </div>
+            <label class="checkbox"><input type="checkbox" checked="@_accumulate" @onchange="e => { _accumulate = e.Value is true; Load(); }" /> Accumulate</label>
+            <label class="checkbox"><input type="checkbox" checked="@_omitZero" @onchange="e => { _omitZero = e.Value is true; Load(); }" /> Hide empty rows</label>
+            <label class="checkbox"><input type="checkbox" checked="@_detail" @onchange="e => _detail = e.Value is true" /> Show each period</label>
+        </div>
+
+        <div class="grid grid-2 mb-2">
+            <div class="card">
+                <BarChart Title="@("Expenses in " + _currency)" AriaLabel="Budgeted and actual expenses per period" Categories="_chartLabels" Series="_expenseSeries" Height="220" />
+            </div>
+            <div class="card">
+                <BarChart Title="@("Income in " + _currency)" AriaLabel="Budgeted and actual income per period" Categories="_chartLabels" Series="_incomeSeries" Height="220" />
+            </div>
+        </div>
+
+        <div class="bk-grid-wrap">
+            <table class="bk-grid">
+                <caption class="sr-only">Budget, actual and difference per account</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" class="bk-first" rowspan="2">Account</th>
+                        @if (_detail)
+                        {
+                            @foreach (var p in ShownPeriods)
+                            {
+                                <th scope="colgroup" colspan="3" style="text-align:center">@Bk.Int(p.Index + 1)<small>@Money.Date(p.Start) to @Money.Date(p.End)</small></th>
+                            }
+                        }
+                        <th scope="colgroup" colspan="3" style="text-align:center">Total<small>@(_accumulate ? "accumulated" : "of the periods")</small></th>
+                    </tr>
+                    <tr>
+                        @for (int i = 0; i < (_detail ? ShownPeriods.Count() : 0) + 1; i++)
+                        {
+                            <th scope="col" style="top:38px">Budget</th>
+                            <th scope="col" style="top:38px">Actual</th>
+                            <th scope="col" style="top:38px">Difference</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_rows.Count == 0)
+                    {
+                        <tr><td class="bk-first bk-pad" colspan="99">Nothing to show for this selection.</td></tr>
+                    }
+                    @foreach (var row in _rows.Skip(_page * PageSize).Take(PageSize))
+                    {
+                        <tr @key="row.Id" class="@(row.HasChildren ? "bk-parent" : null)">
+                            <th scope="row" class="bk-first" title="@row.FullName"><span style="padding-left:@(Bk.Int(Math.Max(0, row.Depth - 1) * 14))px">@row.Name</span></th>
+                            @if (_detail)
+                            {
+                                @foreach (var c in row.Cells.Skip(_window).Take(Window))
+                                {
+                                    <td class="num bk-pad" title="@c.Note">@c.Budget</td>
+                                    <td class="num bk-pad">@c.Actual</td>
+                                    <td class="num bk-pad @(c.Over ? "bk-diff-off" : "")">@c.Difference</td>
+                                }
+                            }
+                            <td class="num bk-pad">@row.Total.Budget</td>
+                            <td class="num bk-pad">@row.Total.Actual</td>
+                            <td class="num bk-pad @(row.Total.Over ? "bk-diff-off" : "")">@row.Total.Difference</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="bk-pager no-print">
+            <span>Accounts @Bk.Int(Math.Min(_rows.Count, _page * PageSize + 1)) to @Bk.Int(Math.Min(_rows.Count, (_page + 1) * PageSize)) of @Bk.Int(_rows.Count)</span>
+            <span class="spacer"></span>
+            @if (_detail && _periods.Count > Window)
+            {
+                <button type="button" class="btn btn-sm" disabled="@(_window == 0)" @onclick="() => _window = Math.Max(0, _window - Window)">&lsaquo; Earlier periods</button>
+                <button type="button" class="btn btn-sm" disabled="@(_window + Window >= _periods.Count)" @onclick="() => _window += Window">Later periods &rsaquo;</button>
+            }
+            <button type="button" class="btn btn-sm" disabled="@(_page == 0)" @onclick="() => _page--">Previous accounts</button>
+            <button type="button" class="btn btn-sm" disabled="@((_page + 1) * PageSize >= _rows.Count)" @onclick="() => _page++">Next accounts</button>
+        </div>
+        <p class="muted small">Difference = budget minus actual. A red difference means more was spent, or less was earned, than planned.</p>
+    }
+</RequireBook>
+
+@code {
+    private const int PageSize = 50, Window = 4;
+
+    [Parameter] public Guid Id { get; set; }
+
+    private sealed record PeriodVm(int Index, DateOnly Start, DateOnly End);
+    private sealed record CellVm(string Budget, string Actual, string Difference, bool Over, string? Note);
+    private sealed record RowVm(Guid Id, string Name, string FullName, int Depth, bool HasChildren, List<CellVm> Cells, CellVm Total);
+
+    private bool _missing, _accumulate, _omitZero = true, _detail = true, _initialised;
+    private string _name = "", _scope = "ie", _currency = "";
+    private int _from, _to, _page, _window;
+    private List<PeriodVm> _allPeriods = new(), _periods = new();
+    private List<RowVm> _rows = new();
+    private IReadOnlyList<string> _chartLabels = Array.Empty<string>();
+    private IReadOnlyList<ChartSeriesModel> _expenseSeries = Array.Empty<ChartSeriesModel>(), _incomeSeries = Array.Empty<ChartSeriesModel>();
+
+    private IEnumerable<PeriodVm> ShownPeriods => _periods.Skip(_window).Take(Window);
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        if (!HasBook) return;
+        _missing = false;
+        Error = Peek(book =>
+        {
+            var service = new BudgetService(book);
+            var budget = service.Find(Id);
+            if (budget is null) { _missing = true; return; }
+            _name = budget.Name;
+            _currency = book.DefaultCurrency.Mnemonic;
+            _allPeriods = Enumerable.Range(0, budget.NumPeriods).Select(p => new PeriodVm(p, budget.GetPeriodStart(p), budget.GetPeriodEnd(p))).ToList();
+            if (!_initialised)
+            {
+                _initialised = true;
+                _from = 0;
+                _to = service.ResolvePeriod(budget, BudgetPeriodSelector.Current);
+            }
+            _from = Math.Clamp(_from, 0, budget.NumPeriods - 1);
+            _to = Math.Clamp(_to, _from, budget.NumPeriods - 1);
+
+            var accounts = new List<Account>();
+            void Walk(Account parent)
+            {
+                foreach (var child in parent.Children.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (_scope == "all" || child.Type is AccountType.Income or AccountType.Expense) accounts.Add(child);
+                    Walk(child);
+                }
+            }
+            Walk(book.Root);
+
+            var report = service.BuildReport(budget, new BudgetReportOptions { Accounts = accounts, FromPeriod = _from, ToPeriod = _to, Accumulate = _accumulate, OmitZeroRows = _omitZero });
+            _periods = report.Periods.Select(p => new PeriodVm(p.Period, p.Start, p.End)).ToList();
+            CellVm Cell(Account a, BudgetReportCell c)
+            {
+                // spending more than planned, or earning less than planned, is the unfavourable direction
+                bool over = a.Type == AccountType.Income ? c.Difference > Rational.Zero : c.Difference < Rational.Zero;
+                return new CellVm(Blank(c.Budget, a), Blank(c.Actual, a), Blank(c.Difference, a), over && !c.Difference.IsZero, c.Note);
+            }
+            _rows = report.Rows.Select(r => new RowVm(r.Account.Id, r.Account.Name, r.Account.FullName, r.Account.Depth, r.Account.Children.Count > 0,
+                r.Cells.Select(c => Cell(r.Account, c)).ToList(), Cell(r.Account, r.Total))).ToList();
+            if (_page * PageSize >= Math.Max(1, _rows.Count)) _page = 0;
+            if (_window >= Math.Max(1, _periods.Count)) _window = 0;
+
+            // charts: top-level income and expense accounts (their figures already include the sub-accounts)
+            double[] Sum(AccountType type, Func<BudgetReportCell, Rational> pick) => Enumerable.Range(0, report.Periods.Count)
+                .Select(i => report.Rows.Where(r => r.Account.Type == type && r.Account.Parent?.Type != type && Equals(r.Account.Commodity, book.DefaultCurrency))
+                    .Sum(r => Money.ToChartValue(pick(r.Cells[i])))).ToArray();
+            _chartLabels = report.Periods.Select(p => Bk.Int(p.Period + 1)).ToList();
+            _expenseSeries = new[] { new ChartSeriesModel("Budget", Sum(AccountType.Expense, c => c.Budget)), new ChartSeriesModel("Actual", Sum(AccountType.Expense, c => c.Actual)) };
+            _incomeSeries = new[] { new ChartSeriesModel("Budget", Sum(AccountType.Income, c => c.Budget)), new ChartSeriesModel("Actual", Sum(AccountType.Income, c => c.Actual)) };
+        });
+    }
+
+    private static string Blank(Rational value, Account account) => value.IsZero ? "" : Money.Format(value, account.Commodity);
+
+    private void CurrentPeriod()
+    {
+        int current = ReadOr(0, book => new BudgetService(book).Find(Id) is { } b ? new BudgetService(book).ResolvePeriod(b, BudgetPeriodSelector.Current) : 0);
+        (_from, _to, _window) = (current, current, 0);
+        Load();
+    }
+
+    private void ToDate()
+    {
+        int current = ReadOr(0, book => new BudgetService(book).Find(Id) is { } b ? new BudgetService(book).ResolvePeriod(b, BudgetPeriodSelector.Current) : 0);
+        (_from, _to, _window) = (0, current, 0);
+        Load();
+    }
+
+    private void WholeBudget()
+    {
+        (_from, _to, _window) = (0, int.MaxValue, 0);
+        Load();
+    }
+
+    private string Csv()
+    {
+        var sb = new System.Text.StringBuilder();
+        var head = new List<string> { "Account" };
+        foreach (var p in _periods) head.AddRange(new[] { $"Budget {Money.Date(p.End)}", $"Actual {Money.Date(p.End)}", $"Difference {Money.Date(p.End)}" });
+        head.AddRange(new[] { "Budget total", "Actual total", "Difference total" });
+        sb.AppendLine(string.Join(",", head.Select(Bk.Csv)));
+        foreach (var r in _rows)
+        {
+            var line = new List<string> { r.FullName };
+            foreach (var c in r.Cells.Append(r.Total)) line.AddRange(new[] { c.Budget.Replace(",", ""), c.Actual.Replace(",", ""), c.Difference.Replace(",", "") });
+            sb.AppendLine(string.Join(",", line.Select(Bk.Csv)));
+        }
+        return sb.ToString();
+    }
+}

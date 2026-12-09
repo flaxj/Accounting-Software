@@ -1,0 +1,26 @@
+@page "/audit/registers"
+@page "/audit/engagements/{Id:guid}/registers"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="registers" OnSelect="@((Guid id) => SelectEngagement(id, "registers"))"
+                 Title="Contraventions and registers" Subtitle="Suspected contraventions of law or regulation, limitations of scope and control deficiencies.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            <section class="card au-section">
+                <div class="card-header"><strong>Suspected contraventions</strong>
+                    <Badge Kind="@(c.E.Contraventions.Any(x => x.Status is ContraventionStatus.Identified or ContraventionStatus.UnderAssessment) ? "warning" : "success")"
+                           Text="@($"{c.E.Contraventions.Count(x => x.Status is ContraventionStatus.Identified or ContraventionStatus.UnderAssessment)} pending")" /></div>
+                <ContraventionRegister />
+            </section>
+            <section class="card au-section">
+                <div class="card-header"><strong>Limitations of scope</strong></div>
+                <ScopeRegister />
+            </section>
+            <section class="card au-section">
+                <div class="card-header"><strong>Control deficiencies</strong></div>
+                <DeficiencyRegister />
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>

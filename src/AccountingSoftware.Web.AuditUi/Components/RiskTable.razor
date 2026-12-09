@@ -1,0 +1,43 @@
+@* The audit risk model per account area: AAR / (IR x CR) = planned detection risk, the resulting extent of evidence,
+   the Phase III approach and the likelihood of misstatement assessed after Phase II. *@
+<div class="table-wrap">
+    <table class="table table-dense">
+        <caption class="sr-only">Risk assessment per account area</caption>
+        <thead>
+            <tr>
+                <th scope="col">Area</th><th scope="col" class="num">Size</th><th scope="col">Inherent risk</th><th scope="col">Control risk</th>
+                <th scope="col">Rely on controls</th><th scope="col">Control risk after tests</th><th scope="col" class="num">Planned detection risk</th>
+                <th scope="col">Extent of evidence</th><th scope="col">Phase III approach</th>
+                @if (ShowLikelihood) { <th scope="col">Likelihood of misstatement</th> }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var r in Ctx.E.RiskAssessments.Where(r => r.InScope || ShowOutOfScope))
+            {
+                <tr class="@(r.InScope ? "" : "muted")">
+                    <th scope="row">@L.Area(r.Area)@if (!r.InScope) { <span class="small"> (out of scope)</span> }</th>
+                    <td class="num">@Ctx.M(r.BookAmount)</td>
+                    <td>@if (r.InherentRisk is { } ir) { <Badge Kind="@L.Kind(ir)" Text="@L.Of(ir)" Title="@r.InherentRiskRationale" /> } else { <span class="muted">not assessed</span> }</td>
+                    <td>@if (r.ControlRisk is { } cr) { <Badge Kind="@L.Kind(cr)" Text="@L.Of(cr)" Title="@r.ControlRiskRationale" /> } else { <span class="muted">not assessed</span> }</td>
+                    <td>@(r.PlanToRelyOnControls ? "yes" : "no")</td>
+                    <td>@if (r.RevisedControlRisk is { } rr) { <Badge Kind="@L.Kind(rr)" Text="@L.Of(rr)" /> } else { <span class="muted">-</span> }</td>
+                    <td class="num">@L.Pct(r.PlannedDetectionRisk)</td>
+                    <td>@(r.Extent is { } x ? L.Of(x) : "")</td>
+                    <td>@(r.Approach is { } a ? L.Of(a) : "")</td>
+                    @if (ShowLikelihood)
+                    {
+                        <td>@if (r.LikelihoodOfMisstatement is { } l) { <Badge Kind="@L.Kind(l)" Text="@L.Of(l)" Title="@r.LikelihoodRationale" /> @if (r.LikelihoodOverridden) { <span class="muted small"> overridden</span> } } else { <span class="muted">not assessed</span> }</td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+<p class="muted small mt-2">Audit risk model: planned detection risk = accepted audit risk (@L.Pct(Ctx.E.AcceptedAuditRisk)) / (inherent risk x control risk), with Low 40 %, Moderate 60 %, High 80 %, Maximum 100 %.
+    A lower planned detection risk calls for more evidence.</p>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter] public bool ShowLikelihood { get; set; }
+    [Parameter] public bool ShowOutOfScope { get; set; }
+}

@@ -1,0 +1,64 @@
+@* File picker that reads the chosen file over the circuit (no form post) and hands it over as UploadedFile.
+   Too large or unreadable files are reported inline. *@
+<div class="file-upload @Class">
+    <label class="btn" for="@Id">
+        <Icon Name="upload" /> @Label
+    </label>
+    <InputFile id="@Id" class="sr-only" OnChange="OnChange" accept="@Accept" disabled="@Disabled" />
+    @if (_name is not null)
+    {
+        <span class="file-upload-name">@_name</span>
+    }
+    @if (_busy)
+    {
+        <span class="muted" role="status">Reading...</span>
+    }
+    @if (_error is not null)
+    {
+        <span class="field-error" role="alert">@_error</span>
+    }
+</div>
+
+@code {
+    /// <summary>Raised with the file's name, type and bytes.</summary>
+    [Parameter, EditorRequired] public EventCallback<UploadedFile> OnUpload { get; set; }
+    [Parameter] public string Label { get; set; } = "Choose file...";
+    /// <summary>Accepted extensions, e.g. ".ofx,.qfx,.qif,.csv".</summary>
+    [Parameter] public string? Accept { get; set; }
+    /// <summary>Largest accepted size in bytes (default 20 MB).</summary>
+    [Parameter] public long MaxSize { get; set; } = 20 * 1024 * 1024;
+    [Parameter] public string Id { get; set; } = "upload-" + Guid.NewGuid().ToString("N")[..8];
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private string? _name, _error;
+    private bool _busy;
+
+    private async Task OnChange(InputFileChangeEventArgs e)
+    {
+        _error = null;
+        var file = e.File;
+        _name = file.Name;
+        if (file.Size > MaxSize)
+        {
+            _error = $"The file is larger than {MaxSize / (1024 * 1024)} MB.";
+            return;
+        }
+        _busy = true;
+        try
+        {
+            using var stream = file.OpenReadStream(MaxSize);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            await OnUpload.InvokeAsync(new UploadedFile(DownloadService.SafeName(file.Name), file.ContentType, buffer.ToArray()));
+        }
+        catch (IOException ex)
+        {
+            _error = "The file could not be read: " + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

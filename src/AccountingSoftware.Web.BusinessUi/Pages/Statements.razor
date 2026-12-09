@@ -1,0 +1,271 @@
+@page "/business/statements"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Statements</PageTitle>
+<BizStyles />
+<div class="no-print">
+    <PageHeader Title="Statements" Subtitle="Customer, vendor, employee and job statements"
+                Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Statements") })">
+        <Actions>
+            @if (_vm is not null)
+            {
+                <DownloadButton Label="Export CSV" FileName="statement.csv" ContentType="text/csv" Text="BuildCsv" Class="btn" />
+                <button type="button" class="btn btn-primary" onclick="window.print()"><Icon Name="print" /> Print</button>
+            }
+        </Actions>
+    </PageHeader>
+</div>
+
+<RequireBook>
+    <form class="biz-filter no-print" @onsubmit="Run" @onsubmit:preventDefault novalidate>
+        <FormField Label="Statement for" For="st-owner" Required Error="@_ownerError">
+            <OwnerSelect Id="st-owner" Value="@_ownerKey" ValueChanged="OwnerChanged" Options="_owners" />
+        </FormField>
+        <FormField Label="From" For="st-from" Required><DateInput Id="st-from" @bind-Value="_from" Required /></FormField>
+        <FormField Label="To" For="st-to" Required Error="@_dateError"><DateInput Id="st-to" @bind-Value="_to" Required /></FormField>
+        <FormField Label="Account (optional)" For="st-account">
+            <AccountPicker Id="st-account" @bind-Value="_accountId" Types="@PostTypes" Placeholder="All accounts" />
+        </FormField>
+        <label class="checkbox"><input type="checkbox" @bind="_showInactive" @bind:after="LoadOwners" /> Include inactive</label>
+        <button type="submit" class="btn btn-primary">Show statement</button>
+        <div class="btn-group" role="group" aria-label="Period shortcuts">
+            <button type="button" class="btn btn-sm" @onclick="() => Period(0)">This month</button>
+            <button type="button" class="btn btn-sm" @onclick="() => Period(1)">Last month</button>
+            <button type="button" class="btn btn-sm" @onclick="() => Period(2)">This year</button>
+            <button type="button" class="btn btn-sm" @onclick="() => Period(3)">Last year</button>
+        </div>
+    </form>
+    <FormError Message="@_error" />
+
+    @if (_vm is null)
+    {
+        @if (_error is null)
+        {
+            <EmptyState Icon="report" Title="Choose who the statement is for" Text="Pick a customer, vendor, employee or job and a period, then use Show statement." />
+        }
+    }
+    else
+    {
+        <article class="biz-doc" aria-label="@("Statement for " + _vm.OwnerName)">
+            <header class="biz-doc-head">
+                <div>
+                    <div class="biz-doc-company">@(_vm.CompanyName.Length > 0 ? _vm.CompanyName : "(Company name not set)")</div>
+                    <p class="biz-pre">@_vm.CompanyAddress</p>
+                    <p class="biz-pre small muted">@_vm.CompanyContact</p>
+                </div>
+                <div class="right">
+                    <h2>Statement</h2>
+                    <dl class="kv">
+                        <dt>Period</dt><dd>@Money.Date(_vm.From) to @Money.Date(_vm.To)</dd>
+                        <dt>Currency</dt><dd>@_vm.Currency.Mnemonic</dd>
+                    </dl>
+                </div>
+            </header>
+            <section class="biz-doc-parties">
+                <div>
+                    <h3>@_vm.OwnerKind</h3>
+                    <p class="biz-pre"><strong><a href="@Biz.OwnerUrl(_vm.OwnerKey)">@_vm.OwnerName</a></strong>@("\n" + _vm.Address)</p>
+                </div>
+                <div>
+                    <h3>Summary</h3>
+                    <dl class="kv">
+                        <dt>Opening balance</dt><dd class="num"><MoneyText Value="_vm.Opening" Commodity="_vm.Currency" /></dd>
+                        <dt>Charges</dt><dd class="num"><MoneyText Value="_vm.TotalCharges" Commodity="_vm.Currency" /></dd>
+                        <dt>Credits</dt><dd class="num"><MoneyText Value="_vm.TotalCredits" Commodity="_vm.Currency" /></dd>
+                        <dt><strong>Closing balance</strong></dt><dd class="num"><strong><MoneyText Value="_vm.Closing" Commodity="_vm.Currency" ShowCommodity /></strong></dd>
+                    </dl>
+                </div>
+            </section>
+
+            <div class="table-scroll">
+                <table class="table table-dense">
+                    <caption class="sr-only">Statement entries</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Date</th><th scope="col">Due</th><th scope="col">Reference</th><th scope="col">Type</th><th scope="col">Description</th>
+                            <th scope="col" class="num">Charge</th><th scope="col" class="num">Credit</th><th scope="col" class="num">Balance</th><th scope="col" class="num">Unpaid</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="nowrap">@Money.Date(_vm.From)</td><td></td><td></td><td></td><td><em>Opening balance</em></td><td></td><td></td>
+                            <td class="num"><MoneyText Value="_vm.Opening" Commodity="_vm.Currency" /></td><td></td>
+                        </tr>
+                        @foreach (var r in _vm.Rows)
+                        {
+                            <tr>
+                                <td class="nowrap">@Money.Date(r.Date)</td>
+                                <td class="nowrap">@Money.Date(r.Due)</td>
+                                <td>@if (r.InvoiceId is { } id) {<a href="@Biz.DocUrl(id)">@r.Reference</a>} else {@r.Reference}</td>
+                                <td>@r.Type</td>
+                                <td>
+                                    @r.Description
+                                    @if (r.Links.Length > 0) { <div class="biz-links">@r.Links</div> }
+                                </td>
+                                <td class="num"><MoneyText Value="r.Charge" Commodity="_vm.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="r.Credit" Commodity="_vm.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="r.Balance" Commodity="_vm.Currency" /></td>
+                                <td class="num">@if (r.Unpaid is { } u) {<MoneyText Value="u" Commodity="_vm.Currency" BlankZero />}</td>
+                            </tr>
+                        }
+                        @if (_vm.Rows.Count == 0)
+                        {
+                            <tr><td colspan="9" class="table-empty">No entries in this period.</td></tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <th scope="row" colspan="5">Closing balance on @Money.Date(_vm.To)</th>
+                            <td class="num strong"><MoneyText Value="_vm.TotalCharges" Commodity="_vm.Currency" /></td>
+                            <td class="num strong"><MoneyText Value="_vm.TotalCredits" Commodity="_vm.Currency" /></td>
+                            <td class="num strong"><MoneyText Value="_vm.Closing" Commodity="_vm.Currency" /></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+
+            <h3 class="mt-4">Aging on @Money.Date(_vm.To)</h3>
+            <table class="table table-dense">
+                <caption class="sr-only">Aging of the open amount</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" class="num">Pre-payment</th><th scope="col" class="num">Current</th><th scope="col" class="num">0-30 days</th>
+                        <th scope="col" class="num">31-60 days</th><th scope="col" class="num">61-90 days</th><th scope="col" class="num">91+ days</th><th scope="col" class="num">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td class="num"><MoneyText Value="_vm.Aging.PrePayment" Commodity="_vm.Currency" /></td>
+                        <td class="num"><MoneyText Value="_vm.Aging.Current" Commodity="_vm.Currency" /></td>
+                        <td class="num"><MoneyText Value="_vm.Aging.Days0To30" Commodity="_vm.Currency" /></td>
+                        <td class="num"><MoneyText Value="_vm.Aging.Days31To60" Commodity="_vm.Currency" /></td>
+                        <td class="num"><MoneyText Value="_vm.Aging.Days61To90" Commodity="_vm.Currency" /></td>
+                        <td class="num"><MoneyText Value="_vm.Aging.Days91Plus" Commodity="_vm.Currency" /></td>
+                        <td class="num strong"><MoneyText Value="_vm.Aging.Total" Commodity="_vm.Currency" /></td>
+                    </tr>
+                </tbody>
+            </table>
+            <p class="small muted">@_vm.SignNote</p>
+        </article>
+    }
+</RequireBook>
+
+@code {
+    [SupplyParameterFromQuery(Name = "owner")] public string? OwnerQuery { get; set; }
+
+    private sealed record Row(DateOnly Date, DateOnly? Due, string Reference, string Type, string Description, Guid? InvoiceId, Rational Charge, Rational Credit,
+        Rational Balance, Rational? Unpaid, string Links);
+    private sealed record Vm(string OwnerKey, string OwnerKind, string OwnerName, string Address, string CompanyName, string CompanyAddress, string CompanyContact,
+        DateOnly From, DateOnly To, Commodity Currency, Rational Opening, List<Row> Rows, Rational TotalCharges, Rational TotalCredits, Rational Closing,
+        AgingBuckets Aging, string SignNote);
+
+    private static readonly OwnerType[] AllTypes = { OwnerType.Customer, OwnerType.Vendor, OwnerType.Employee, OwnerType.Job };
+    private static readonly AccountType[] PostTypes = { AccountType.Receivable, AccountType.Payable };
+
+    private List<OwnerOption> _owners = new();
+    private string? _ownerKey, _ownerError, _dateError, _error, _appliedQuery;
+    private DateOnly? _from, _to;
+    private Guid? _accountId;
+    private bool _showInactive, _shown;
+    private Vm? _vm;
+
+    protected override void OnParametersSet()
+    {
+        if (OwnerQuery != _appliedQuery)
+        {
+            _appliedQuery = OwnerQuery;
+            if (Biz.ParseOwner(OwnerQuery) is { } o) { _ownerKey = Biz.Key(o); LoadOwners(); Run(); }
+        }
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (_from is null || _to is null)
+        {
+            var today = ReadOr(DateOnly.FromDateTime(DateTime.UtcNow), book => book.Clock.Today());
+            _from = new DateOnly(today.Year, 1, 1);
+            _to = today;
+        }
+        LoadOwners();
+        if (_shown) Run();
+    }
+
+    private void LoadOwners() =>
+        _owners = ReadOr(new List<OwnerOption>(), book => Biz.OwnerOptions(book, AllTypes, activeOnly: !_showInactive, keep: _ownerKey));
+
+    private void OwnerChanged(string? key)
+    {
+        _ownerKey = key;
+        _ownerError = null;
+        if (key is null) { _vm = null; _shown = false; }
+        else Run();
+    }
+
+    private void Period(int which)
+    {
+        var today = ReadOr(DateOnly.FromDateTime(DateTime.UtcNow), book => book.Clock.Today());
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+        (_from, _to) = which switch
+        {
+            0 => (monthStart, monthStart.AddMonths(1).AddDays(-1)),
+            1 => (monthStart.AddMonths(-1), monthStart.AddDays(-1)),
+            2 => (new DateOnly(today.Year, 1, 1), new DateOnly(today.Year, 12, 31)),
+            _ => (new DateOnly(today.Year - 1, 1, 1), new DateOnly(today.Year - 1, 12, 31)),
+        };
+        if (_ownerKey is not null) Run();
+    }
+
+    private void Run()
+    {
+        _error = null;
+        var owner = Biz.ParseOwner(_ownerKey);
+        _ownerError = owner is null ? "Choose who the statement is for." : null;
+        _dateError = _from is null || _to is null ? "Enter both dates." : _to < _from ? "The end date is before the start date." : null;
+        if (_ownerError is not null || _dateError is not null) { _vm = null; return; }
+        DateOnly from = _from!.Value, to = _to!.Value;
+        try
+        {
+            _vm = ReadOr<Vm?>(null, book =>
+            {
+                var biz = book.Business();
+                if (biz.FindOwner(owner) is not { } o) throw new AccountingException(ErrorCode.NotFound, "That owner no longer exists.");
+                var account = _accountId is { } a ? book.FindAccount(a) : null;
+                var st = biz.GetStatement(owner!, from, to, account);
+                var c = st.Company;
+                string contact = string.Join("\n", new[] { c.ContactPerson, c.Phone.Length > 0 ? "Phone " + c.Phone : "", c.Email, c.Website }.Where(s => s.Length > 0));
+                bool customer = biz.EndOwnerOf(owner!).Type == OwnerType.Customer;
+                var rows = st.Rows.Select(r => new Row(r.Date, r.DueDate, r.Reference, r.Type, r.Description, r.Invoice?.Id, r.Charge, r.Credit, r.Balance, r.Unpaid,
+                    string.Join("; ", r.Links.Select(l => l.Type + " " + l.Reference + " " + Money.Date(l.Date) + " " + Money.Format(l.Amount, st.Currency))))).ToList();
+                string address = string.Join("\n", (st.Address?.Lines ?? Array.Empty<string>()).Where(l => !string.Equals(l, st.OwnerName, StringComparison.OrdinalIgnoreCase)));
+                return new Vm(Biz.Key(owner!), Biz.TypeLabel(o.Type), st.OwnerName, address, c.Name, c.Address, contact, st.From, st.To, st.Currency, st.OpeningBalance, rows,
+                    st.TotalCharges, st.TotalCredits, st.ClosingBalance, st.Aging,
+                    customer ? "A positive balance is owed by the customer." : "A positive balance is owed to the " + (o.Type == OwnerType.Employee ? "employee." : "vendor."));
+            });
+            _shown = _vm is not null;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _vm = null;
+            _error = Errors.Friendly(ex);
+        }
+    }
+
+    private string BuildCsv()
+    {
+        if (_vm is null) return "";
+        string F(Rational v) => Money.Format(v, _vm.Currency, group: false);
+        var rows = new List<IEnumerable<string>>
+        {
+            new[] { "Date", "Due", "Reference", "Type", "Description", "Charge", "Credit", "Balance", "Unpaid", "Applied" },
+            new[] { Money.Date(_vm.From), "", "", "", "Opening balance", "", "", F(_vm.Opening), "", "" },
+        };
+        rows.AddRange(_vm.Rows.Select(r => (IEnumerable<string>)new[]
+        {
+            Money.Date(r.Date), Money.Date(r.Due), r.Reference, r.Type, r.Description, F(r.Charge), F(r.Credit), F(r.Balance), r.Unpaid is { } u ? F(u) : "", r.Links,
+        }));
+        rows.Add(new[] { Money.Date(_vm.To), "", "", "", "Closing balance", F(_vm.TotalCharges), F(_vm.TotalCredits), F(_vm.Closing), "", "" });
+        return Biz.Csv(rows);
+    }
+}

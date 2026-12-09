@@ -1,0 +1,201 @@
+@* Register / journal table shared by the account register, the general journal and the search results.
+   One <tbody> per transaction: the main line and, in journal style (or when selected in auto-split style), the split lines. *@
+<div class="table-wrap lg-reg">
+    <div class="table-scroll">
+        <table class="table table-dense" aria-label="@Caption">
+            <thead>
+                <tr>
+                    <th scope="col" style="width:6.5rem">Date</th>
+                    <th scope="col" style="width:5rem">Num</th>
+                    <th scope="col">Description</th>
+                    <th scope="col">@(ShowTransfer ? "Transfer" : "Account")</th>
+                    <th scope="col" style="width:2rem" title="Reconcile state"><abbr title="Reconcile state">R</abbr></th>
+                    <th scope="col" class="num" style="width:8rem">@DebitLabel</th>
+                    <th scope="col" class="num" style="width:8rem">@CreditLabel</th>
+                    @if (ShowBalance)
+                    {
+                        <th scope="col" class="num" style="width:8.5rem">Balance</th>
+                    }
+                    <th scope="col" style="width:9rem">Status</th>
+                </tr>
+            </thead>
+            @if (Rows.Count == 0)
+            {
+                <tbody><tr class="table-empty"><td colspan="@(ShowBalance ? 9 : 8)">@EmptyText</td></tr></tbody>
+            }
+            @for (int i = First; i < Math.Min(Rows.Count, First + _pageSize); i++)
+            {
+                var row = Rows[i];
+                bool selected = row.TxnId == SelectedId && (SelectedSplitId is null || row.SplitId == SelectedSplitId);
+                bool expanded = Style == RegisterStyle.Journal || (Style == RegisterStyle.AutoLedger && selected);
+                <tbody class="@(selected ? "selected" : null)" @key="(row.TxnId, row.SplitId)">
+                    <tr class="lg-main @(row.IsFuture ? "lg-future" : "") @(row.Voided ? "lg-void" : "") @(i == FutureIndex && i > 0 ? "lg-today" : "")"
+                        tabindex="0" aria-selected="@(selected ? "true" : "false")"
+                        @onclick="() => Select(row)" @ondblclick="() => OnOpen.InvokeAsync(row)" @onkeydown="e => RowKey(e, row)">
+                        <td class="nowrap">@Money.Date(row.Date)</td>
+                        <td>@row.Num</td>
+                        <td>
+                            @row.Description
+                            @if (DoubleLine && row.Notes.Length > 0)
+                            {
+                                <div class="lg-notes">@row.Notes</div>
+                            }
+                        </td>
+                        <td>
+                            @if (ShowTransfer)
+                            {
+                                if (row.TransferId is { } tid)
+                                {
+                                    <a href="@($"/ledger/register/{tid}")" @onclick:stopPropagation>@row.Transfer</a>
+                                }
+                                else
+                                {
+                                    <span class="muted">@row.Transfer</span>
+                                }
+                            }
+                            else if (row.SplitId is null && !expanded)
+                            {
+                                @* journal / search row without its split lines: name the accounts *@
+                                <span class="muted">@row.Transfer</span>
+                            }
+                        </td>
+                        <td>
+                            @if (row.SplitId is not null)
+                            {
+                                if (OnToggleReconcile.HasDelegate && row.State is ReconcileState.NotReconciled or ReconcileState.Cleared or ReconcileState.Reconciled)
+                                {
+                                    <button type="button" class="lg-rbtn" title="@(LedgerMaps.StateTitle(row.State) + " - click to change")"
+                                            aria-label="@($"Reconcile state: {LedgerMaps.StateTitle(row.State)}. Change")"
+                                            @onclick="() => OnToggleReconcile.InvokeAsync(row)" @onclick:stopPropagation @onkeydown:stopPropagation>@LedgerMaps.StateText(row.State)</button>
+                                }
+                                else
+                                {
+                                    <span class="mono" title="@LedgerMaps.StateTitle(row.State)">@LedgerMaps.StateText(row.State)</span>
+                                }
+                            }
+                        </td>
+                        <td class="num">@if (row.Debit is { } d) {<MoneyText Value="d" Commodity="row.Commodity" />}</td>
+                        <td class="num">@if (row.Credit is { } c) {<MoneyText Value="c" Commodity="row.Commodity" />}</td>
+                        @if (ShowBalance)
+                        {
+                            <td class="num">@if (row.Balance is { } b) {<MoneyText Value="b" Commodity="row.Commodity" />}</td>
+                        }
+                        <td class="nowrap">
+                            @if (row.Voided) {<Badge Text="Void" Kind="danger" />}
+                            @if (row.IsReadOnly && !row.Voided) {<Badge Text="Read-only" Kind="warning" Icon="lock" Title="@row.ReadOnlyReason" />}
+                            @if (row.ApprovedBy is not null) {<Badge Text="Approved" Kind="success" Title="@("Approved by " + row.ApprovedBy)" />}
+                            @if (row.Closing) {<Badge Text="Closing" Kind="info" />}
+                            @if (row.Documents > 0) {<Badge Text="@("Doc " + row.Documents.ToString(CultureInfo.InvariantCulture))" Kind="neutral" Title="Document references" />}
+                        </td>
+                    </tr>
+                    @if (expanded)
+                    {
+                        foreach (var line in row.Lines)
+                        {
+                            <tr class="lg-line">
+                                <td></td>
+                                <td>@line.Action</td>
+                                <td>@line.Memo</td>
+                                <td>
+                                    @if (line.AccountId is { } aid)
+                                    {
+                                        <a href="@($"/ledger/register/{aid}")">@line.Account</a>
+                                    }
+                                    else
+                                    {
+                                        @line.Account
+                                    }
+                                </td>
+                                <td><span class="mono" title="@LedgerMaps.StateTitle(line.State)">@LedgerMaps.StateText(line.State)</span></td>
+                                <td class="num">@if (line.Debit is { } ld) {<MoneyText Value="ld" Commodity="line.Commodity" />}</td>
+                                <td class="num">@if (line.Credit is { } lc) {<MoneyText Value="lc" Commodity="line.Commodity" />}</td>
+                                @if (ShowBalance)
+                                {
+                                    <td></td>
+                                }
+                                <td class="muted">@(line.Commodity is { } lcm && row.Commodity is { } rcm && !lcm.Equiv(rcm) ? lcm.Mnemonic : "")</td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            }
+        </table>
+    </div>
+    <div class="table-pager no-print">
+        <span class="pager-info">@PagerInfo</span>
+        <button type="button" class="btn btn-sm" disabled="@(_page <= 0)" @onclick="() => Go(0)" aria-label="First page">&laquo;</button>
+        <button type="button" class="btn btn-sm" disabled="@(_page <= 0)" @onclick="() => Go(_page - 1)" aria-label="Previous page">&lsaquo; Prev</button>
+        <span>Page @((_page + 1).ToString(CultureInfo.InvariantCulture)) of @(PageCount.ToString(CultureInfo.InvariantCulture))</span>
+        <button type="button" class="btn btn-sm" disabled="@(_page >= PageCount - 1)" @onclick="() => Go(_page + 1)" aria-label="Next page">Next &rsaquo;</button>
+        <button type="button" class="btn btn-sm" disabled="@(_page >= PageCount - 1)" @onclick="() => Go(PageCount - 1)" aria-label="Last page">&raquo;</button>
+        <label class="pager-size">Rows
+            <select class="input" value="@_pageSize.ToString(CultureInfo.InvariantCulture)" @onchange="SizeChanged" aria-label="Rows per page">
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="250">250</option>
+            </select>
+        </label>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<RowVm> Rows { get; set; } = Array.Empty<RowVm>();
+    [Parameter] public RegisterStyle Style { get; set; } = RegisterStyle.Ledger;
+    [Parameter] public bool DoubleLine { get; set; }
+    [Parameter] public bool ShowBalance { get; set; }
+    [Parameter] public bool ShowTransfer { get; set; } = true;
+    [Parameter] public string DebitLabel { get; set; } = "Debit";
+    [Parameter] public string CreditLabel { get; set; } = "Credit";
+    [Parameter] public string Caption { get; set; } = "Transactions";
+    [Parameter] public string EmptyText { get; set; } = "No transactions.";
+    [Parameter] public Guid? SelectedId { get; set; }
+    [Parameter] public Guid? SelectedSplitId { get; set; }
+    [Parameter] public EventCallback<RowVm> OnSelect { get; set; }
+    [Parameter] public EventCallback<RowVm> OnOpen { get; set; }
+    [Parameter] public EventCallback<RowVm> OnToggleReconcile { get; set; }
+    /// <summary>Index of the first future-dated row (a divider is drawn above it), or -1.</summary>
+    [Parameter] public int FutureIndex { get; set; } = -1;
+    /// <summary>Open on the last page (the most recent transactions of a date-ordered register).</summary>
+    [Parameter] public bool StartAtEnd { get; set; }
+    /// <summary>Changing this value jumps back to the start (or end) page, e.g. after a new search.</summary>
+    [Parameter] public object? ResetKey { get; set; }
+
+    private int _pageSize = 50;
+    private int _page = -1;
+    private object? _lastReset;
+
+    private int PageCount => Math.Max(1, (Rows.Count + _pageSize - 1) / _pageSize);
+    private int First => Math.Max(0, _page) * _pageSize;
+    private string PagerInfo => Rows.Count == 0 ? "0 rows"
+        : $"{(First + 1).ToString(CultureInfo.InvariantCulture)}-{Math.Min(Rows.Count, First + _pageSize).ToString(CultureInfo.InvariantCulture)} of {Rows.Count.ToString(CultureInfo.InvariantCulture)}";
+
+    protected override void OnParametersSet()
+    {
+        if (_page < 0 || !Equals(_lastReset, ResetKey))
+        {
+            _lastReset = ResetKey;
+            _page = StartAtEnd ? PageCount - 1 : 0;
+        }
+        if (_page > PageCount - 1) _page = PageCount - 1;
+    }
+
+    private void Go(int page) => _page = Math.Clamp(page, 0, PageCount - 1);
+
+    private void SizeChanged(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int size) || size <= 0) return;
+        int first = First;
+        _pageSize = size;
+        _page = StartAtEnd && first + size >= Rows.Count ? PageCount - 1 : first / size;
+    }
+
+    private Task Select(RowVm row) => OnSelect.InvokeAsync(row);
+
+    private Task RowKey(KeyboardEventArgs e, RowVm row) => e.Key switch
+    {
+        "Enter" => OnOpen.InvokeAsync(row),
+        " " => OnSelect.InvokeAsync(row),
+        _ => Task.CompletedTask,
+    };
+}

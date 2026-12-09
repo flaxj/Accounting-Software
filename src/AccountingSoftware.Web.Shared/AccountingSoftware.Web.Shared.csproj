@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AddRazorSupportForMvc>false</AddRazorSupportForMvc>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountingSoftware.Core\AccountingSoftware.Core.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Investments\AccountingSoftware.Investments.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Scheduling\AccountingSoftware.Scheduling.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Business\AccountingSoftware.Business.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Reconciliation\AccountingSoftware.Reconciliation.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.ImportExport\AccountingSoftware.ImportExport.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Reports\AccountingSoftware.Reports.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Audit\AccountingSoftware.Audit.csproj" />
+  </ItemGroup>
+
+</Project>

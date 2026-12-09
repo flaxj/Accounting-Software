@@ -1,0 +1,354 @@
+@page "/ledger/close"
+@inherits BookComponentBase
+
+<PageTitle>Period close</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Period close" Subtitle="Close the books: income and expenses to equity, lock the period, reopen the last close"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Period close") })" />
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        @if (!CanClose)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="info" /> <span>@(Host.IsReadOnly ? "The book is open read-only." : $"Closing and reopening periods needs an approver or administrator; you are signed in as {User.DisplayName} ({User.RoleLabel}).")</span></div>
+        }
+        <div class="grid grid-4">
+            <div class="tile"><div class="tile-label">Period locked through</div><div class="tile-value">@(_s.LockDate is { } ld ? Money.Date(ld) : "not locked")</div><div class="tile-note">transactions up to this date cannot be changed</div></div>
+            <div class="tile"><div class="tile-label">Last closing date</div><div class="tile-value">@(_s.LastClose is { } lc ? Money.Date(lc) : "never closed")</div><div class="tile-note">@_s.Records.Count.ToString(CultureInfo.InvariantCulture) closes on record</div></div>
+            <div class="tile"><div class="tile-label">Fiscal year end</div><div class="tile-value">@(_s.FiscalYearEnd is { } fye ? $"{MonthName(fye.Month)} {fye.Day.ToString(CultureInfo.InvariantCulture)}" : "December 31 (default)")</div><div class="tile-note">used by relative periods and reports</div></div>
+            <div class="tile"><div class="tile-label">First transaction</div><div class="tile-value">@Money.Date(_s.Earliest)</div><div class="tile-note">@_s.TransactionCount.ToString(CultureInfo.InvariantCulture) transactions in the book</div></div>
+        </div>
+
+        <div class="card">
+            <h2 class="mt-0">Close a period</h2>
+            <div class="form lg-wide">
+                <FormError Message="@_closeError" />
+                <EnterArea Class="form-grid" OnEnter="() => _confirmClose = Validate()">
+                    <FormField Label="Closing frequency" For="pc-freq" Hint="Proposes the next closing date after the last close.">
+                        <select id="pc-freq" class="input" value="@_frequency" @onchange="FrequencyChanged" disabled="@(!CanClose)">
+                            <option value="month">Monthly</option>
+                            <option value="quarter">Quarterly</option>
+                            <option value="year">Yearly</option>
+                        </select>
+                    </FormField>
+                    <FormField Label="Closing date" For="pc-date" Required Hint="Last day of the period being closed.">
+                        <DateInput Id="pc-date" Value="_date" ValueChanged="DateChanged" Required Disabled="@(!CanClose)" />
+                    </FormField>
+                    <FormField Label="Title" For="pc-title" Hint="@("Default: " + (_preview?.DefaultTitle ?? ""))"><input id="pc-title" class="input" @bind="_title" maxlength="120" disabled="@(!CanClose)" autocomplete="off" /></FormField>
+                    <FormField Label="Description of the closing entries" For="pc-desc"><input id="pc-desc" class="input" @bind="_description" maxlength="120" placeholder="Closing Entries" disabled="@(!CanClose)" autocomplete="off" /></FormField>
+                </EnterArea>
+                <div class="form-grid">
+                    <FormField Label="Close income to" For="pc-income" Hint="Empty = Equity:Retained Earnings (created when missing).">
+                        <AccountPicker Id="pc-income" @bind-Value="_incomeEquity" Types="@EquityTypes" Disabled="@(!CanClose)" Placeholder="Equity:Retained Earnings" />
+                    </FormField>
+                    <FormField Label="Close expenses to" For="pc-expense" Hint="Empty = Equity:Retained Earnings.">
+                        <AccountPicker Id="pc-expense" @bind-Value="_expenseEquity" Types="@EquityTypes" Disabled="@(!CanClose)" Placeholder="Equity:Retained Earnings" />
+                    </FormField>
+                </div>
+                <FormField Label="Notes" For="pc-notes"><textarea id="pc-notes" class="input" rows="2" @bind="_notes" maxlength="1000" disabled="@(!CanClose)"></textarea></FormField>
+                <label class="checkbox"><input type="checkbox" @bind="_lock" disabled="@(!CanClose)" /> Lock the period: transactions dated on or before the closing date can no longer be entered, changed or deleted</label>
+
+                @if (_preview is { } p)
+                {
+                    <div class="lg-sub" role="status" aria-label="Preview of the close">
+                        <strong>Preview</strong>
+                        <dl class="kv">
+                            <dt>Period</dt><dd>@(p.PreviousClosingDate is { } prev ? Money.Date(prev.AddDays(1)) : Money.Date(p.EarliestTransactionDate)) to @Money.Date(p.ClosingDate)</dd>
+                            <dt>Transactions in the period</dt><dd>@p.TransactionsInPeriod.ToString(CultureInfo.InvariantCulture) (of @p.TransactionCount.ToString(CultureInfo.InvariantCulture) up to the closing date)</dd>
+                            <dt>Income to be closed</dt><dd><MoneyText Value="_previewIncome" Commodity="_s.Currency" ShowCommodity /></dd>
+                            <dt>Expenses to be closed</dt><dd><MoneyText Value="_previewExpenses" Commodity="_s.Currency" ShowCommodity /></dd>
+                            <dt>Net result to equity</dt><dd><strong><MoneyText Value="@(_previewIncome - _previewExpenses)" Commodity="_s.Currency" ShowCommodity /></strong></dd>
+                        </dl>
+                        @foreach (var error in p.Errors)
+                        {
+                            @* a date the user chose is an error; the page's own proposal (for example the next year end right
+                               after a close, still in the future) is only a notice, not a failure of anything the user did *@
+                            if (_dateTouched)
+                            {
+                                <div class="alert alert-danger" role="alert"><Icon Name="warning" /> <span>@error</span></div>
+                            }
+                            else
+                            {
+                                <div class="alert alert-info" role="status"><Icon Name="info" /> <span>The next @FrequencyName closing date, @Money.Date(p.ClosingDate), cannot be closed yet: @error</span></div>
+                            }
+                        }
+                        @if (_outstanding > 1)
+                        {
+                            <span class="muted">@_outstanding.ToString(CultureInfo.InvariantCulture) @FrequencyName periods are outstanding from this date up to today.</span>
+                        }
+                    </div>
+                }
+                <div class="form-actions">
+                    <button type="button" class="btn btn-primary" disabled="@(!CanClose || _preview is not { CanClose: true })" @onclick="() => _confirmClose = Validate()"><Icon Name="lock" /> Close the period</button>
+                    <button type="button" class="btn" disabled="@(!CanClose || _preview is not { CanClose: true } || _outstanding < 2)" @onclick="() => _confirmAll = Validate()">Close all @_outstanding.ToString(CultureInfo.InvariantCulture) outstanding periods</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="card card-flush">
+            <div class="card-header"><h2>Closes on record</h2></div>
+            <DataTable Items="_s.Records" PageSize="25" Caption="Period closes" Key="r => r.Id" EmptyText="No period has been closed yet.">
+                <Column TItem="Rec" Title="Closing date" Value="r => r.Date" InitialSort="desc" Width="8rem" />
+                <Column TItem="Rec" Title="Title" Value="r => r.Title" />
+                <Column TItem="Rec" Title="Notes" Value="r => r.Notes" />
+                <Column TItem="Rec" Title="Transactions" Numeric Value="r => r.Transactions" Width="7rem" />
+                <Column TItem="Rec" Title="Closing entries" Sortable="false">
+                    <Template Context="r">
+                        @foreach (var entry in r.Entries)
+                        {
+                            <a href="@($"/ledger/transactions/{entry.Id}")" class="nowrap">@entry.Text</a><span> </span>
+                        }
+                    </Template>
+                </Column>
+                <Column TItem="Rec" Title="Locked" SortBy="r => r.Locked" Width="6rem"><Template Context="r">@if (r.Locked) {<Badge Text="Locked" Kind="warning" Icon="lock" />}</Template></Column>
+                <Column TItem="Rec" Title="Closed by" Value="r => r.By" Width="12rem" />
+                <Column TItem="Rec" Title="Actions" Sortable="false" Width="7rem" Class="no-print">
+                    <Template Context="r">
+                        @if (r.IsLatest)
+                        {
+                            <button type="button" class="btn btn-sm" disabled="@(!CanClose)" @onclick="() => _reopen = r">Reopen</button>
+                        }
+                    </Template>
+                </Column>
+            </DataTable>
+        </div>
+
+        <div class="grid grid-2">
+            <div class="card">
+                <h2 class="mt-0">Period lock</h2>
+                <p class="muted">The lock is normally set by a close. An administrator can move or remove it directly.</p>
+                <FormError Message="@_lockError" />
+                <div class="form-row">
+                    <FormField Label="Locked through" For="pc-lock"><DateInput Id="pc-lock" @bind-Value="_newLock" Disabled="@(!CanAdmin)" /></FormField>
+                    <button type="button" class="btn" disabled="@(!CanAdmin)" @onclick="SetLock">Set lock date</button>
+                    <button type="button" class="btn" disabled="@(!CanAdmin || _s.LockDate is null)" @onclick="ClearLock">Remove lock</button>
+                </div>
+            </div>
+            <div class="card">
+                <h2 class="mt-0">Fiscal year end</h2>
+                <p class="muted">Last day of the financial year.</p>
+                <div class="form-row">
+                    <FormField Label="Month" For="pc-fym">
+                        <select id="pc-fym" class="input" @bind="_fyMonth" disabled="@(!CanClose)">
+                            @for (int m = 1; m <= 12; m++)
+                            {
+                                <option value="@m">@MonthName(m)</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="Day" For="pc-fyd"><input id="pc-fyd" type="number" min="1" max="31" step="1" class="input" style="width:5rem" @bind="_fyDay" disabled="@(!CanClose)" /></FormField>
+                    <button type="button" class="btn" disabled="@(!CanClose)" @onclick="SaveFiscalYearEnd">Save</button>
+                    <button type="button" class="btn" disabled="@(!CanClose || _s.FiscalYearEnd is null)" @onclick="ClearFiscalYearEnd">Use default</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <ConfirmDialog Visible="_confirmClose" Title="Close the period?" ConfirmText="Close period" OnConfirm="Close" OnCancel="() => _confirmClose = false"
+                   Message="@($"Closing entries dated {Money.Date(_date)} move the income and expense balances to equity{(_lock ? " and the period is locked" : "")}. The last close can be reopened.")" />
+    <ConfirmDialog Visible="_confirmAll" Title="Close all outstanding periods?" ConfirmText="Close all" OnConfirm="CloseAll" OnCancel="() => _confirmAll = false"
+                   Message="@($"{_outstanding.ToString(CultureInfo.InvariantCulture)} {FrequencyName} periods from {Money.Date(_date)} up to today are closed one after the other.")" />
+    <ConfirmDialog Visible="_reopen is not null" Title="Reopen the last close?" Danger ConfirmText="Reopen" OnConfirm="Reopen" OnCancel="() => _reopen = null"
+                   Message="@($"The closing entries of {_reopen?.Date} are deleted and the period lock returns to its previous date.")" />
+</RequireBook>
+
+@code {
+    private sealed record EntryRef(Guid Id, string Text);
+    private sealed record Rec(Guid Id, string Date, string Title, string Notes, int Transactions, IReadOnlyList<EntryRef> Entries, bool Locked, string By, bool IsLatest);
+    private sealed record State(DateOnly? LockDate, DateOnly? LastClose, FiscalYearEnd? FiscalYearEnd, DateOnly Earliest, int TransactionCount,
+        IReadOnlyList<Rec> Records, Commodity? Currency);
+
+    private static readonly AccountType[] EquityTypes = { AccountType.Equity };
+
+    private State _s = new(null, null, null, default, 0, Array.Empty<Rec>(), null);
+    private string _frequency = "year";
+    private DateOnly? _date;
+    private bool _dateTouched;
+    private string _title = "", _description = "", _notes = "";
+    private Guid? _incomeEquity, _expenseEquity;
+    private bool _lock = true;
+    private PeriodClosePreview? _preview;
+    private Rational _previewIncome, _previewExpenses;
+    private int _outstanding;
+    private string? _closeError, _lockError;
+    private bool _confirmClose, _confirmAll;
+    private Rec? _reopen;
+    private DateOnly? _newLock;
+    private int _fyMonth = 12, _fyDay = 31;
+    private bool _fyLoaded;
+
+    private bool CanClose => !Host.IsReadOnly && User.CanApprove;
+    private bool CanAdmin => !Host.IsReadOnly && User.IsAdmin;
+    private PeriodRecurrence Recurrence => _frequency switch { "month" => PeriodRecurrence.Monthly, "quarter" => PeriodRecurrence.Quarterly, _ => PeriodRecurrence.Yearly };
+    private string FrequencyName => _frequency switch { "month" => "monthly", "quarter" => "quarterly", _ => "yearly" };
+
+    private static string MonthName(int month) => CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(Math.Clamp(month, 1, 12));
+
+    protected override void OnBookChanged()
+    {
+        if (!Host.IsOpen) { _s = new(null, null, null, default, 0, Array.Empty<Rec>(), null); _preview = null; return; }
+        var recurrence = Recurrence;
+        bool suggest = !_dateTouched || _date is null;
+        _s = Read(book =>
+        {
+            var closer = new PeriodCloseAssistant(book);
+            var records = closer.Records;
+            var latest = records.LastOrDefault();
+            var rows = records.Select(r => new Rec(r.Id, Money.Date(r.ClosingDate), r.Title, r.Notes, r.TransactionCount,
+                r.ClosingTransactionIds.Select(id => book.FindTransaction(id)).Where(t => t is not null)
+                    .Select(t => new EntryRef(t!.Id, t.Description.Length > 0 ? t.Description : "Closing entry")).ToList(),
+                r.Locked, $"{r.EnteredBy} {Money.DateTime(r.EnteredAt)}".Trim(), ReferenceEquals(r, latest))).ToList();
+            if (suggest) _date = closer.SuggestClosingDate(recurrence);
+            return new State(PeriodLock.GetLockDate(book), closer.LastClosingDate, AccountingPeriods.GetFiscalYearEnd(book), closer.EarliestTransactionDate(),
+                book.Transactions.Count, rows, book.DefaultCurrency);
+        });
+        if (!_fyLoaded) { _fyLoaded = true; _fyMonth = _s.FiscalYearEnd?.Month ?? 12; _fyDay = _s.FiscalYearEnd?.Day ?? 31; _newLock = _s.LockDate; }
+        LoadPreview();
+    }
+
+    private void LoadPreview()
+    {
+        _preview = null; _outstanding = 0; _previewIncome = _previewExpenses = Rational.Zero;
+        if (_date is not { } date || !Host.IsOpen) return;
+        var recurrence = Recurrence;
+        try
+        {
+            Read(book =>
+            {
+                var closer = new PeriodCloseAssistant(book);
+                _preview = closer.Preview(date);
+                _outstanding = closer.CountPeriods(date, recurrence);
+                var currency = book.DefaultCurrency;
+                Rational income = Rational.Zero, expenses = Rational.Zero;
+                foreach (var a in book.Accounts)
+                {
+                    if (a.Type is not (AccountType.Income or AccountType.Expense) || a.Commodity is not { } c) continue;
+                    var balance = a.GetBalanceAsOf(date);
+                    if (balance.IsZero) continue;
+                    if (!c.Equiv(currency) && !book.Prices.TryConvert(balance, c, currency, out balance, PriceLookup.NearestInTime, book.Clock.EndOfDay(date))) continue;
+                    if (a.Type == AccountType.Income) income -= balance; else expenses += balance;
+                }
+                _previewIncome = income; _previewExpenses = expenses;
+                return 0;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _closeError = Errors.Friendly(ex); }
+    }
+
+    private void FrequencyChanged(ChangeEventArgs e)
+    {
+        _frequency = e.Value?.ToString() ?? "year";
+        _dateTouched = false;
+        OnBookChanged();
+    }
+
+    private void DateChanged(DateOnly? date)
+    {
+        _date = date; _dateTouched = true; _closeError = null;
+        LoadPreview();
+    }
+
+    private bool Validate()
+    {
+        _closeError = _date is null ? "Enter the closing date." : _preview is { CanClose: false } p ? string.Join(" ", p.Errors) : null;
+        return _closeError is null;
+    }
+
+    private PeriodCloseRequest Request(Book book, DateOnly date) => new()
+    {
+        ClosingDate = date,
+        Title = string.IsNullOrWhiteSpace(_title) ? null : _title.Trim(),
+        Notes = _notes.Trim(),
+        Description = string.IsNullOrWhiteSpace(_description) ? null : _description.Trim(),
+        IncomeEquity = _incomeEquity is { } i ? book.GetAccount(i) : null,
+        ExpenseEquity = _expenseEquity is { } x ? book.GetAccount(x) : null,
+        LockPeriod = _lock,
+    };
+
+    private void Close()
+    {
+        _confirmClose = false;
+        if (_date is not { } date) return;
+        _closeError = Errors.Try(() => User.Execute(book => new PeriodCloseAssistant(book).Close(Request(book, date)).Id));
+        if (_closeError is not null) return;
+        Toasts.Success($"Period closed through {Money.Date(date)}.");
+        AfterClose();
+    }
+
+    private void CloseAll()
+    {
+        _confirmAll = false;
+        if (_date is not { } date) return;
+        var recurrence = Recurrence;
+        int count = 0;
+        _closeError = Errors.Try(() => User.Execute(book =>
+        {
+            // the title belongs to one period only: let every period get its default title
+            var template = Request(book, date) with { Title = null };
+            count = new PeriodCloseAssistant(book).CloseAll(date, recurrence, template).Count;
+        }));
+        if (_closeError is not null) return;
+        Toasts.Success($"{count.ToString(CultureInfo.InvariantCulture)} periods closed.");
+        AfterClose();
+    }
+
+    private void AfterClose()
+    {
+        _title = ""; _notes = ""; _dateTouched = false;
+        OnBookChanged();
+    }
+
+    private void Reopen()
+    {
+        if (_reopen is not { } rec) return;
+        _reopen = null;
+        if (Try(book =>
+            {
+                var closer = new PeriodCloseAssistant(book);
+                var record = closer.Records.FirstOrDefault(r => r.Id == rec.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The close no longer exists.");
+                closer.Reopen(record);
+            }, $"The close of {rec.Date} was reopened."))
+        {
+            _dateTouched = false;
+            OnBookChanged();
+        }
+    }
+
+    private void SetLock()
+    {
+        if (_newLock is not { } date) { _lockError = "Enter the date the books are locked through."; return; }
+        _lockError = Errors.Try(() => User.Execute(book =>
+        {
+            var old = PeriodLock.GetLockDate(book);
+            PeriodLock.SetLockDate(book, date);
+            book.Journal.RecordEvent("ledger.period.lock", "Period lock date set manually.", null, "lockDate", Money.Date(old), Money.Date(date));
+        }));
+        if (_lockError is null) Toasts.Success($"Period locked through {Money.Date(date)}.");
+    }
+
+    private void ClearLock()
+    {
+        _lockError = Errors.Try(() => User.Execute(book =>
+        {
+            var old = PeriodLock.GetLockDate(book);
+            PeriodLock.SetLockDate(book, null);
+            book.Journal.RecordEvent("ledger.period.lock", "Period lock removed manually.", null, "lockDate", Money.Date(old), "");
+        }));
+        if (_lockError is null) { _newLock = null; Toasts.Success("Period lock removed."); }
+    }
+
+    private void SaveFiscalYearEnd()
+    {
+        int month = Math.Clamp(_fyMonth, 1, 12);
+        int day = Math.Clamp(_fyDay, 1, DateTime.DaysInMonth(2001, month));        // 28 for February: valid in every year
+        if (month == 2 && _fyDay >= 29) day = 29;
+        _fyDay = day;
+        Try(book => AccountingPeriods.SetFiscalYearEnd(book, new FiscalYearEnd(month, day)), "Fiscal year end saved.");
+    }
+
+    private void ClearFiscalYearEnd()
+    {
+        if (Try(book => AccountingPeriods.SetFiscalYearEnd(book, null), "Fiscal year end reset to the default.")) { _fyMonth = 12; _fyDay = 31; }
+    }
+}

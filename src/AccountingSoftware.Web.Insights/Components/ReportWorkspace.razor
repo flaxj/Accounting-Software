@@ -1,0 +1,433 @@
+@* Runs one report of the registry: quick options, the generated options dialog, saved configurations, print and
+   downloads, summary tiles from the typed data and the (paged) report itself with drill-down.
+   The option values live in a ReportOptions object (ids and values only); the report is run inside the book's
+   read gate and again whenever the book changes. Query string: ?saved=<configuration id> loads a saved
+   configuration, ?o=key=value (repeatable) presets option values in their stored text form. *@
+@inherits BookComponentBase
+@inject NavigationManager Nav
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+
+@if (_def is null)
+{
+    <EmptyState Icon="report" Title="Unknown report" Text="@($"There is no report with the id '{ReportId}'.")">
+        <a class="btn btn-primary" href="@Ui.Reports">Open the reports centre</a>
+    </EmptyState>
+}
+else if (_options is not null)
+{
+    <div class="stack">
+        <div class="card no-print">
+            <div class="row">
+                @if (_savedName is not null)
+                {
+                    <Badge Kind="info" Icon="folder" Text="@("Saved: " + _savedName)" />
+                }
+                @if (HasPeriod)
+                {
+                    <label class="row" style="gap: var(--sp-1)">
+                        <span class="muted small">Period</span>
+                        <select class="input input-select" aria-label="Period preset" @onchange="SetPeriod" style="width: auto">
+                            <option value="" selected>Choose a period...</option>
+                            @foreach (var p in Periods)
+                            {
+                                <option value="@p.Label">@p.Label</option>
+                            }
+                        </select>
+                    </label>
+                }
+                <span class="spacer"></span>
+                <button type="button" class="btn" aria-expanded="@(_showOptions ? "true" : "false")" @onclick="() => _showOptions = !_showOptions"><Icon Name="settings" /> @(_showOptions ? "Hide options" : "All options")</button>
+                <button type="button" class="btn" @onclick="Reset" title="Back to the report's default options"><Icon Name="refresh" /> Defaults</button>
+                @if (_savedId is not null)
+                {
+                    <button type="button" class="btn" disabled="@Host.IsReadOnly" @onclick="UpdateSaved"><Icon Name="save" /> Update saved</button>
+                }
+                <button type="button" class="btn" disabled="@Host.IsReadOnly" @onclick="OpenSave"><Icon Name="save" /> Save as...</button>
+                <button type="button" class="btn" @onclick="Print" title="Prints the whole report: paged rows are all shown first"><Icon Name="print" /> Print</button>
+                @if (_result is not null)
+                {
+                    <span class="btn-group" role="group" aria-label="Download the report">
+                        @foreach (string type in _exportTypes)
+                        {
+                            @* an export the report cannot produce with the current options is switched off and says why *@
+                            string? blocked = _exportBlocked.GetValueOrDefault(type);
+                            <span @key="type" title="@blocked">
+                                <DownloadButton Label="@Ui.ExportLabel(type)" FileName="@FileName(type)" Text="@(() => Export(type))" Disabled="@(blocked is not null)" />
+                                @if (blocked is not null) { <span class="sr-only">@Ui.ExportLabel(type) download not available: @blocked</span> }
+                            </span>
+                        }
+                    </span>
+                }
+            </div>
+            @if (QuickDefs.Count > 0)
+            {
+                <div class="form-grid mt-2">
+                    @foreach (var def in QuickDefs.Where(d => d.Kind != OptionKind.Flag))
+                    {
+                        <div @key="def.Key" style="@(def.Kind == OptionKind.Accounts ? "grid-column: 1 / -1" : null)">
+                            <OptionEditor Options="_options" Def="def" OnChanged="Run" IdPrefix="@("q-" + ReportId)" />
+                        </div>
+                    }
+                </div>
+                @if (QuickDefs.Any(d => d.Kind == OptionKind.Flag))
+                {
+                    <div class="row mt-2" style="gap: var(--sp-1) var(--sp-4)">
+                        @foreach (var def in QuickDefs.Where(d => d.Kind == OptionKind.Flag))
+                        {
+                            <OptionEditor @key="def.Key" Options="_options" Def="def" OnChanged="Run" IdPrefix="@("q-" + ReportId)" />
+                        }
+                    </div>
+                }
+            }
+        </div>
+
+        @if (_showOptions)
+        {
+            <div class="no-print">
+                <OptionsPanel @key="_optionsVersion" Options="_options" OnChanged="Run" IdPrefix="@("o-" + ReportId)" />
+            </div>
+        }
+
+        <FormError Message="@(_runError ?? Error)" />
+
+        @if (_result is not null)
+        {
+            @if (Summary is not null && _result.Sections.Count > 0)
+            {
+                <ErrorPanel Title="The summary could not be shown">@Summary(_result)</ErrorPanel>
+            }
+            <ErrorPanel Title="The report could not be shown">
+                <PagedReportView @ref="_paged" Result="_result" ResetKey="_pageReset" OnLink="OpenLink" ShowOptions="@(_options.Has(ReportRegistry.OptionsSummaryOption) && _options.Flag(ReportRegistry.OptionsSummaryOption))" />
+            </ErrorPanel>
+        }
+    </div>
+
+    <TransactionDetail TransactionId="_transactionId" OnClose="() => _transactionId = null" OnAccount="OpenAccount" />
+
+    <Modal Visible="_saveOpen" Title="Save report configuration" Size="sm" OnClose="() => _saveOpen = false">
+        <ChildContent>
+            <form class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_saveError" />
+                <FormField Label="Name" For="save-report-name" Required Error="@_saveNameError" Hint="Saved in the book with the current options; a taken name gets a number.">
+                    <input id="save-report-name" class="input" @bind="_saveName" maxlength="120" />
+                </FormField>
+                <button type="submit" class="sr-only" tabindex="-1">Save</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _saveOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="Save">Save</button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    private static ReportRegistry Registry => ReportRegistry.Default;
+
+    private static readonly (string Label, RelativeDate From, RelativeDate To)[] Periods =
+    {
+        ("This month", RelativeDate.StartThisMonth, RelativeDate.EndThisMonth),
+        ("Previous month", RelativeDate.StartPreviousMonth, RelativeDate.EndPreviousMonth),
+        ("This quarter", RelativeDate.StartThisQuarter, RelativeDate.EndThisQuarter),
+        ("Previous quarter", RelativeDate.StartPreviousQuarter, RelativeDate.EndPreviousQuarter),
+        ("This year", RelativeDate.StartThisYear, RelativeDate.EndThisYear),
+        ("Previous year", RelativeDate.StartPreviousYear, RelativeDate.EndPreviousYear),
+        ("Year to date", RelativeDate.StartThisYear, RelativeDate.Today),
+        ("Accounting period to date", RelativeDate.StartAccountingPeriod, RelativeDate.Today),
+        ("Last 12 months", RelativeDate.OneYearAgo, RelativeDate.Today),
+    };
+
+    /// <summary>Id of the report in the registry.</summary>
+    [Parameter, EditorRequired] public string ReportId { get; set; } = "";
+    /// <summary>Option keys shown directly above the report (the rest is in "All options").</summary>
+    [Parameter] public IReadOnlyList<string>? QuickKeys { get; set; }
+    /// <summary>Tiles or charts built from the report's typed data, shown above the report.</summary>
+    [Parameter] public RenderFragment<ReportResult>? Summary { get; set; }
+    /// <summary>Page-specific defaults applied to a fresh option set (not to a saved configuration).</summary>
+    [Parameter] public Action<ReportOptions>? Configure { get; set; }
+    /// <summary>Show the full options dialog initially (used by the generic runner).</summary>
+    [Parameter] public bool OptionsOpen { get; set; }
+
+    private ReportDefinition? _def;
+    private ReportOptions? _options;
+    private ReportResult? _result;
+    private IReadOnlyList<string> _exportTypes = Array.Empty<string>();
+    // export types of the report's own (not the three general renderers) that cannot be produced right now: type -> reason
+    private readonly Dictionary<string, string> _exportBlocked = new(StringComparer.Ordinal);
+    private string? _runError, _initKey;
+    private Guid? _savedId;
+    private string? _savedName;
+    private bool _showOptions;
+    private int _optionsVersion;
+    private Guid? _transactionId;
+    private PagedReportView? _paged;
+    private int _pageReset;                 // tells the paged view to go back to page 1 (options changed, not just the book)
+    private bool _printPending, _disposed;
+    private string? _initReportId;
+    private string? _path;                  // path of the page this workspace was initialised for
+
+    private bool _saveOpen;
+    private string _saveName = "";
+    private string? _saveError, _saveNameError;
+
+    private bool HasPeriod => _options is not null && _options.Has("from") && _options.Has("to");
+
+    private List<OptionDefinition> QuickDefs => _options is null || QuickKeys is null ? new()
+        : QuickKeys.Select(k => _options.Definitions.FirstOrDefault(d => d.Key == k)).Where(d => d is not null).Select(d => d!).ToList();
+
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    protected override void OnParametersSet() => EnsureInitialised();
+
+    // Only a new query string on this page matters here (?saved=, ?o=); a new route arrives through the parameters.
+    // The handler can still be called once after Dispose (NavigationManager invokes a snapshot of its handlers)
+    // and for navigations to other pages: both are ignored, so the old report is not computed again for nothing.
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        if (_disposed || !SamePath(e.Location)) return;
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !SamePath(Nav.Uri)) return;
+            try { EnsureInitialised(); }
+            catch (Exception ex) when (Errors.IsExpected(ex)) { _runError = Errors.Friendly(ex); }
+            StateHasChanged();
+        });
+    }
+
+    private bool SamePath(string location) =>
+        _path is not null && Uri.TryCreate(location, UriKind.Absolute, out var uri) && string.Equals(uri.AbsolutePath, _path, StringComparison.Ordinal);
+
+    private void EnsureInitialised()
+    {
+        string key = ReportId + "|" + Nav.Uri;
+        if (key == _initKey) return;
+        string path = new Uri(Nav.Uri).AbsolutePath;
+        // same report but another path: the user is leaving this page (a parent re-rendered before the router
+        // replaced it); the new page initialises itself
+        if (_initKey is not null && _initReportId == ReportId && path != _path) return;
+        _initKey = key;
+        _initReportId = ReportId;
+        _path = path;
+        Initialise(fresh: false);
+    }
+
+    private void Initialise(bool fresh)
+    {
+        _def = Registry.Find(ReportId);
+        _options = null; _result = null; _runError = null; _savedId = null; _savedName = null;
+        _transactionId = null; _saveOpen = false;       // dialogs of the previous report or filter do not stay open
+        _optionsVersion++;
+        if (_def is null) return;
+        _exportTypes = Registry.ExportTypesOf(ReportId);
+        _showOptions = OptionsOpen;
+
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Nav.Uri).Query);
+        ReportOptions? options = null;
+        if (!fresh && query.TryGetValue("saved", out var saved) && Guid.TryParse(saved.ToString(), out var savedId))
+        {
+            options = ReadOr<ReportOptions?>(null, book =>
+            {
+                var store = new SavedReportStore(book);
+                var cfg = store.Find(savedId);
+                if (cfg is null || cfg.ReportId != ReportId) return null;
+                _savedName = cfg.Name;
+                return store.LoadOptions(cfg);
+            });
+            if (options is not null) _savedId = savedId;
+        }
+        if (options is null)
+        {
+            options = Registry.CreateOptions(ReportId);
+            try { Configure?.Invoke(options); }
+            catch (Exception ex) when (Errors.IsExpected(ex)) { _runError = Errors.Friendly(ex); }
+        }
+        if (!fresh && query.TryGetValue("o", out var presets))
+        {
+            var stored = new Dictionary<string, string>();
+            foreach (string? preset in presets)
+            {
+                int eq = preset?.IndexOf('=') ?? -1;
+                if (eq > 0) stored[preset![..eq]] = preset[(eq + 1)..];
+            }
+            options.Load(stored);
+        }
+        _options = options;
+        Run();
+    }
+
+    // the book changed (any user, save, auto-save): refresh the figures but keep the reader on the page of rows
+    protected override void OnBookChanged() => Compute();
+
+    /// <summary>Runs the report after an option change: paged rows start again at page 1.</summary>
+    private void Run()
+    {
+        _pageReset++;
+        Compute();
+    }
+
+    private void Compute()
+    {
+        _exportBlocked.Clear();
+        if (_options is null || _def is null) return;
+        if (!Host.IsOpen) { _result = null; return; }
+        try
+        {
+            var options = _options;
+            _result = Read(book => Registry.Run(book, ReportId, options));
+            _runError = null;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _result = null;
+            _runError = Errors.Friendly(ex);
+        }
+        CheckExports();
+    }
+
+    /// <summary>
+    /// The report's own export types (totals CSV, TXF) depend on its figures and options: one that cannot be
+    /// produced now (no figures yet, a layout the format does not support, or nothing to write) is found here by trying it, so its
+    /// button is switched off with the reason instead of failing with an error when it is clicked.
+    /// </summary>
+    private void CheckExports()
+    {
+        if (_result is not { } result) return;
+        foreach (string type in _exportTypes)
+        {
+            if (Read(_ => Registry.ExportUnavailableReason(result, type)) is { } reason) _exportBlocked[type] = reason;
+        }
+    }
+
+    private void Reset() => Initialise(fresh: true);
+
+    private void SetPeriod(ChangeEventArgs e)
+    {
+        var p = Periods.FirstOrDefault(x => x.Label == e.Value?.ToString());
+        if (p.Label is null || _options is null) return;
+        _options.Set("from", p.From).Set("to", p.To);
+        _optionsVersion++;
+        Run();
+    }
+
+    private string FileName(string type) =>
+        ReportId + "-" + Money.Date(DateOnly.FromDateTime(DateTime.Today)) + Ui.ExportExtension(type);
+
+    // exports render the whole result (not the visible page) inside the read gate: report data may reference book objects
+    private string Export(string type)
+    {
+        var result = _result ?? throw new InvalidOperationException("Run the report first.");
+        return Read(_ => Registry.Export(result, type));
+    }
+
+    /// <summary>Prints the complete report: sections cut by the paging are shown in full first.</summary>
+    private void Print()
+    {
+        _paged?.ShowAllRows();
+        _printPending = true;           // printed in OnAfterRenderAsync, when the browser has the full rows
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_printPending) return;
+        _printPending = false;
+        try { await JS.InvokeVoidAsync("window.print"); }
+        // the call returns when the print dialog closes: a long-open dialog or a lost connection is not an error
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or OperationCanceledException or InvalidOperationException) { }
+    }
+
+    /// <summary>
+    /// The general ledger of one account for the period of this report, so the listed transactions explain the
+    /// figure that was clicked. On the general ledger itself only the account filter changes; dates, other options
+    /// and a loaded saved configuration stay.
+    /// </summary>
+    private void OpenAccount(Guid accountId)
+    {
+        _transactionId = null;
+        if (_options is null) return;
+        if (ReportId == "general-ledger" && _options.Has("accounts"))
+        {
+            try { _options.Set("accounts", new[] { accountId }); }
+            catch (Exception ex) when (Errors.IsExpected(ex)) { _runError = Errors.Friendly(ex); return; }
+            _optionsVersion++;
+            Run();
+            return;
+        }
+        var presets = new List<(string Key, string Value)> { ("accounts", accountId.ToString("D")) };
+        if (HasPeriod)
+        {
+            presets.Add(("from", _options.DateValue("from").ToString()));
+            presets.Add(("to", _options.DateValue("to").ToString()));
+        }
+        else if (_options.Has("date") && _options.Definitions.Any(d => d.Key == "date" && d.Kind == OptionKind.Date))
+        {
+            // a position at a date is explained by everything up to that date
+            presets.Add(("from", ((ReportDate)new DateOnly(1900, 1, 1)).ToString()));
+            presets.Add(("to", _options.DateValue("date").ToString()));
+        }
+        Nav.NavigateTo(Ui.ReportRoute("general-ledger", null, presets.ToArray()));
+    }
+
+    private void OpenLink(Guid id)
+    {
+        string? target = ReadOr<string?>(null, book => book.FindAny(id) switch
+        {
+            Account a => "acc:" + a.Id.ToString("D"),
+            Transaction t => "txn:" + t.Id.ToString("D"),
+            Split s => "txn:" + s.Transaction.Id.ToString("D"),
+            Invoice i => Ui.ReportRoute("printable-invoice", null, ("invoice", i.Id.ToString("D"))),
+            IOwner o => Ui.ReportRoute(o.Type.ToString().ToLowerInvariant() + "-report", null, ("owner", o.Id.ToString("D"))),
+            _ => null,
+        });
+        if (target is null) Toasts.Info("There is no detail view for this item.");
+        else if (target.StartsWith("txn:", StringComparison.Ordinal)) _transactionId = Guid.Parse(target[4..]);
+        else if (target.StartsWith("acc:", StringComparison.Ordinal)) OpenAccount(Guid.Parse(target[4..]));
+        else Nav.NavigateTo(target);
+    }
+
+    private void OpenSave()
+    {
+        _saveName = _savedName ?? _def?.Name ?? ReportId;
+        _saveError = _saveNameError = null;
+        _saveOpen = true;
+    }
+
+    private void Save()
+    {
+        _saveNameError = string.IsNullOrWhiteSpace(_saveName) ? "Enter a name." : null;
+        if (_saveNameError is not null || _options is null) return;
+        var options = _options;
+        string name = _saveName.Trim();
+        if (Try(book => { var cfg = new SavedReportStore(book).Save(name, ReportId, options); return (cfg.Id, cfg.Name); }, out var saved))
+        {
+            _saveOpen = false;
+            _savedId = saved.Id;
+            _savedName = saved.Name;
+            Toasts.Success($"Saved as \"{saved.Name}\". Find it in the reports centre.");
+        }
+        else _saveError = Error;
+    }
+
+    private void UpdateSaved()
+    {
+        if (_savedId is not { } id || _options is null) return;
+        var options = _options;
+        Try(book =>
+        {
+            var store = new SavedReportStore(book);
+            var cfg = store.Find(id) ?? throw new AccountingException(ErrorCode.NotFound, "The saved configuration no longer exists.");
+            store.Update(cfg, options);
+        }, $"Saved configuration \"{_savedName}\" updated.");
+    }
+
+    public override void Dispose()
+    {
+        _disposed = true;
+        Nav.LocationChanged -= OnLocationChanged;
+        base.Dispose();
+    }
+}

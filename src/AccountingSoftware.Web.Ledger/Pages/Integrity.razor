@@ -1,0 +1,191 @@
+@page "/ledger/integrity"
+@inherits BookComponentBase
+
+<PageTitle>Integrity check</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Integrity check" Subtitle="Check and repair: orphan splits, unbalanced transactions, currency problems and account structure"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Integrity check") })" />
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        <div class="card">
+            <div class="form-row">
+                <FormField Label="Scope" For="scrub-scope" Hint="Leave empty to check the whole book; an account limits the check to it and its sub-accounts.">
+                    <AccountPicker Id="scrub-scope" @bind-Value="_scope" AllowPlaceholder IncludeHidden Placeholder="(whole book)" />
+                </FormField>
+                <button type="button" class="btn btn-primary" @onclick="Check"><Icon Name="search" /> Check (dry run)</button>
+                <button type="button" class="btn btn-danger" disabled="@(!CanRepair)" @onclick="() => _confirm = true" title="@RepairTitle">
+                    <Icon Name="check" /> Repair fixable findings
+                </button>
+            </div>
+            @if (_report is { Repaired: false, Fixable: > 0 } && CanFix && !CanRepair)
+            {
+                <p class="muted small" role="status">@RepairTitle</p>
+            }
+            <p class="muted small mb-0">The check changes nothing. Repairing moves orphan splits to Orphan-CUR accounts, balances transactions through Imbalance-CUR
+                (or trading accounts), fixes amount/value mismatches and removes empty balancing splits; every repair is recorded in the transaction journal under your name.</p>
+        </div>
+
+        @if (_report is { } r)
+        {
+            @if (_stale)
+            {
+                <div class="alert alert-info" role="status"><Icon Name="info" /> <span>The book has changed since this check. Run it again for current results.</span></div>
+            }
+            <div class="grid grid-4">
+                <div class="tile"><div class="tile-label">Result</div><div class="tile-value">@(r.Clean ? "Clean" : "Findings")</div><div class="tile-note">@(r.Repaired ? "after repair" : "dry run") at @r.When, @r.ScopeName</div></div>
+                <div class="tile"><div class="tile-label">Errors</div><div class="tile-value @(r.Errors > 0 ? "neg" : "")">@r.Errors.ToString(CultureInfo.InvariantCulture)</div><div class="tile-note">must be repaired</div></div>
+                <div class="tile"><div class="tile-label">Warnings</div><div class="tile-value">@r.Warnings.ToString(CultureInfo.InvariantCulture)</div><div class="tile-note">should be looked at</div></div>
+                <div class="tile"><div class="tile-label">@(r.Repaired ? "Repaired" : "Fixable")</div><div class="tile-value">@((r.Repaired ? r.Fixed : r.Fixable).ToString(CultureInfo.InvariantCulture))</div><div class="tile-note">@r.Info.ToString(CultureInfo.InvariantCulture) informational</div></div>
+            </div>
+            @if (r.Aborted)
+            {
+                <div class="alert alert-warning" role="alert"><Icon Name="warning" /> <span>The run was aborted before it finished; the list below is incomplete.</span></div>
+            }
+            @if (r.Findings.Count == 0)
+            {
+                <EmptyState Icon="check" Title="No findings" Text="Every transaction balances, every split has an account and the account tree is consistent." />
+            }
+            else
+            {
+                <DataTable Items="r.Findings" PageSize="50" Caption="Integrity findings" SearchText="@(f => f.Kind + " " + f.Message + " " + f.Account)" SearchPlaceholder="Filter findings">
+                    <Column TItem="Finding" Title="Severity" SortBy="f => f.SeverityRank" InitialSort="desc" Width="7rem">
+                        <Template Context="f"><Badge Text="@f.Severity" Kind="@(f.Severity == "Error" ? "danger" : f.Severity == "Warning" ? "warning" : "info")" /></Template>
+                    </Column>
+                    <Column TItem="Finding" Title="Finding" Value="f => f.Kind" Width="14rem" />
+                    <Column TItem="Finding" Title="Details" Value="f => f.Message" />
+                    <Column TItem="Finding" Title="Where" Sortable="false">
+                        <Template Context="f">
+                            @if (f.TransactionId is { } tid)
+                            {
+                                <a href="@($"/ledger/transactions/{tid}")">@(f.Transaction.Length > 0 ? f.Transaction : "Transaction")</a>
+                            }
+                            @if (f.AccountId is { } aid)
+                            {
+                                <span> </span><a href="@($"/ledger/register/{aid}")">@f.Account</a>
+                            }
+                        </Template>
+                    </Column>
+                    <Column TItem="Finding" Title="Repair" SortBy="f => f.Fixed ? 2 : f.Fixable ? 1 : 0" Width="8rem">
+                        <Template Context="f">
+                            @if (f.Fixed) {<Badge Text="Repaired" Kind="success" Icon="check" />}
+                            else if (f.Fixable) {<Badge Text="Automatic" Kind="info" />}
+                            else {<Badge Text="Manual" Kind="neutral" Title="Correct this in the account or transaction" />}
+                        </Template>
+                    </Column>
+                </DataTable>
+            }
+        }
+        else
+        {
+            <EmptyState Icon="check" Title="Not checked yet" Text="Run the check to list problems. Nothing is changed until you choose to repair." />
+        }
+    </div>
+
+    <ConfirmDialog Visible="_confirm" Title="@(_report?.ScopeId is null ? "Repair the book?" : "Repair the account?")" Message="@ConfirmText"
+                   ConfirmText="Repair" OnConfirm="Fix" OnCancel="() => _confirm = false" />
+</RequireBook>
+
+@code {
+    private sealed record Finding(string Severity, int SeverityRank, string Kind, string Message, bool Fixable, bool Fixed,
+        Guid? AccountId, string Account, Guid? TransactionId, string Transaction);
+
+    private sealed record Report(IReadOnlyList<Finding> Findings, bool Repaired, bool Aborted, bool Clean, int Errors, int Warnings, int Info,
+        int Fixable, int Fixed, string When, string ScopeName, Guid? ScopeId);
+
+    private Guid? _scope;
+    private Report? _report;
+    private bool _stale;
+    private bool _confirm;
+    private long _version;
+
+    private bool CanFix => !Host.IsReadOnly && User.CanEditLedger;
+
+    /// <summary>Repair only what was reviewed: a current dry run whose scope is the one shown in the picker.</summary>
+    private bool CanRepair => CanFix && _report is { Repaired: false, Fixable: > 0 } r && !_stale && r.ScopeId == _scope;
+
+    private string RepairTitle =>
+        !User.CanEditLedger ? "Only bookkeepers, approvers and administrators can repair."
+        : Host.IsReadOnly ? "The book is open read-only."
+        : _report is null ? "Run the check first."
+        : _report.Repaired || _report.Fixable == 0 ? "Nothing to repair."
+        : _stale ? "The book has changed since the check. Run the check again before repairing."
+        : _report.ScopeId != _scope ? $"The scope was changed after the check of {_report.ScopeName}. Run the check again before repairing."
+        : "Repair everything that can be repaired automatically";
+
+    private string ConfirmText => _report is null ? ""
+        : $"The {_report.Fixable.ToString(CultureInfo.InvariantCulture)} findings marked Automatic in the check of {(_report.ScopeId is null ? "the whole book" : _report.ScopeName + " and its sub-accounts")} are repaired now. "
+          + "The changes are recorded in the transaction journal and stay in memory until the book is saved.";
+
+    protected override void OnBookChanged()
+    {
+        if (!Host.IsOpen) { _report = null; return; }
+        if (_report is not null && Host.Version != _version) _stale = true;
+    }
+
+    private static string KindName(ScrubFindingKind k) => k switch
+    {
+        ScrubFindingKind.OrphanSplit => "Split without account",
+        ScrubFindingKind.UnbalancedTransaction => "Unbalanced transaction",
+        ScrubFindingKind.AmountValueMismatch => "Amount / value mismatch",
+        ScrubFindingKind.EmptyImbalanceSplit => "Empty balancing split",
+        ScrubFindingKind.NonCurrencyTransactionCurrency => "Transaction currency is not a currency",
+        ScrubFindingKind.AccountNameContainsSeparator => "Account name contains the separator",
+        ScrubFindingKind.IncompatibleParentType => "Account type does not fit its parent",
+        ScrubFindingKind.DuplicateSiblingName => "Duplicate account name",
+        ScrubFindingKind.PostingToPlaceholder => "Transactions in a placeholder account",
+        ScrubFindingKind.AccountWithoutCommodity => "Account without commodity",
+        ScrubFindingKind.DanglingReversalLink => "Reversal link to a missing transaction",
+        _ => k.ToString(),
+    };
+
+    private static Report Map(Book book, ScrubReport report, Account? scope)
+    {
+        var findings = report.Findings.Select(f =>
+        {
+            var account = f.AccountId is { } aid ? book.FindAccount(aid) : null;
+            var txn = f.TransactionId is { } tid ? book.FindTransaction(tid) : null;
+            return new Finding(f.Severity.ToString(), (int)f.Severity, KindName(f.Kind), f.Message, f.Fixable, f.Fixed,
+                account?.Id, account?.FullName ?? "", txn?.Id, txn is null ? "" : $"{Money.Date(txn.PostedDate)} {txn.Description}".Trim());
+        }).ToList();
+        return new Report(findings, !report.DryRun, report.Aborted, report.IsClean,
+            findings.Count(f => f.SeverityRank == (int)ScrubSeverity.Error), findings.Count(f => f.SeverityRank == (int)ScrubSeverity.Warning),
+            findings.Count(f => f.SeverityRank == (int)ScrubSeverity.Info), findings.Count(f => f.Fixable), report.FixedCount,
+            Money.DateTime(book.Clock.Now), scope is null ? "whole book" : scope.FullName, scope?.Id);
+    }
+
+    private void Check()
+    {
+        var scopeId = _scope;
+        TryRun(() =>
+        {
+            _report = Read(book =>
+            {
+                var scope = scopeId is { } id ? book.FindAccount(id) : null;
+                return Map(book, Scrubber.Run(book, dryRun: true, scope: scope), scope);
+            });
+            _version = Host.Version;
+            _stale = false;
+        });
+    }
+
+    private void Fix()
+    {
+        _confirm = false;
+        if (!CanRepair || _report is not { } reviewed) return;
+        var scopeId = reviewed.ScopeId;                                // the scope of the report that was reviewed, not the picker
+        if (!Try(book =>
+            {
+                var scope = scopeId is { } id
+                    ? book.FindAccount(id) ?? throw new AccountingException(ErrorCode.NotFound, "The account of the check no longer exists. Run the check again.")
+                    : null;
+                return Map(book, Scrubber.Run(book, dryRun: false, scope: scope), scope);
+            }, out var report) || report is null) return;
+        _report = report;
+        _version = Host.Version;
+        _stale = false;
+        if (report.Fixed > 0) Toasts.Success($"{report.Fixed.ToString(CultureInfo.InvariantCulture)} findings repaired.");
+        else Toasts.Info("Nothing needed to be repaired.");
+    }
+}

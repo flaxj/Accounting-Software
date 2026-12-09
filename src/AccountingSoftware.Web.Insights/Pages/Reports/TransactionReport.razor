@@ -1,0 +1,24 @@
+@page "/insights/reports/transactions"
+
+<PageTitle>Transaction report</PageTitle>
+<PageHeader Title="Transaction report" Subtitle="Search, sort and subtotal transactions of chosen accounts."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Transaction report") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="transaction-report" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is TransactionReportData d)
+            {
+                <div class="grid grid-3">
+                    <StatTile Label="Entries" Text="@(d.Splits.Count.ToString("#,0", CultureInfo.InvariantCulture))" Note="Rows are paged; downloads contain all of them." />
+                    <StatTile Label="From" Text="@Money.Date(d.From)" />
+                    <StatTile Label="To" Text="@Money.Date(d.To)" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "accounts", "primaryKey", "primarySubtotal", "primaryDateSubtotal", "detail", "transactionFilter", "showSubtotalTable" };
+}

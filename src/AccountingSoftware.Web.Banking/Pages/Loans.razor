@@ -1,0 +1,86 @@
+@page "/banking/loans"
+@inherits BankingPage
+
+<PageTitle>Loans and mortgages</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Loans and mortgages" Subtitle="Loan data, repayment schedules and the scheduled transactions that pay them"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Loans and mortgages") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.Calculator"><Icon Name="calculator" /> Financial calculator</a>
+        @if (CanEdit)
+        {
+            <a class="btn btn-primary" href="@(AreaNav.Loans + "/new")"><Icon Name="plus" /> New loan</a>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <DataTable TItem="Row" Items="_rows" PageSize="25" Caption="Loans" Key="r => r.Id" SearchText="r => r.Name + ' ' + r.Account"
+               EmptyText="No loan has been set up yet. Use New loan to enter a loan or mortgage and its repayment.">
+        <Column TItem="Row" Title="Loan" Value="r => r.Name" InitialSort="asc">
+            <Template Context="r"><a href="@($"{AreaNav.Loans}/{r.Id}")">@r.Name</a></Template>
+        </Column>
+        <Column TItem="Row" Title="Loan account" Value="r => r.Account" />
+        <Column TItem="Row" Title="Amount" Numeric Value="r => r.Principal" SortBy="r => r.PrincipalValue" />
+        <Column TItem="Row" Title="Rate" Numeric Value="r => r.Rate" SortBy="r => r.RateValue" />
+        <Column TItem="Row" Title="Start" Value="r => Money.Date(r.Start)" SortBy="r => r.Start" />
+        <Column TItem="Row" Title="Payments" Value="r => r.Payments" />
+        <Column TItem="Row" Title="Payment" Numeric Value="r => r.Payment" />
+        <Column TItem="Row" Title="Actions" Sortable="false">
+            <Template Context="r">
+                <a class="btn btn-sm" href="@($"{AreaNav.Loans}/{r.Id}")"><Icon Name="edit" /> Open</a>
+                <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit)" @onclick="() => _delete = r"><Icon Name="trash" /> Delete</button>
+            </Template>
+        </Column>
+    </DataTable>
+</RequireBook>
+
+<ConfirmDialog Visible="_delete is not null" Title="Delete loan" Danger ConfirmText="Delete"
+               Message="@($"Delete the loan '{_delete?.Name}'? Posted payments and scheduled transactions created from it stay in the book.")"
+               OnConfirm="Delete" OnCancel="() => _delete = null" />
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Account, string Principal, Rational PrincipalValue, string Rate, Rational RateValue, DateOnly Start, string Payments, string Payment);
+
+    private List<Row> _rows = new();
+    private Row? _delete;
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr(new List<Row>(), book =>
+        {
+            var assistant = new LoanAssistant(book);
+            return assistant.Loans.Select(l =>
+            {
+                var account = l.PrimaryAccountId is { } id ? book.FindAccount(id) : null;
+                string payment = "";
+                if (assistant.Validate(l).Count == 0)
+                {
+                    try { payment = Money.Format(assistant.ComputePayment(l, LoanAssistant.FirstInstance(l)).Payment, account?.Commodity); }
+                    catch (Exception ex) when (Errors.IsExpected(ex)) { payment = "-"; }
+                }
+                return new Row(l.Id, l.Name.Length > 0 ? l.Name : l.RepaymentMemo, account?.FullName ?? "(account deleted)", Money.Format(l.Principal, account?.Commodity), l.Principal,
+                    Bk.Plain(l.InterestRate) + " %", l.InterestRate, l.StartDate,
+                    $"{Bk.Int(LoanAssistant.RemainingPayments(l))} of {Bk.Int(LoanAssistant.TotalPayments(l))} left, {Bk.Describe(l.RepaymentSchedule).ToLowerInvariant()}", payment);
+            }).ToList();
+        });
+    }
+
+    private void Delete()
+    {
+        if (_delete is not { } row) return;
+        _delete = null;
+        Try(book =>
+        {
+            var assistant = new LoanAssistant(book);
+            if (assistant.Loans.FirstOrDefault(l => l.Id == row.Id) is { } loan) assistant.Remove(loan);
+        }, $"'{row.Name}' deleted.");
+    }
+}

@@ -1,0 +1,385 @@
+@page "/audit/settings"
+@page "/audit/engagements/{Id:guid}/settings"
+@inherits AuditPageBase
+@* Engagement settings: header (client, period, framework), team and roles, test parameters, account-area mapping. *@
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="settings" OnSelect="@((Guid id) => SelectEngagement(id, "settings"))"
+                 Title="Engagement settings" Subtitle="Client, period and reporting framework, the team and its roles, the parameters of the tests and the mapping of accounts to audit areas.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            var e = c.E;
+            bool can = c.CanEdit;
+            <section class="card au-section">
+                <div class="card-header"><strong>Engagement</strong></div>
+                <form class="form" @onsubmit="SaveHeader" @onsubmit:preventDefault novalidate>
+                    <FormError Message="@_headerError" />
+                    @if (_headerStale)
+                    {
+                        <div class="alert alert-warning" role="status">The stored engagement data was changed (by another member of the team, or by re-opening a step) since this form was filled. Your input is kept.
+                            <button type="button" class="btn btn-sm" @onclick="() => SeedHeader(e)">Discard my input and load the stored values</button></div>
+                    }
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Client and report</legend>
+                        <div class="form-grid">
+                            <FormField Label="Client" For="st-client" Required><input id="st-client" class="input" @bind="_h.ClientName" /></FormField>
+                            <FormField Label="Addressee of the report" For="st-addr"><input id="st-addr" class="input" @bind="_h.Addressee" /></FormField>
+                            <FormField Label="Audit firm" For="st-firm"><input id="st-firm" class="input" @bind="_h.AuditFirm" /></FormField>
+                            <FormField Label="Regulator" For="st-reg" Hint="Suspected contraventions are reported to it."><input id="st-reg" class="input" @bind="_h.Regulator" /></FormField>
+                            <FormField Label="Reporting basis" For="st-basis"><select id="st-basis" class="input input-select" @bind="_h.ReportingBasis">@foreach (var b in Enum.GetValues<ReportingBasis>()) { <option value="@b">@L.Of(b)</option> }</select></FormField>
+                            <FormField Label="Financial reporting framework" For="st-fw"><input id="st-fw" class="input" @bind="_h.ReportingFramework" /></FormField>
+                            <FormField Label="Auditing standards" For="st-std"><input id="st-std" class="input" @bind="_h.AuditingStandards" /></FormField>
+                        </div>
+                    </fieldset>
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Periods and sampling</legend>
+                        <div class="form-grid">
+                            <FormField Label="Period start" For="st-from" Required><DateInput Id="st-from" @bind-Value="_from" /></FormField>
+                            <FormField Label="Period end" For="st-to" Required><DateInput Id="st-to" @bind-Value="_to" /></FormField>
+                            <FormField Label="Interim date (hard close)" For="st-interim" Hint="Empty = all work at period end."><DateInput Id="st-interim" @bind-Value="_interim" /></FormField>
+                            <FormField Label="Comparative period start" For="st-pfrom" Required><DateInput Id="st-pfrom" @bind-Value="_priorFrom" /></FormField>
+                            <FormField Label="Comparative period end" For="st-pto" Required><DateInput Id="st-pto" @bind-Value="_priorTo" /></FormField>
+                            <FormField Label="Sampling seed" For="st-seed" Required><input id="st-seed" class="input" inputmode="numeric" @bind="_seed" /></FormField>
+                        </div>
+                        <p class="muted small mb-0">The audited period can change only while step 4 is not completed, and a change voids materiality and the work done for the old period.
+                            The interim date and the seed can change while step 6 is not completed; the comparative period while step 10 is not completed.</p>
+                    </fieldset>
+                    @if (can) { <div class="form-actions"><button type="submit" class="btn btn-primary">Save engagement</button></div> }
+                </form>
+            </section>
+
+            <section class="card au-section">
+                <div class="card-header"><strong>Team and roles</strong> <span class="muted small">Only members of the team can change the engagement; a step is reviewed by a member other than its preparer; only the lead auditor issues the report.</span></div>
+                <FormError Message="@_teamError" />
+                <div class="table-wrap">
+                    <table class="table table-dense">
+                        <caption class="sr-only">Engagement team</caption>
+                        <thead><tr><th scope="col">User</th><th scope="col">Name</th><th scope="col">Role</th><th scope="col">Application role</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                        <tbody>
+                            @foreach (var m in e.Team)
+                            {
+                                bool lead = m.User == e.LeadAuditor;
+                                <tr>
+                                    <th scope="row">@m.User @if (lead) { <Badge Kind="info" Text="Lead auditor" /> } @if (m.User == c.UserName) { <Badge Kind="neutral" Text="You" /> }</th>
+                                    <td>@m.Name</td>
+                                    <td>
+                                        @if (can && !lead)
+                                        {
+                                            <select @key="(m.User, _rev)" class="input input-select" aria-label="@("Role of " + m.User)" value="@m.Role.ToString()" @onchange="args => SetRole(m, args)">
+                                                @foreach (var r in Enum.GetValues<TeamRole>().Where(r => r != TeamRole.EngagementPartner)) { <option value="@r.ToString()">@L.Of(r)</option> }
+                                                @if (m.Role == TeamRole.EngagementPartner) { <option value="@m.Role.ToString()">@L.Of(m.Role)</option> }
+                                            </select>
+                                        }
+                                        else { @L.Of(m.Role) }
+                                    </td>
+                                    <td>
+                                        @if (User.Users.FirstOrDefault(u => u.Name == m.User) is { } appUser)
+                                        {
+                                            @appUser.RoleLabel
+                                            @if (!MayAudit(appUser)) { <Badge Kind="warning" Text="Cannot do audit work" Title="Only auditors, audit reviewers and administrators can change an engagement; this member can only read it." /> }
+                                        }
+                                        else { <span>unknown user</span> }
+                                    </td>
+                                    <td class="right">
+                                        @if (can && !lead)
+                                        {
+                                            <span class="au-inline">
+                                                @if (c.IsLead) { <button type="button" class="btn btn-sm" @onclick="() => _newLead = m.User">Make lead auditor</button> }
+                                                <button type="button" class="btn btn-sm" @onclick="() => RemoveMember(m.User)">Remove</button>
+                                            </span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (can)
+                {
+                    var candidates = User.Users.Where(u => MayAudit(u) && e.Team.All(t => t.User != u.Name)).ToList();
+                    <p class="muted small mt-2">Only users with the application role auditor, audit reviewer or administrator can be put on the team: people who enter or approve the transactions under audit do not audit them.</p>
+                    @if (candidates.Count > 0)
+                    {
+                        <form class="form au-inline mt-2" @onsubmit="AddMember" @onsubmit:preventDefault novalidate>
+                            <label for="st-user">Add</label>
+                            <select id="st-user" class="input input-select" @bind="_addUser">
+                                <option value="">choose a user...</option>
+                                @foreach (var u in candidates) { <option value="@u.Name">@u.DisplayName (@u.Name, @u.RoleLabel)</option> }
+                            </select>
+                            <label for="st-role">as</label>
+                            <select id="st-role" class="input input-select" @bind="_addRole">@foreach (var r in Enum.GetValues<TeamRole>().Where(r => r != TeamRole.EngagementPartner)) { <option value="@r">@L.Of(r)</option> }</select>
+                            <button type="submit" class="btn" disabled="@(_addUser.Length == 0)">Add to the team</button>
+                        </form>
+                    }
+                }
+                else if (!c.IsMember && !e.IsLocked && !c.HostReadOnly)
+                {
+                    <p class="muted small mt-2">You are not on the team of this engagement. A member of the team can add you here.</p>
+                }
+            </section>
+
+            <section class="card au-section">
+                <div class="card-header"><strong>Parameters of the tests</strong></div>
+                <form class="form" @onsubmit="SaveSettings" @onsubmit:preventDefault novalidate>
+                    <FormError Message="@_settingsError" />
+                    @if (_settingsStale)
+                    {
+                        <div class="alert alert-warning" role="status">The stored parameters were changed since this form was filled. Your input is kept.
+                            <button type="button" class="btn btn-sm" @onclick="() => SeedSettings(e)">Discard my input and load the stored values</button></div>
+                    }
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Tests of controls</legend>
+                        <div class="form-grid">
+                            <FormField Label="Authorization threshold" For="st-auth" Hint="Empty = performance materiality."><AmountInput Id="st-auth" @bind-Value="_auth" Fraction="c.V.Fraction" AllowNegative="false" /></FormField>
+                            <FormField Label="Tolerable deviation rate in %" For="st-tol"><AmountInput Id="st-tol" @bind-Value="_tolerable" Fraction="10000" AllowNegative="false" /></FormField>
+                            <FormField Label="Reconciliation grace days" For="st-grace"><input id="st-grace" class="input" inputmode="numeric" @bind="_s.ReconciliationGraceDays" /></FormField>
+                            <FormField Label="Unreconciled items are old after (days)" For="st-old"><input id="st-old" class="input" inputmode="numeric" @bind="_s.OldUnreconciledItemDays" /></FormField>
+                            <FormField Label="Back-dating tolerance (days)" For="st-back"><input id="st-back" class="input" inputmode="numeric" @bind="_s.BackdatingDays" /></FormField>
+                        </div>
+                    </fieldset>
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Substantive tests and year end</legend>
+                        <div class="form-grid">
+                            <FormField Label="Cutoff window (days)" For="st-cut"><input id="st-cut" class="input" inputmode="numeric" @bind="_s.CutoffDays" /></FormField>
+                            <FormField Label="Vouching from amount" For="st-vouch" Hint="Empty = clearly-trivial threshold."><AmountInput Id="st-vouch" @bind-Value="_vouch" Fraction="c.V.Fraction" AllowNegative="false" /></FormField>
+                            <FormField Label="Round amounts: unit" For="st-runit"><AmountInput Id="st-runit" @bind-Value="_roundUnit" Fraction="c.V.Fraction" AllowNegative="false" /></FormField>
+                            <FormField Label="Round amounts: minimum" For="st-rmin"><AmountInput Id="st-rmin" @bind-Value="_roundMin" Fraction="c.V.Fraction" AllowNegative="false" /></FormField>
+                            <FormField Label="Year-end scrutiny window (days)" For="st-ye"><input id="st-ye" class="input" inputmode="numeric" @bind="_s.YearEndScrutinyDays" /></FormField>
+                            <FormField Label="Subsequent period (days)" For="st-sub"><input id="st-sub" class="input" inputmode="numeric" @bind="_s.SubsequentPeriodDays" /></FormField>
+                            <FormField Label="Security price is stale after (days)" For="st-stale"><input id="st-stale" class="input" inputmode="numeric" @bind="_s.StalePriceDays" /></FormField>
+                        </div>
+                        <FormField Label="Holidays" For="st-hol" Hint="Dates (yyyy-mm-dd) separated by spaces, commas or new lines; entries dated on them are flagged by the year-end scrutiny."><textarea id="st-hol" class="input mono" rows="2" @bind="_holidays"></textarea></FormField>
+                    </fieldset>
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Analytical procedures</legend>
+                        <div class="form-grid">
+                            <FormField Label="Comparison threshold in %" For="st-an"><AmountInput Id="st-an" @bind-Value="_analytics" Fraction="10000" AllowNegative="false" /></FormField>
+                            <FormField Label="Common-size threshold in points" For="st-cs"><AmountInput Id="st-cs" @bind-Value="_commonSize" Fraction="10000" AllowNegative="false" /></FormField>
+                            <FormField Label="Ratio threshold in %" For="st-ratio"><AmountInput Id="st-ratio" @bind-Value="_ratio" Fraction="10000" AllowNegative="false" /></FormField>
+                            <FormField Label="Monthly outlier factor" For="st-trend"><AmountInput Id="st-trend" @bind-Value="_trend" Fraction="10000" AllowNegative="false" /></FormField>
+                        </div>
+                    </fieldset>
+                    <fieldset class="fieldset" disabled="@(!can)">
+                        <legend>Accounts and allowance</legend>
+                        <FormField Label="Expected allowance rates per aging bucket in %" For="st-rates" Hint="Separated by spaces or semicolons, from current to oldest, e.g. 0; 2; 10; 25; 50."><input id="st-rates" class="input" @bind="_rates" /></FormField>
+                        @foreach (var (key, label, list) in AccountLists())
+                        {
+                            <div class="au-section">
+                                <strong>@label</strong>
+                                <div class="au-inline">
+                                    @if (list.Count == 0) { <span class="muted small">none (detected from account names and types)</span> }
+                                    @foreach (var id in list)
+                                    {
+                                        <span class="badge badge-neutral">@c.AccountName(id) @if (can) { <button type="button" class="link" aria-label="@("Remove " + c.AccountName(id))" @onclick="() => list.Remove(id)">x</button> }</span>
+                                    }
+                                </div>
+                                @if (can)
+                                {
+                                    <div class="au-inline mt-2">
+                                        <AccountPicker Id="@("st-acct-" + key)" AriaLabel="@("Add account to " + label)" Value="null" ValueChanged="@((Guid? id) => { if (id is { } g && !list.Contains(g)) list.Add(g); })" Placeholder="Add account..." />
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </fieldset>
+                    @if (can) { <div class="form-actions"><button type="submit" class="btn btn-primary">Save parameters</button>
+                        <span class="muted small">A parameter that feeds a procedure already run removes its stale result while the step is open; once the step is completed it cannot be changed (re-open the step first).</span></div> }
+                </form>
+                <p class="muted small mt-2">The approved price list of the pricing-accuracy test is loaded in <a href="@c.StepHref(AuditStepId.PerformSubstantiveTestsOfTransactions)">step 8</a> (@e.PriceList.Count item(s) loaded).</p>
+            </section>
+
+            <section class="card card-flush au-section">
+                <div class="card-header"><strong>Accounts and their audit areas</strong>
+                    <span class="muted small">Each account belongs to an audit area, detected from its type and name. An explicit assignment applies to the account and its sub-accounts; "detect" removes it.</span></div>
+                <FormError Message="@_areaError" />
+                <DataTable TItem="AccountRow" Items="_accounts" PageSize="25" Caption="Accounts and their audit areas" Key="a => a.Id" SearchText="@(a => a.Name + " " + L.Area(a.Area) + " " + a.Type)" SearchPlaceholder="Filter accounts...">
+                    <Column TItem="AccountRow" Title="Account" Value="a => a.Name" />
+                    <Column TItem="AccountRow" Title="Type" Value="a => a.Type" />
+                    <Column TItem="AccountRow" Title="Audit area" SortBy="a => L.Area(a.Area)">
+                        <Template Context="a">@(a.Area == AccountArea.None ? "none" : L.Area(a.Area)) @if (a.Assigned is not null) { <Badge Kind="info" Text="assigned" /> }</Template>
+                    </Column>
+                    <Column TItem="AccountRow" Title="Assignment" Sortable="false">
+                        <Template Context="a">
+                            <select @key="(a.Id, _rev)" class="input input-select" aria-label="@("Audit area of " + a.Name)" disabled="@(!can)" value="@(a.Assigned?.ToString() ?? "")" @onchange="args => Assign(a, args)">
+                                <option value="">detect</option>
+                                @foreach (var area in Enum.GetValues<AccountArea>().Where(x => x != AccountArea.None)) { <option value="@area.ToString()">@L.Area(area)</option> }
+                            </select>
+                        </Template>
+                    </Column>
+                </DataTable>
+            </section>
+
+            <ConfirmDialog Visible="@(_newLead is not null)" Title="Hand over the engagement" ConfirmText="Make lead auditor" OnConfirm="ChangeLead" OnCancel="() => _newLead = null"
+                           Message="@($"Make {c.UserLabel(_newLead)} the lead auditor? Only the lead auditor issues the report, and the new lead must make the independence declaration. You will no longer be able to hand the engagement over.")" />
+        }
+    </ChildContent>
+</EngagementShell>
+
+@code {
+    private sealed record AccountRow(Guid Id, string Name, string Type, AccountArea Area, AccountArea? Assigned);
+
+    private EngagementHeader _h = new();
+    private AuditSettings _s = new();
+    private DateOnly? _from, _to, _interim, _priorFrom, _priorTo;
+    private string _seed = "", _holidays = "", _rates = "", _addUser = "";
+    private Rational? _auth, _tolerable, _vouch, _roundUnit, _roundMin, _analytics, _commonSize, _ratio, _trend;
+    private TeamRole _addRole = TeamRole.Senior;
+    private string? _headerError, _teamError, _settingsError, _areaError, _newLead;
+    private List<AccountRow> _accounts = new();
+    private Guid _seededFor;
+    private string _headerStored = "", _settingsStored = "";
+    private bool _headerStale, _settingsStale;
+    private int _rev;   // bumped when a select's change was refused, so the select is rebuilt showing the stored value
+
+    private static bool MayAudit(AppUser u) => u.Role is UserRole.Auditor or UserRole.AuditReviewer or UserRole.Admin;
+
+    // What is stored for each form, to notice a change made elsewhere without touching what the user is typing.
+    private static string HeaderKey(AuditEngagement e) => string.Join("|", e.ClientName, e.Addressee, e.AuditFirm, e.Regulator, e.ReportingFramework, e.ReportingBasis, e.AuditingStandards,
+        e.PeriodStart, e.PeriodEnd, e.InterimDate, e.PriorPeriodStart, e.PriorPeriodEnd, e.Seed);
+    private static string SettingsKey(AuditEngagement e) => System.Text.Json.JsonSerializer.Serialize(e.Settings, BookSerializer.JsonOptions);
+
+    protected override void OnEngagementLoaded()
+    {
+        if (Ctx is not { } c) return;
+        var e = c.E;
+        try
+        {
+            _accounts = c.Query((a, x) => a.Book.Accounts.Where(acc => !acc.IsRoot && acc.Type is not (AccountType.Root or AccountType.Trading or AccountType.None))
+                .Select(acc => new AccountRow(acc.Id, acc.FullName, acc.Type.ToString(), a.AreaOf(x, acc), x.AreaAssignments.FirstOrDefault(s => s.AccountId == acc.Id)?.Area))
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList());
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _accounts = new(); }
+        // The forms are filled when another engagement is shown and after this page saved them, never on a mere
+        // refresh: the book changes all the time (team changes on this page, Save, auto-save, the other auditor), and
+        // none of that may wipe what is being typed. A change of the stored values made elsewhere is only announced.
+        if (_seededFor != e.Id)
+        {
+            _seededFor = e.Id;
+            SeedHeader(e); SeedSettings(e);
+            _headerError = _teamError = _settingsError = _areaError = null;
+            return;
+        }
+        _headerStale = HeaderKey(e) != _headerStored;
+        _settingsStale = SettingsKey(e) != _settingsStored;
+    }
+
+    private void SeedHeader(AuditEngagement e)
+    {
+        _h = new EngagementHeader { ClientName = e.ClientName, Addressee = e.Addressee, AuditFirm = e.AuditFirm, Regulator = e.Regulator, ReportingFramework = e.ReportingFramework,
+            ReportingBasis = e.ReportingBasis, AuditingStandards = e.AuditingStandards };
+        _from = e.PeriodStart; _to = e.PeriodEnd; _interim = e.InterimDate; _priorFrom = e.PriorPeriodStart; _priorTo = e.PriorPeriodEnd;
+        _seed = e.Seed.ToString(CultureInfo.InvariantCulture);
+        _headerStored = HeaderKey(e); _headerStale = false;
+    }
+
+    private void SeedSettings(AuditEngagement e)
+    {
+        var s = e.Settings;
+        _s = new AuditSettings
+        {
+            ReconciliationGraceDays = s.ReconciliationGraceDays, OldUnreconciledItemDays = s.OldUnreconciledItemDays, BackdatingDays = s.BackdatingDays, CutoffDays = s.CutoffDays,
+            SubsequentPeriodDays = s.SubsequentPeriodDays, YearEndScrutinyDays = s.YearEndScrutinyDays, StalePriceDays = s.StalePriceDays,
+            CostOfSalesAccountIds = s.CostOfSalesAccountIds.ToList(), AllowanceAccountIds = s.AllowanceAccountIds.ToList(), IncomeTaxAccountIds = s.IncomeTaxAccountIds.ToList(),
+        };
+        _auth = s.AuthorizationThreshold; _tolerable = s.TolerableDeviationRate * 100; _vouch = s.VouchingMinimumAmount; _roundUnit = s.RoundAmountUnit; _roundMin = s.RoundAmountMinimum;
+        _analytics = s.AnalyticsThresholdPercent; _commonSize = s.CommonSizeThresholdPoints; _ratio = s.RatioThresholdPercent; _trend = s.TrendOutlierFactor;
+        _holidays = string.Join(" ", s.Holidays.Select(d => Money.Date(d)));
+        _rates = string.Join("; ", s.AllowanceRates.Select(r => Parse.Short(r)));
+        _settingsStored = SettingsKey(e); _settingsStale = false;
+    }
+
+    private IEnumerable<(string Key, string Label, List<Guid> List)> AccountLists()
+    {
+        yield return ("cos", "Cost-of-sales accounts (gross margin)", _s.CostOfSalesAccountIds);
+        yield return ("allow", "Allowance accounts for doubtful receivables", _s.AllowanceAccountIds);
+        yield return ("tax", "Income-tax accounts", _s.IncomeTaxAccountIds);
+    }
+
+    private void SaveHeader()
+    {
+        if (Ctx is not { } c) return;
+        if (_from is not { } from || _to is not { } to || _priorFrom is not { } pFrom || _priorTo is not { } pTo) { _headerError = "Enter the audited period and the comparative period."; return; }
+        if (!int.TryParse(_seed.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seed)) { _headerError = "The sampling seed is a whole number."; return; }
+        var (h, interim) = (_h, _interim);
+        bool ok = c.Act((a, e) => a.UpdateEngagement(e, x =>
+        {
+            x.ClientName = h.ClientName.Trim(); x.Addressee = h.Addressee.Trim(); x.AuditFirm = h.AuditFirm.Trim(); x.Regulator = h.Regulator.Trim();
+            x.ReportingFramework = h.ReportingFramework.Trim(); x.ReportingBasis = h.ReportingBasis; x.AuditingStandards = h.AuditingStandards.Trim();
+            x.PeriodStart = from; x.PeriodEnd = to; x.InterimDate = interim; x.PriorPeriodStart = pFrom; x.PriorPeriodEnd = pTo; x.Seed = seed;
+        }), "Engagement saved.");
+        _headerError = ok ? null : c.Error ?? "The change was refused.";
+        if (ok && Ctx is { } now) SeedHeader(now.E);
+    }
+
+    private void SaveSettings()
+    {
+        if (Ctx is not { } c) return;
+        var holidays = new List<DateOnly>();
+        foreach (string part in _holidays.Split(new[] { ' ', ',', ';', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Money.TryParseDate(part, out var d)) { _settingsError = $"'{part}' is not a date (yyyy-mm-dd)."; return; }
+            holidays.Add(d);
+        }
+        var rates = new List<Rational>();
+        foreach (string part in _rates.Split(new[] { ' ', ';', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Parse.TryRational(part, out var r) || r.IsNegative || r > 100) { _settingsError = $"'{part}' is not an allowance rate between 0 and 100."; return; }
+            rates.Add(r);
+        }
+        if (_tolerable is not { } tol || _roundUnit is not { } unit || _roundMin is not { } min || _analytics is not { } an || _commonSize is not { } cs || _ratio is not { } ratio || _trend is not { } trend)
+        { _settingsError = "Enter every percentage, factor and round-amount parameter."; return; }
+        var (s, auth, vouch) = (_s, _auth, _vouch);
+        bool ok = c.Act((a, e) => a.UpdateSettings(e, x =>
+        {
+            x.AuthorizationThreshold = auth; x.TolerableDeviationRate = tol / 100; x.ReconciliationGraceDays = s.ReconciliationGraceDays; x.OldUnreconciledItemDays = s.OldUnreconciledItemDays;
+            x.BackdatingDays = s.BackdatingDays; x.CutoffDays = s.CutoffDays; x.VouchingMinimumAmount = vouch; x.RoundAmountUnit = unit; x.RoundAmountMinimum = min;
+            x.YearEndScrutinyDays = s.YearEndScrutinyDays; x.SubsequentPeriodDays = s.SubsequentPeriodDays; x.StalePriceDays = s.StalePriceDays; x.Holidays = holidays;
+            x.AnalyticsThresholdPercent = an; x.CommonSizeThresholdPoints = cs; x.RatioThresholdPercent = ratio; x.TrendOutlierFactor = trend; x.AllowanceRates = rates;
+            x.CostOfSalesAccountIds = s.CostOfSalesAccountIds.ToList(); x.AllowanceAccountIds = s.AllowanceAccountIds.ToList(); x.IncomeTaxAccountIds = s.IncomeTaxAccountIds.ToList();
+        }), "Parameters saved.");
+        _settingsError = ok ? null : c.Error ?? "The change was refused.";
+        if (ok && Ctx is { } now) SeedSettings(now.E);
+    }
+
+    private void Team(Action<AuditService, AuditEngagement> work, string success)
+    {
+        if (Ctx is not { } c) return;
+        bool ok = c.Act(work, success);
+        _teamError = ok ? null : c.Error ?? "The change was refused.";
+        if (!ok) _rev++;
+    }
+
+    private void SetRole(TeamMember m, ChangeEventArgs args)
+    {
+        if (!Enum.TryParse<TeamRole>(args.Value?.ToString(), out var role)) return;
+        var (user, name) = (m.User, m.Name);
+        Team((a, e) => a.AddTeamMember(e, user, role, name), "Role changed.");
+    }
+
+    private void AddMember()
+    {
+        if (User.Users.FirstOrDefault(u => u.Name == _addUser) is not { } u) return;
+        var (user, name, role) = (u.Name, u.DisplayName, _addRole);
+        Team((a, e) => a.AddTeamMember(e, user, role, name), $"{name} added to the team.");
+        if (_teamError is null) _addUser = "";
+    }
+
+    private void RemoveMember(string user) => Team((a, e) => a.RemoveTeamMember(e, user), "Removed from the team.");
+
+    private void ChangeLead()
+    {
+        if (_newLead is not { } user) return;
+        _newLead = null;
+        Team((a, e) => a.ChangeLeadAuditor(e, user), "Lead auditor changed.");
+    }
+
+    private void Assign(AccountRow row, ChangeEventArgs args)
+    {
+        if (Ctx is not { } c) return;
+        var area = Enum.TryParse<AccountArea>(args.Value?.ToString(), out var x) ? x : AccountArea.None;
+        var id = row.Id;
+        bool ok = c.Act((a, e) => a.AssignArea(e, a.Book.GetAccount(id), area), area == AccountArea.None ? "Assignment removed." : $"{row.Name} assigned to {L.Area(area)}.");
+        _areaError = ok ? null : c.Error ?? "The change was refused.";
+        if (!ok) _rev++;
+    }
+}

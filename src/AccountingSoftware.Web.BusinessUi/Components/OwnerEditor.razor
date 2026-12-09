@@ -1,0 +1,288 @@
+@* Create / edit dialog for a customer, vendor, employee or job. *@
+@inherits BookComponentBase
+
+<Modal Visible="Visible" Title="@Title" Size="lg" OnClose="Cancel" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="@_formId" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_error" />
+            <div class="form-grid">
+                @if (Type == OwnerType.Employee)
+                {
+                    <FormField Label="Username" For="own-user"><input id="own-user" class="input" @bind="_username" maxlength="60" /></FormField>
+                }
+                else
+                {
+                    <FormField Label="@(Type == OwnerType.Job ? "Job name" : "Company name")" For="own-name" Required Error="@_nameError">
+                        <input id="own-name" class="input" @bind="_name" maxlength="120" />
+                    </FormField>
+                }
+                <FormField Label="Number" For="own-number" Hint="Leave blank to assign the next number.">
+                    <input id="own-number" class="input" @bind="_number" maxlength="40" />
+                </FormField>
+                <FormField Label="Status" For="own-active">
+                    <label class="checkbox"><input id="own-active" type="checkbox" @bind="_active" /> Active</label>
+                </FormField>
+            </div>
+
+            @if (Type == OwnerType.Job)
+            {
+                <div class="form-grid">
+                    <FormField Label="Customer or vendor" For="own-owner" Required Error="@_ownerError">
+                        <OwnerSelect Id="own-owner" @bind-Value="_jobOwner" Options="_owners" />
+                    </FormField>
+                    <FormField Label="Reference" For="own-ref"><input id="own-ref" class="input" @bind="_reference" maxlength="120" /></FormField>
+                    <FormField Label="Rate" For="own-jrate" Hint="Default unit price for new lines; blank for none.">
+                        <QtyInput Id="own-jrate" @bind-Value="_rate" BlankZero ErrorChanged="@(e => NumberError("Rate", e))" />
+                    </FormField>
+                </div>
+            }
+            else
+            {
+                <fieldset class="biz-fieldset">
+                    <legend>@(Type == OwnerType.Customer ? "Billing address" : "Address")</legend>
+                    <AddressFields Model="_address" IdPrefix="own-bill" NameLabel="@(Type == OwnerType.Employee ? "Employee name" : "Addressee")"
+                                   NameRequired="@(Type == OwnerType.Employee)" NameError="@(Type == OwnerType.Employee ? _nameError : null)" EmailError="@_emailError" />
+                </fieldset>
+                @if (Type == OwnerType.Customer)
+                {
+                    <fieldset class="biz-fieldset">
+                        <legend>Shipping address</legend>
+                        <AddressFields Model="_shipping" IdPrefix="own-ship" EmailError="@_shipEmailError" />
+                    </fieldset>
+                }
+                <fieldset class="biz-fieldset">
+                    <legend>@(Type == OwnerType.Employee ? "Payroll and expenses" : "Billing defaults")</legend>
+                    <div class="form-grid">
+                        <FormField Label="Currency" For="own-cur" Hint="Can only change while nothing is posted.">
+                            <CommodityPicker Id="own-cur" @bind-Value="_currency" AllowEmpty />
+                        </FormField>
+                        @if (Type is OwnerType.Customer or OwnerType.Vendor)
+                        {
+                            <FormField Label="Billing terms" For="own-terms"><IdSelect Id="own-terms" @bind-Value="_termsId" Options="_terms" /></FormField>
+                            <FormField Label="Tax included" For="own-taxinc">
+                                <select id="own-taxinc" class="input input-select" @bind="_taxIncluded">
+                                    <option value="@TaxIncluded.UseGlobal">Use the book preference</option>
+                                    <option value="@TaxIncluded.Yes">Yes, prices include tax</option>
+                                    <option value="@TaxIncluded.No">No, prices exclude tax</option>
+                                </select>
+                            </FormField>
+                            <FormField Label="Tax table" For="own-taxtable" Hint="Used only when the override is on.">
+                                <IdSelect Id="own-taxtable" @bind-Value="_taxTableId" Options="_taxTables" Disabled="!_taxOverride" />
+                            </FormField>
+                            <FormField Label="Tax table override" For="own-taxovr">
+                                <label class="checkbox"><input id="own-taxovr" type="checkbox" @bind="_taxOverride" /> Use this tax table instead of the book default</label>
+                            </FormField>
+                        }
+                        @if (Type == OwnerType.Customer)
+                        {
+                            <FormField Label="Discount %" For="own-disc" Hint="Default line discount, 0 to 100.">
+                                <QtyInput Id="own-disc" @bind-Value="_discount" Max="@(new Rational(100))" ErrorChanged="@(e => NumberError("Discount %", e))" />
+                            </FormField>
+                            <FormField Label="Credit limit" For="own-credit" Hint="Informational."><QtyInput Id="own-credit" @bind-Value="_creditLimit" ErrorChanged="@(e => NumberError("Credit limit", e))" /></FormField>
+                        }
+                        @if (Type == OwnerType.Employee)
+                        {
+                            <FormField Label="Language" For="own-lang"><input id="own-lang" class="input" @bind="_language" maxlength="40" /></FormField>
+                            <FormField Label="Access control" For="own-acl"><input id="own-acl" class="input" @bind="_acl" maxlength="120" /></FormField>
+                            <FormField Label="Hours per day" For="own-workday"><QtyInput Id="own-workday" @bind-Value="_workday" ErrorChanged="@(e => NumberError("Hours per day", e))" /></FormField>
+                            <FormField Label="Hourly rate" For="own-erate"><QtyInput Id="own-erate" @bind-Value="_rate" ErrorChanged="@(e => NumberError("Hourly rate", e))" /></FormField>
+                            <FormField Label="Credit-card account" For="own-card" Hint="Charged by voucher lines paid by card.">
+                                <AccountPicker Id="own-card" @bind-Value="_cardAccountId" Types="@CardTypes" />
+                            </FormField>
+                        }
+                    </div>
+                </fieldset>
+                @if (Type is OwnerType.Customer or OwnerType.Vendor)
+                {
+                    <FormField Label="Notes" For="own-notes"><textarea id="own-notes" class="input" rows="2" @bind="_notes"></textarea></FormField>
+                }
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="Cancel">Cancel</button>
+        <button type="submit" form="@_formId" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public OwnerType Type { get; set; } = OwnerType.Customer;
+    /// <summary>The owner to edit; null creates a new one.</summary>
+    [Parameter] public Guid? Id { get; set; }
+    /// <summary>For a new job: the customer or vendor it belongs to.</summary>
+    [Parameter] public string? JobOwnerKey { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<OwnerRef> OnSaved { get; set; }
+
+    private static readonly AccountType[] CardTypes = { AccountType.Credit, AccountType.Liability, AccountType.Bank, AccountType.Cash };
+    private static readonly OwnerType[] JobOwnerTypes = { OwnerType.Customer, OwnerType.Vendor };
+    private readonly string _formId = "owner-form-" + Guid.NewGuid().ToString("N")[..8];
+
+    private bool _wasVisible;
+    private string? _error, _nameError, _ownerError, _emailError, _shipEmailError;
+    private string _name = "", _number = "", _notes = "", _username = "", _language = "", _acl = "", _reference = "";
+    private bool _active = true, _taxOverride;
+    private AddressVm _address = new(), _shipping = new();
+    private Guid? _termsId, _taxTableId, _cardAccountId;
+    private string? _currency, _jobOwner;
+    private TaxIncluded _taxIncluded = TaxIncluded.UseGlobal;
+    private Rational _discount, _creditLimit, _workday, _rate;
+    private List<NamedId> _terms = new(), _taxTables = new();
+    private List<OwnerOption> _owners = new();
+    // number boxes whose text was rejected (label -> message): the form is not saved while one is left
+    private readonly Dictionary<string, string> _numberErrors = new();
+
+    private string Title => (Id is null ? "New " : "Edit ") + Biz.TypeLabel(Type).ToLowerInvariant();
+
+    protected override void OnParametersSet()
+    {
+        if (Visible && !_wasVisible) Load();
+        _wasVisible = Visible;
+    }
+
+    private void Load()
+    {
+        _error = _nameError = _ownerError = _emailError = _shipEmailError = null;
+        _numberErrors.Clear();
+        _name = _number = _notes = _username = _language = _acl = _reference = "";
+        _active = true; _taxOverride = false;
+        _address = new(); _shipping = new();
+        _termsId = _taxTableId = _cardAccountId = null;
+        _currency = null; _jobOwner = JobOwnerKey;
+        _taxIncluded = TaxIncluded.UseGlobal;
+        _discount = _creditLimit = _workday = _rate = Rational.Zero;
+        try
+        {
+            ReadOr(false, book =>
+            {
+                var biz = book.Business();
+                IOwner? owner = Id is { } id ? biz.FindOwner(new OwnerRef(Type, id)) : null;
+                switch (owner)
+                {
+                    case Customer c:
+                        _name = c.Name; _number = c.Number; _notes = c.Notes; _active = c.Active; _address = AddressVm.From(c.Address);
+                        _shipping = AddressVm.From(c.ShippingAddress); _termsId = c.TermsId; _currency = c.Currency; _taxTableId = c.TaxTableId;
+                        _taxOverride = c.TaxTableOverride; _taxIncluded = c.TaxIncluded; _discount = c.Discount; _creditLimit = c.CreditLimit;
+                        break;
+                    case Vendor v:
+                        _name = v.Name; _number = v.Number; _notes = v.Notes; _active = v.Active; _address = AddressVm.From(v.Address);
+                        _termsId = v.TermsId; _currency = v.Currency; _taxTableId = v.TaxTableId; _taxOverride = v.TaxTableOverride; _taxIncluded = v.TaxIncluded;
+                        break;
+                    case Employee e:
+                        _number = e.Number; _username = e.Username; _active = e.Active; _address = AddressVm.From(e.Address); _currency = e.Currency;
+                        _language = e.Language; _acl = e.Acl; _workday = e.Workday; _rate = e.Rate; _cardAccountId = e.CreditCardAccountId;
+                        break;
+                    case Job j:
+                        _name = j.Name; _number = j.Number; _reference = j.Reference; _active = j.Active; _rate = j.Rate ?? Rational.Zero;
+                        _jobOwner = j.Owner is { } o ? Biz.Key(o) : null;
+                        break;
+                }
+                _terms = Biz.Terms(book, _termsId);
+                _taxTables = Biz.TaxTables(book, _taxTableId);
+                _owners = Type == OwnerType.Job ? Biz.OwnerOptions(book, JobOwnerTypes, activeOnly: true, keep: _jobOwner) : new();
+                return true;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); }
+    }
+
+    private Task Cancel() => OnClose.InvokeAsync();
+
+    private void NumberError(string label, string? message)
+    {
+        if (message is null) _numberErrors.Remove(label); else _numberErrors[label] = message;
+    }
+
+    private async Task Save()
+    {
+        _error = null;
+        string name = (Type == OwnerType.Employee ? _address.Name : _name).Trim();
+        _nameError = name.Length == 0 ? "Enter a name." : null;
+        _ownerError = Type == OwnerType.Job && Biz.ParseOwner(_jobOwner) is null ? "Choose the customer or vendor the job belongs to." : null;
+        _emailError = Type == OwnerType.Job ? null : _address.EmailError;
+        _shipEmailError = Type == OwnerType.Customer ? _shipping.EmailError : null;
+        if (_nameError is not null || _ownerError is not null || _emailError is not null || _shipEmailError is not null) return;
+        if (_numberErrors.Count > 0)
+        {
+            var (label, message) = _numberErrors.First();
+            _error = label + ": " + message.TrimEnd('.') + ". Correct it before saving.";
+            return;
+        }
+        if (Type is OwnerType.Customer or OwnerType.Vendor && _taxOverride && _taxTableId is null)
+        {
+            _error = "Choose the tax table to use, or turn the tax table override off.";
+            return;
+        }
+
+        OwnerRef? saved = null;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            string currency = _currency ?? "";
+            string number = _number.Trim();
+            switch (Type)
+            {
+                case OwnerType.Customer:
+                {
+                    var c = Id is { } id ? biz.Customers.Get(id) : new Customer();
+                    var before = (c.Name, c.Number, c.Notes, c.Active, c.Address, c.ShippingAddress, c.TermsId, c.Currency, c.TaxTableId, c.TaxTableOverride, c.TaxIncluded, c.Discount, c.CreditLimit);
+                    c.Name = name; c.Number = number; c.Notes = _notes.Trim(); c.Active = _active; c.Address = _address.ToAddress();
+                    c.ShippingAddress = _shipping.ToAddress(); c.TermsId = _termsId; c.Currency = currency; c.TaxTableId = _taxTableId;
+                    c.TaxTableOverride = _taxOverride; c.TaxIncluded = _taxIncluded; c.Discount = _discount; c.CreditLimit = _creditLimit;
+                    try { biz.Save(c); }
+                    catch
+                    {
+                        (c.Name, c.Number, c.Notes, c.Active, c.Address, c.ShippingAddress, c.TermsId, c.Currency, c.TaxTableId, c.TaxTableOverride, c.TaxIncluded, c.Discount, c.CreditLimit) = before;
+                        throw;
+                    }
+                    saved = c.Ref;
+                    break;
+                }
+                case OwnerType.Vendor:
+                {
+                    var v = Id is { } id ? biz.Vendors.Get(id) : new Vendor();
+                    var before = (v.Name, v.Number, v.Notes, v.Active, v.Address, v.TermsId, v.Currency, v.TaxTableId, v.TaxTableOverride, v.TaxIncluded);
+                    v.Name = name; v.Number = number; v.Notes = _notes.Trim(); v.Active = _active; v.Address = _address.ToAddress();
+                    v.TermsId = _termsId; v.Currency = currency; v.TaxTableId = _taxTableId; v.TaxTableOverride = _taxOverride; v.TaxIncluded = _taxIncluded;
+                    try { biz.Save(v); }
+                    catch
+                    {
+                        (v.Name, v.Number, v.Notes, v.Active, v.Address, v.TermsId, v.Currency, v.TaxTableId, v.TaxTableOverride, v.TaxIncluded) = before;
+                        throw;
+                    }
+                    saved = v.Ref;
+                    break;
+                }
+                case OwnerType.Employee:
+                {
+                    var e = Id is { } id ? biz.Employees.Get(id) : new Employee();
+                    var before = (e.Number, e.Username, e.Active, e.Address, e.Currency, e.Language, e.Acl, e.Workday, e.Rate, e.CreditCardAccountId);
+                    e.Number = number; e.Username = _username.Trim(); e.Active = _active; e.Address = _address.ToAddress(); e.Currency = currency;
+                    e.Language = _language.Trim(); e.Acl = _acl.Trim(); e.Workday = _workday; e.Rate = _rate; e.CreditCardAccountId = _cardAccountId;
+                    try { biz.Save(e); }
+                    catch
+                    {
+                        (e.Number, e.Username, e.Active, e.Address, e.Currency, e.Language, e.Acl, e.Workday, e.Rate, e.CreditCardAccountId) = before;
+                        throw;
+                    }
+                    saved = e.Ref;
+                    break;
+                }
+                default:
+                {
+                    var j = Id is { } id ? biz.Jobs.Get(id) : new Job();
+                    var before = (j.Name, j.Number, j.Reference, j.Owner, j.Active, j.Rate);
+                    j.Name = name; j.Number = number; j.Reference = _reference.Trim(); j.Owner = Biz.ParseOwner(_jobOwner); j.Active = _active;
+                    j.Rate = _rate.IsZero ? null : _rate;
+                    try { biz.Save(j); }
+                    catch { (j.Name, j.Number, j.Reference, j.Owner, j.Active, j.Rate) = before; throw; }
+                    saved = j.Ref;
+                    break;
+                }
+            }
+        }, Biz.TypeLabel(Type) + " saved.");
+        if (!ok) { _error = Error; return; }
+        if (saved is not null) await OnSaved.InvokeAsync(saved);
+    }
+}

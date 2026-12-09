@@ -1,0 +1,91 @@
+@* Register of suspected contraventions of law or regulation: identify, assess, report to the regulator. *@
+<p class="muted small">The article: auditors who find a suspected contravention have a duty to report it to the regulator@(Ctx.E.Regulator.Length > 0 ? $" ({Ctx.E.Regulator})" : "").
+    The audit report cannot be issued while a suspected contravention is neither reported nor assessed as not reportable.</p>
+<DataTable TItem="SuspectedContravention" Items="Ctx.E.Contraventions" PageSize="25" Caption="Suspected contraventions" Key="c => c.Id" EmptyText="No suspected contraventions."
+           RowClass="@(c => c.Status is ContraventionStatus.Identified or ContraventionStatus.UnderAssessment ? "au-flag" : null)">
+    <Toolbar>
+        @if (Ctx.CanEdit) { <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Add suspected contravention</button> }
+    </Toolbar>
+    <ChildContent>
+        <Column TItem="SuspectedContravention" Title="Identified" Value="c => Money.Date(c.IdentifiedOn)" />
+        <Column TItem="SuspectedContravention" Title="Description" Value="c => c.Description" />
+        <Column TItem="SuspectedContravention" Title="Law or regulation" Value="c => c.LawOrRegulation" />
+        <Column TItem="SuspectedContravention" Title="By" Value="c => Ctx.UserLabel(c.IdentifiedBy)" />
+        <Column TItem="SuspectedContravention" Title="Assessment" Value="c => c.Assessment" />
+        <Column TItem="SuspectedContravention" Title="Status" SortBy="c => (int)c.Status">
+            <Template Context="c">
+                <Badge Kind="@(c.Status switch { ContraventionStatus.ReportedToRegulator => "success", ContraventionStatus.NotReportable => "neutral", _ => "warning" })" Text="@L.Of(c.Status)" />
+                @if (c.Status == ContraventionStatus.ReportedToRegulator) { <span class="small muted"> @Money.Date(c.ReportedOn) by @Ctx.UserLabel(c.ReportedBy)@(c.RegulatorReference.Length > 0 ? ", ref. " + c.RegulatorReference : "")</span> }
+            </Template>
+        </Column>
+        <Column TItem="SuspectedContravention" Title="Actions">
+            <Template Context="c">
+                @if (Ctx.CanEdit)
+                {
+                    <span class="au-inline">
+                        @if (c.Status != ContraventionStatus.ReportedToRegulator) { <button type="button" class="btn btn-sm" @onclick="() => OpenAssess(c)">Assess...</button> }
+                        @if (c.Status is ContraventionStatus.Identified or ContraventionStatus.UnderAssessment) { <button type="button" class="btn btn-sm" @onclick="() => OpenReport(c)">Report to regulator...</button> }
+                    </span>
+                }
+            </Template>
+        </Column>
+    </ChildContent>
+</DataTable>
+
+<Modal Visible="@(_mode != 0)" Title="@(_mode switch { 1 => "Add suspected contravention", 2 => "Assess the suspected contravention", _ => "Report to the regulator" })" OnClose="() => _mode = 0" CloseOnBackdrop="false">
+    <ChildContent>
+        <FormError Message="@_dlgError" />
+        <form id="cr-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+            @switch (_mode)
+            {
+                case 1:
+                    <FormField Label="Description" For="cr-desc" Required Error="@_textError"><textarea id="cr-desc" class="input" rows="3" @bind="_text"></textarea></FormField>
+                    <FormField Label="Law or regulation concerned" For="cr-law"><input id="cr-law" class="input" @bind="_second" /></FormField>
+                    break;
+                case 2:
+                    <FormField Label="Assessment" For="cr-assess" Required Error="@_textError"><textarea id="cr-assess" class="input" rows="3" @bind="_text"></textarea></FormField>
+                    <label class="checkbox"><input type="checkbox" @bind="_reportable" /> Reportable to the regulator (unchecked = assessed as not reportable)</label>
+                    break;
+                default:
+                    <div class="form-grid">
+                        <FormField Label="Reported on" For="cr-date" Required Error="@_textError"><DateInput Id="cr-date" @bind-Value="_date" /></FormField>
+                        <FormField Label="Reference of the regulator" For="cr-ref"><input id="cr-ref" class="input" @bind="_second" /></FormField>
+                    </div>
+                    break;
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _mode = 0">Cancel</button>
+        <button type="submit" form="cr-form" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    private int _mode;
+    private Guid _id;
+    private string _text = "", _second = "";
+    private bool _reportable = true;
+    private DateOnly? _date;
+    private string? _dlgError, _textError;
+
+    private void New() { _mode = 1; _text = _second = ""; _dlgError = _textError = null; }
+    private void OpenAssess(SuspectedContravention c) { _mode = 2; _id = c.Id; _text = c.Assessment; _reportable = c.Status != ContraventionStatus.NotReportable; _dlgError = _textError = null; }
+    private void OpenReport(SuspectedContravention c) { _mode = 3; _id = c.Id; _date = Ctx.V.Today; _second = ""; _dlgError = _textError = null; }
+
+    private void Save()
+    {
+        _textError = _mode == 3 ? (_date is null ? "Enter the date." : null) : string.IsNullOrWhiteSpace(_text) ? "This field is required." : null;
+        if (_textError is not null) return;
+        var (text, second, id, reportable, date) = (_text.Trim(), _second.Trim(), _id, _reportable, _date ?? Ctx.V.Today);
+        bool ok = _mode switch
+        {
+            1 => Ctx.Act((a, e) => a.AddSuspectedContravention(e, text, second), "Suspected contravention recorded."),
+            2 => Ctx.Act((a, e) => a.AssessContravention(e, id, reportable, text), "Assessment saved."),
+            _ => Ctx.Act((a, e) => a.ReportContraventionToRegulator(e, id, date, second), "Report to the regulator recorded."),
+        };
+        _dlgError = ok ? null : Ctx.Error;
+        if (ok) _mode = 0;
+    }
+}

@@ -1,0 +1,223 @@
+@page "/audit"
+@page "/audit/engagements"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Financial Audit</PageTitle>
+<AuditStyles />
+<PageHeader Title="Financial Audit" Subtitle="Audit engagements of this book, following the four phases of a financial audit."
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Financial Audit") })">
+    <Actions>
+        <a class="btn" href="/audit/about"><Icon Name="info" /> About this audit process</a>
+        @if (HasBook)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(!CanCreate)" title="@CreateHint" @onclick="OpenNew"><Icon Name="plus" /> New engagement</button>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (!CanCreate)
+    {
+        <div class="alert alert-info" role="status"><Icon Name="info" /> @CreateHint</div>
+    }
+    @if (_rows.Count == 0)
+    {
+        <EmptyState Icon="shield" Title="No audit engagement yet"
+                    Text="An engagement audits one period of this book in four phases: plan and design the audit approach, test controls and transactions, perform analytical procedures and tests of details of balances, complete the audit and issue the report.">
+            <button type="button" class="btn btn-primary" disabled="@(!CanCreate)" @onclick="OpenNew"><Icon Name="plus" /> New engagement</button>
+            <a class="btn" href="/audit/about">About this audit process</a>
+        </EmptyState>
+    }
+    else
+    {
+        <div class="card card-flush">
+            <DataTable TItem="EngagementSummary" Items="_rows" PageSize="25" Caption="Audit engagements" SearchText="@(r => r.Client + " " + r.Lead + " " + r.Framework)" OnRowClick="Open" Key="r => r.Id">
+                <Column TItem="EngagementSummary" Title="Client" Value="r => r.Client">
+                    <Template Context="r"><a href="@($"/audit/engagements/{r.Id:D}")" @onclick:stopPropagation>@r.Client</a></Template>
+                </Column>
+                <Column TItem="EngagementSummary" Title="Period" Value="@(r => Money.Date(r.From) + " to " + Money.Date(r.To))" />
+                <Column TItem="EngagementSummary" Title="Framework" Value="r => r.Framework" />
+                <Column TItem="EngagementSummary" Title="Lead auditor" Value="r => r.Lead" />
+                <Column TItem="EngagementSummary" Title="Team" Numeric Value="r => r.TeamSize" />
+                <Column TItem="EngagementSummary" Title="Progress" SortBy="r => r.StepsDone">
+                    <Template Context="r">
+                        <div class="au-inline"><div class="au-meter" role="img" aria-label="@($"{r.StepsDone} of 13 steps done")"><span style="width:@(r.StepsDone * 100 / 13)%"></span></div><span class="small">@r.StepsDone / 13</span></div>
+                    </Template>
+                </Column>
+                <Column TItem="EngagementSummary" Title="Current step" Value="r => r.CurrentStep" />
+                <Column TItem="EngagementSummary" Title="Open findings" Numeric Value="r => r.OpenFindings" />
+                <Column TItem="EngagementSummary" Title="Status" SortBy="r => (int)r.Status">
+                    <Template Context="r">
+                        <Badge Kind="@(r.Status == EngagementStatus.Issued ? "success" : "info")" Text="@(r.Status == EngagementStatus.Issued ? "Issued" : "In progress")" />
+                        @if (r.Opinion is { } o) { <Badge Kind="@L.Kind(o)" Text="@L.Of(o)" /> }
+                    </Template>
+                </Column>
+                <Column TItem="EngagementSummary" Title="Last activity" Value="r => Money.DateTime(r.LastActivity)" InitialSort="desc" />
+            </DataTable>
+        </div>
+    }
+</RequireBook>
+
+<Modal Visible="_new" Title="New audit engagement" Size="lg" OnClose="() => _new = false" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="eng-new" class="form" @onsubmit="Create" @onsubmit:preventDefault novalidate>
+            <FormError Message="@Error" />
+            <fieldset class="fieldset">
+                <legend>Client and period</legend>
+                <div class="form-grid">
+                    <FormField Label="Client (audited entity)" For="en-client" Required Error="@_clientError"><input id="en-client" class="input" @bind="_client" maxlength="120" /></FormField>
+                    <FormField Label="Period start" For="en-from" Required Error="@_fromError"><DateInput Id="en-from" @bind-Value="_from" Required /></FormField>
+                    <FormField Label="Period end" For="en-to" Required Error="@_toError"><DateInput Id="en-to" @bind-Value="_to" Required /></FormField>
+                    <FormField Label="Interim date (hard close)" For="en-interim" Hint="Optional: balances are audited at this date and rolled forward to period end." Error="@_interimError">
+                        <DateInput Id="en-interim" @bind-Value="_interim" />
+                    </FormField>
+                </div>
+            </fieldset>
+            <fieldset class="fieldset">
+                <legend>Reporting framework (the specified criteria)</legend>
+                <div class="form-grid">
+                    <FormField Label="Basis" For="en-basis">
+                        <select id="en-basis" class="input input-select" value="@_basis.ToString()" @onchange="BasisChanged">
+                            @foreach (var b in Enum.GetValues<ReportingBasis>()) { <option value="@b.ToString()">@L.Of(b)</option> }
+                        </select>
+                    </FormField>
+                    <FormField Label="Reporting framework" For="en-framework" Required Error="@_frameworkError"><input id="en-framework" class="input" @bind="_framework" /></FormField>
+                    <FormField Label="Auditing standards" For="en-standards"><input id="en-standards" class="input" @bind="_standards" /></FormField>
+                    <FormField Label="Audit firm" For="en-firm"><input id="en-firm" class="input" @bind="_firm" /></FormField>
+                    <FormField Label="Addressee of the report" For="en-addressee" Hint="Default: the members of the client."><input id="en-addressee" class="input" @bind="_addressee" /></FormField>
+                    <FormField Label="Regulator" For="en-regulator" Hint="Suspected contraventions are reported to it, e.g. ASIC."><input id="en-regulator" class="input" @bind="_regulator" /></FormField>
+                </div>
+            </fieldset>
+            <fieldset class="fieldset">
+                <legend>Team and roles</legend>
+                <p class="muted small">You (@User.DisplayName, @User.Name) become the lead auditor (engagement partner): only the lead auditor makes the independence declaration and issues the report.
+                    A reviewer must differ from the preparer, so add at least one more team member.</p>
+                <div class="table-wrap">
+                    <table class="table table-dense">
+                        <caption class="sr-only">Team members</caption>
+                        <thead><tr><th scope="col">On the team</th><th scope="col">User</th><th scope="col">Application role</th><th scope="col">Engagement role</th></tr></thead>
+                        <tbody>
+                            @foreach (var m in _team)
+                            {
+                                <tr>
+                                    <td><input type="checkbox" aria-label="@("Add " + m.User.DisplayName)" @bind="m.On" /></td>
+                                    <td>@m.User.DisplayName <span class="muted">(@m.User.Name)</span></td>
+                                    <td>@m.User.RoleLabel</td>
+                                    <td>
+                                        <select class="input input-select" aria-label="@("Engagement role of " + m.User.DisplayName)" @bind="m.Role" disabled="@(!m.On)">
+                                            @foreach (var r in Enum.GetValues<TeamRole>().Where(r => r != TeamRole.EngagementPartner)) { <option value="@r">@L.Of(r)</option> }
+                                        </select>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </fieldset>
+            <fieldset class="fieldset">
+                <legend>Parameters</legend>
+                <div class="form-grid">
+                    <FormField Label="Authorization threshold" For="en-threshold" Hint="Transactions at or above this amount need approval. Empty: performance materiality.">
+                        <AmountInput Id="en-threshold" @bind-Value="_threshold" AllowNegative="false" />
+                    </FormField>
+                    <FormField Label="Sampling seed" For="en-seed" Hint="Base seed of every sample of the engagement; the same seed always selects the same items." Error="@_seedError">
+                        <input id="en-seed" class="input" inputmode="numeric" @bind="_seed" />
+                    </FormField>
+                </div>
+                <p class="muted small mb-0">The acceptance checklist, the engagement letter and the independence declaration follow in step 1 of the workspace.</p>
+            </fieldset>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _new = false">Cancel</button>
+        <button type="submit" form="eng-new" class="btn btn-primary">Create engagement</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed class Member { public AppUser User = default!; public bool On; public TeamRole Role = TeamRole.Senior; }
+
+    private List<EngagementSummary> _rows = new();
+    private bool _new;
+    private string _client = "", _framework = "", _standards = "", _firm = "", _addressee = "", _regulator = "", _seed = "";
+    private DateOnly? _from, _to, _interim;
+    private ReportingBasis _basis;
+    private Rational? _threshold;
+    private List<Member> _team = new();
+    private string? _clientError, _fromError, _toError, _interimError, _frameworkError, _seedError;
+
+    private bool CanCreate => HasBook && !Host.IsReadOnly && User.CanAudit;
+    private string? CreateHint => !HasBook ? null
+        : Host.IsReadOnly ? "The book is open read-only; engagements cannot be created or changed."
+        : !User.CanAudit ? $"You are signed in as {User.DisplayName} ({User.RoleLabel}). Only auditors, audit reviewers and administrators can create an engagement: switch user in the top bar (for example to 'partner' or 'auditor')."
+        : null;
+
+    protected override void OnBookChanged() => _rows = ReadOr(new List<EngagementSummary>(), EngagementView.List);
+
+    private void Open(EngagementSummary r) => Nav.NavigateTo($"/audit/engagements/{r.Id:D}");
+
+    private const string Ifrs = "International Financial Reporting Standards (IFRS)";
+
+    private void OpenNew()
+    {
+        Error = null; _clientError = _fromError = _toError = _interimError = _frameworkError = _seedError = null;
+        var (name, year) = ReadOr((Host.BookName ?? "", (int?)null), book =>
+            (DemoData.IsDemo(book) ? DemoData.CompanyName : System.IO.Path.GetFileNameWithoutExtension(Host.BookName ?? ""), DemoData.FiscalYearOf(book)));
+        int y = year ?? DateTime.UtcNow.Year - 1;
+        _client = name; _from = new DateOnly(y, 1, 1); _to = new DateOnly(y, 12, 31); _interim = null;
+        _basis = ReportingBasis.InternationalAccountingStandards; _framework = Ifrs;
+        _standards = "International Standards on Auditing (ISA)"; _firm = ""; _addressee = ""; _regulator = "the regulator"; _threshold = null; _seed = "20240101";
+        _team = User.Users.Where(u => u.Name != User.Name && u.Role is UserRole.Auditor or UserRole.AuditReviewer or UserRole.Admin)
+            .Select(u => new Member { User = u, On = u.Role != UserRole.Admin, Role = u.Role == UserRole.AuditReviewer ? TeamRole.QualityReviewer : u.Role == UserRole.Auditor ? TeamRole.Senior : TeamRole.Manager }).ToList();
+        _new = true;
+    }
+
+    private void BasisChanged(ChangeEventArgs args)
+    {
+        _basis = Enum.Parse<ReportingBasis>(args.Value!.ToString()!);
+        _framework = _basis switch
+        {
+            ReportingBasis.InternationalAccountingStandards => Ifrs,
+            ReportingBasis.NationalGaap => "national generally accepted accounting principles",
+            ReportingBasis.CashBasis => "the cash basis of accounting",
+            _ => "",
+        };
+    }
+
+    private void Create()
+    {
+        _clientError = string.IsNullOrWhiteSpace(_client) ? "Enter the client's name." : null;
+        _fromError = _from is null ? "Enter the first day of the period." : null;
+        _toError = _to is null ? "Enter the last day of the period." : _from is not null && _to < _from ? "The period end is before the period start." : null;
+        _interimError = _interim is { } i && _from is { } f && _to is { } t && (i < f || i >= t) ? "The interim date must lie inside the period, before its end." : null;
+        _frameworkError = string.IsNullOrWhiteSpace(_framework) ? "Name the reporting framework." : null;
+        int seed = 0;
+        _seedError = !int.TryParse(_seed.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out seed) ? "The seed is a whole number." : null;
+        if (_clientError is not null || _fromError is not null || _toError is not null || _interimError is not null || _frameworkError is not null || _seedError is not null) return;
+
+        var team = _team.Where(m => m.On).ToList();
+        string lead = User.DisplayName;
+        Guid id = Guid.Empty;
+        bool ok = Try(book =>
+        {
+            var audit = book.Audit();
+            var e = audit.CreateEngagement(_client.Trim(), _from!.Value, _to!.Value, _framework.Trim(), _basis);
+            audit.AddTeamMember(e, e.LeadAuditor, TeamRole.EngagementPartner, lead);
+            foreach (var m in team) audit.AddTeamMember(e, m.User.Name, m.Role, m.User.DisplayName);
+            audit.UpdateEngagement(e, h =>
+            {
+                if (!string.IsNullOrWhiteSpace(_standards)) h.AuditingStandards = _standards.Trim();
+                h.AuditFirm = _firm.Trim();
+                if (!string.IsNullOrWhiteSpace(_addressee)) h.Addressee = _addressee.Trim();
+                if (!string.IsNullOrWhiteSpace(_regulator)) h.Regulator = _regulator.Trim();
+                h.InterimDate = _interim; h.Seed = seed;
+            });
+            if (_threshold is { } threshold) audit.UpdateSettings(e, s => s.AuthorizationThreshold = threshold);
+            id = e.Id;
+        }, "Engagement created.");
+        if (!ok) return;
+        _new = false;
+        Nav.NavigateTo($"/audit/engagements/{id:D}");
+    }
+}

@@ -1,0 +1,34 @@
+@page "/insights/reports/income-statement"
+
+<PageTitle>Income statement</PageTitle>
+<PageHeader Title="Income statement" Subtitle="Revenue, expenses and net income of a period (profit and loss)."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Income statement") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="income-statement" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is IncomeStatementData d)
+            {
+                <div class="grid grid-4">
+                    <StatTile Label="Revenue" Amount="d.TotalRevenue" Commodity="d.Currency" Note="@(Money.Date(d.From) + " to " + Money.Date(d.To))" />
+                    <StatTile Label="Expenses" Amount="d.TotalExpenses" Commodity="d.Currency" />
+                    <StatTile Label="@(d.NetIncome.IsNegative ? "Net loss" : "Net income")" Amount="d.NetIncome" Commodity="d.Currency"
+                              Note="@(d.TotalTrading.IsZero ? null : "Includes trading result " + Money.Format(d.TotalTrading, d.Currency))" />
+                    <StatTile Label="Net margin" Text="@(d.TotalRevenue.IsZero ? "n/a" : Ui.Percent(d.NetIncome / d.TotalRevenue, 1))" Note="Net income as a share of revenue." />
+                </div>
+                @if (d.Comparatives.Count > 0)
+                {
+                    var all = d.Comparatives.Reverse().Append(d).ToList();
+                    <div class="card">
+                        <BarChart Categories="@all.Select(x => Money.Date(x.From) + " to " + Money.Date(x.To)).ToList()" AriaLabel="Revenue, expenses and net income by period" Height="220"
+                                  Series="@(new[] { new ChartSeriesModel("Revenue", all.Select(x => Money.ToChartValue(x.TotalRevenue)).ToList()), new ChartSeriesModel("Expenses", all.Select(x => Money.ToChartValue(x.TotalExpenses)).ToList()), new ChartSeriesModel("Net income", all.Select(x => Money.ToChartValue(x.NetIncome)).ToList()) })" />
+                    </div>
+                }
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "compareColumns", "compareStep", "depth", "currency" };
+}

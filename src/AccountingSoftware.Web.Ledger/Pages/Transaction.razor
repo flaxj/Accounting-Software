@@ -1,0 +1,17 @@
+@page "/ledger/transactions/{Id:guid}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Transaction</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Transaction" Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("General journal", "/ledger/journal"), new Crumb("Transaction") })" />
+
+<RequireBook>
+    <div class="card">
+        <TxnPanel TransactionId="Id" OnClose="@(() => Nav.NavigateTo("/ledger/journal"))" OnNavigate="@(id => Nav.NavigateTo($"/ledger/transactions/{id}"))" />
+    </div>
+</RequireBook>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+}

@@ -1,0 +1,47 @@
+@page "/insights/reports/tax"
+@page "/insights/reports/tax/{Id}"
+
+<PageTitle>Tax reports</PageTitle>
+<PageHeader Title="Tax reports" Subtitle="@(IsGst ? "Sales, purchases and tax collected or paid for a period (GST / VAT statement)." : "Income and deductions by tax form line, with TXF export.")"
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Tax reports") })">
+    <Actions><a class="btn" href="@(Ui.Reports + "/tax-setup")"><Icon Name="settings" /> Tax setup</a></Actions>
+    <ChildContent><ReportSwitch Items="Items" Active="@ReportId" AriaLabel="Tax reports" /></ChildContent>
+</PageHeader>
+
+<RequireBook>
+    <ReportWorkspace @key="ReportId" ReportId="@ReportId" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is TaxReportData d)
+            {
+                <div class="grid grid-4">
+                    <StatTile Label="Tax year" Text="@d.TaxYear.ToString(CultureInfo.InvariantCulture)" Note="@(Money.Date(d.From) + " to " + Money.Date(d.To))" />
+                    <StatTile Label="Entity type" Text="@d.EntityType" Note="@(string.IsNullOrEmpty(d.TaxName) ? "No tax name set." : d.TaxName)" />
+                    <StatTile Label="Form lines" Text="@d.Lines.Count.ToString(CultureInfo.InvariantCulture)" Note="Accounts with a tax code and activity." />
+                    <StatTile Label="Without code" Text="@d.WithoutCode.Count.ToString(CultureInfo.InvariantCulture)" Note="Tax-related accounts that have no tax code." />
+                </div>
+                @if (d.MissingPrices)
+                {
+                    <div class="alert alert-warning" role="status"><Icon Name="warning" /><span>Some amounts could not be converted because a price is missing.</span></div>
+                }
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys =
+    {
+        "from", "to", "period", "accounts", "format", "salesAccounts", "purchaseAccounts", "taxAccounts", "suppressZero", "showTransfers", "suppressDetail", "currency",
+    };
+
+    private static readonly ReportSwitch.Item[] Items =
+    {
+        new("tax-schedule", "Tax schedule and TXF", Ui.Reports + "/tax/tax-schedule"),
+        new("income-gst-statement", "Income and GST statement", Ui.Reports + "/tax/income-gst-statement"),
+    };
+
+    [Parameter] public string? Id { get; set; }
+
+    private bool IsGst => Id == "income-gst-statement";
+    private string ReportId => IsGst ? "income-gst-statement" : "tax-schedule";
+}

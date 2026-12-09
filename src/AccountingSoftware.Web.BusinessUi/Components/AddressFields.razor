@@ -1,0 +1,25 @@
+@* Postal and contact fields of one address, bound to an AddressVm. *@
+<div class="form-grid">
+    <FormField Label="@NameLabel" For="@(IdPrefix + "-name")" Required="NameRequired" Error="@NameError">
+        <input id="@(IdPrefix + "-name")" class="input" @bind="Model.Name" maxlength="120" disabled="@Disabled" />
+    </FormField>
+    <FormField Label="Address line 1" For="@(IdPrefix + "-l1")"><input id="@(IdPrefix + "-l1")" class="input" @bind="Model.Line1" maxlength="120" disabled="@Disabled" /></FormField>
+    <FormField Label="Address line 2" For="@(IdPrefix + "-l2")"><input id="@(IdPrefix + "-l2")" class="input" @bind="Model.Line2" maxlength="120" disabled="@Disabled" /></FormField>
+    <FormField Label="Address line 3" For="@(IdPrefix + "-l3")"><input id="@(IdPrefix + "-l3")" class="input" @bind="Model.Line3" maxlength="120" disabled="@Disabled" /></FormField>
+    <FormField Label="Address line 4" For="@(IdPrefix + "-l4")"><input id="@(IdPrefix + "-l4")" class="input" @bind="Model.Line4" maxlength="120" disabled="@Disabled" /></FormField>
+    <FormField Label="Phone" For="@(IdPrefix + "-phone")"><input id="@(IdPrefix + "-phone")" class="input" type="tel" @bind="Model.Phone" maxlength="60" disabled="@Disabled" /></FormField>
+    <FormField Label="Fax" For="@(IdPrefix + "-fax")"><input id="@(IdPrefix + "-fax")" class="input" type="tel" @bind="Model.Fax" maxlength="60" disabled="@Disabled" /></FormField>
+    <FormField Label="E-mail" For="@(IdPrefix + "-email")" Error="@EmailError">
+        <input id="@(IdPrefix + "-email")" class="input" type="email" @bind="Model.Email" maxlength="120" disabled="@Disabled" />
+    </FormField>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public AddressVm Model { get; set; } = new();
+    [Parameter, EditorRequired] public string IdPrefix { get; set; } = "addr";
+    [Parameter] public string NameLabel { get; set; } = "Addressee";
+    [Parameter] public bool NameRequired { get; set; }
+    [Parameter] public string? NameError { get; set; }
+    [Parameter] public string? EmailError { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+}

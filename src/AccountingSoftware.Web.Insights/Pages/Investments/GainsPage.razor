@@ -1,0 +1,178 @@
+@page "/insights/investments/gains"
+@inherits BookComponentBase
+
+<PageTitle>Capital gains</PageTitle>
+<PageHeader Title="Capital gains" Subtitle="Realized short-term and long-term gains per lot for a period, unrealized gains at its end, and a check of recorded against computed gains."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Capital gains") })">
+    <InvestNav Active="gains" />
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <form class="card no-print form-row" @onsubmit:preventDefault novalidate>
+            <FormField Label="From" For="cg-from" Hint="Empty = from the beginning."><DateInput Id="cg-from" Value="_from" ValueChanged="d => { _from = d; Load(); }" /></FormField>
+            <FormField Label="To" For="cg-to" Hint="Empty = today."><DateInput Id="cg-to" Value="_to" ValueChanged="d => { _to = d; Load(); }" /></FormField>
+            <FormField Label="Period" For="cg-year">
+                <select id="cg-year" class="input input-select" @onchange="SetYear">
+                    <option value="">Custom</option>
+                    @foreach (int y in _years)
+                    {
+                        <option value="@y" selected="@(_from == new DateOnly(y, 1, 1) && _to == new DateOnly(y, 12, 31))">Year @y</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="Long-term after (years)" For="cg-years" Error="@_yearsError">
+                <input id="cg-years" class="input input-amount" style="width: 6rem" inputmode="decimal" value="@_longTermText" @onchange="SetLongTerm" />
+            </FormField>
+            <FormField Label="Price source" For="cg-source">
+                <select id="cg-source" class="input input-select" @onchange="e => { _source = Enum.Parse<ReportPriceSource>(e.Value!.ToString()!); Load(); }">
+                    @foreach (var s in Enum.GetValues<ReportPriceSource>())
+                    {
+                        <option value="@s" selected="@(s == _source)">@PortfolioPage.SourceLabel(s)</option>
+                    }
+                </select>
+            </FormField>
+            <label class="checkbox"><input type="checkbox" checked="@_closed" @onchange="e => { _closed = e.Value is true; Load(); }" /> Include closed lots</label>
+            <span class="spacer"></span>
+            <button type="button" class="btn" onclick="window.print()" title="Prints the rows visible on screen; the CSV download has every row"><Icon Name="print" /> Print</button>
+            <DownloadButton Label="CSV" FileName="capital-gains.csv" Text="Csv" Disabled="@(_rows.Count == 0)" />
+        </form>
+
+        <FormError Message="@Error" />
+
+        @foreach (string w in _warnings)
+        {
+            <div class="alert alert-warning" role="status"><Icon Name="warning" /><span>@w</span></div>
+        }
+
+        @foreach (var group in _rows.GroupBy(r => r.Currency).OrderBy(g => g.Key.Mnemonic))
+        {
+            <div class="grid grid-4">
+                <StatTile Label="@("Short-term gain (" + group.Key.Mnemonic + ")")" Amount="@Sum(group, r => r.ShortTerm)" Commodity="group.Key" />
+                <StatTile Label="@("Long-term gain (" + group.Key.Mnemonic + ")")" Amount="@Sum(group, r => r.LongTerm)" Commodity="group.Key" />
+                <StatTile Label="Realized in the period" Amount="@Sum(group, r => r.ShortTerm + r.LongTerm)" Commodity="group.Key" />
+                <StatTile Label="Unrealized at the end" Amount="@Sum(group, r => r.Unrealized ?? Rational.Zero)" Commodity="group.Key" Note="@(group.Any(r => r.Unrealized is null && !r.EndAmount.IsZero) ? "Some lots have no price." : null)" />
+            </div>
+        }
+
+        @if (_rows.Count == 0)
+        {
+            <EmptyState Icon="invest" Title="No lots" Text="No security lots exist for these settings. Lots are created when stock transactions are entered or when an account is scrubbed.">
+                <a class="btn" href="@(Ui.Invest + "/lots")">Open the lot viewer</a>
+            </EmptyState>
+        }
+        else
+        {
+            var byAccount = _rows.GroupBy(r => r.Account).ToList();
+            <div class="card">
+                <BarChart Categories="@byAccount.Select(g => g.First().Symbol).ToList()" Stacked Height="220" Title="Realized gain by security" AriaLabel="Short-term and long-term realized gain by security"
+                          Series="@(new[] { new ChartSeriesModel("Short-term", byAccount.Select(g => Sum(g, r => r.ShortTerm).ToDouble()).ToList()), new ChartSeriesModel("Long-term", byAccount.Select(g => Sum(g, r => r.LongTerm).ToDouble()).ToList()) })" />
+            </div>
+            <div class="card card-flush">
+                <PrintNotice Count="_rows.Count" />
+                <DataTable TItem="Row" Items="_rows" PageSize="50" Caption="Capital gains by lot" SearchText="@(r => r.Account + " " + r.Lot + " " + r.Symbol)" Key="@(r => r.LotId)" SearchPlaceholder="Filter lots...">
+                    <Column TItem="Row" Title="Account" Value="@(r => r.Account)" InitialSort="asc">
+                        <Template Context="r"><a href="@(Ui.Invest + "/lots/" + r.AccountId.ToString("D"))">@r.Account</a></Template>
+                    </Column>
+                    <Column TItem="Row" Title="Lot" Value="@(r => r.Lot)">
+                        <Template Context="r">@r.Lot @if (r.Warnings.Count > 0) { <Badge Kind="warning" Text="Check" Title="@string.Join(" ", r.Warnings)" /> }</Template>
+                    </Column>
+                    <Column TItem="Row" Title="Opened" Value="@(r => Money.Date(r.Opened))" />
+                    <Column TItem="Row" Title="Closed" Value="@(r => Money.Date(r.Closed))" />
+                    <Column TItem="Row" Title="Bought" Numeric SortBy="@(r => r.OpenedAmount)"><Template Context="r">@Ui.Shares(r.OpenedAmount)</Template></Column>
+                    <Column TItem="Row" Title="Sold" Numeric SortBy="@(r => r.ClosedAmount)"><Template Context="r">@Ui.Shares(r.ClosedAmount)</Template></Column>
+                    <Column TItem="Row" Title="Held" Numeric SortBy="@(r => r.EndAmount)"><Template Context="r">@Ui.Shares(r.EndAmount)</Template></Column>
+                    <Column TItem="Row" Title="Basis held" Numeric SortBy="@(r => r.EndBasis)"><Template Context="r"><MoneyText Value="r.EndBasis" Commodity="r.Currency" /></Template></Column>
+                    <Column TItem="Row" Title="Short-term" Numeric SortBy="@(r => r.ShortTerm)"><Template Context="r"><MoneyText Value="r.ShortTerm" Commodity="r.Currency" BlankZero /></Template></Column>
+                    <Column TItem="Row" Title="Long-term" Numeric SortBy="@(r => r.LongTerm)"><Template Context="r"><MoneyText Value="r.LongTerm" Commodity="r.Currency" BlankZero /></Template></Column>
+                    <Column TItem="Row" Title="Recorded" Numeric SortBy="@(r => r.Recorded)"><Template Context="r"><MoneyText Value="r.Recorded" Commodity="r.Currency" BlankZero /></Template></Column>
+                    <Column TItem="Row" Title="Computed" Numeric SortBy="@(r => r.Computed)"><Template Context="r"><MoneyText Value="r.Computed" Commodity="r.Currency" BlankZero /></Template></Column>
+                    <Column TItem="Row" Title="Unrealized" Numeric SortBy="@(r => r.Unrealized ?? Rational.Zero)"><Template Context="r">@if (r.Unrealized is { } u) { <MoneyText Value="u" Commodity="r.Currency" /> }</Template></Column>
+                    <Column TItem="Row" Title="ROI" Numeric SortBy="@(r => r.Roi ?? Rational.Zero)"><Template Context="r">@(r.Roi is null ? "" : Ui.Percent(r.Roi, 1))</Template></Column>
+                    <Column TItem="Row" Title="CAGR" Numeric SortBy="@(r => r.Cagr ?? 0d)"><Template Context="r">@(r.Cagr is null ? "" : Ui.Percent(r.Cagr))</Template></Column>
+                    <Column TItem="Row" Title="Cur." Value="@(r => r.Currency.Mnemonic)" />
+                </DataTable>
+            </div>
+            @if (_rows.Any(r => r.Warnings.Count > 0))
+            {
+                <section class="card" aria-labelledby="cg-warnings">
+                    <h2 id="cg-warnings">Lots to check</h2>
+                    <ul class="mb-0">
+                        @foreach (var r in _rows.Where(r => r.Warnings.Count > 0))
+                        {
+                            <li><a href="@(Ui.Invest + "/lots/" + r.AccountId.ToString("D"))">@r.Account, @r.Lot</a>: @string.Join(" ", r.Warnings)</li>
+                        }
+                    </ul>
+                </section>
+            }
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Row(Guid LotId, Guid AccountId, string Account, string Symbol, string Lot, Commodity Currency, DateOnly Opened, DateOnly? Closed, Rational OpenedAmount,
+        Rational ClosedAmount, Rational EndAmount, Rational EndBasis, Rational ShortTerm, Rational LongTerm, Rational Recorded, Rational Computed, Rational? Unrealized,
+        Rational? Roi, double? Cagr, IReadOnlyList<string> Warnings);
+
+    private DateOnly? _from, _to;
+    private Rational _longTerm = Rational.One;
+    private string _longTermText = "1";
+    private string? _yearsError;
+    private ReportPriceSource _source = ReportPriceSource.PriceDbBefore;
+    private bool _closed = true;
+    private List<Row> _rows = new();
+    private List<string> _warnings = new();
+    private List<int> _years = new();
+
+    private static Rational Sum(IEnumerable<Row> rows, Func<Row, Rational> pick) => rows.Aggregate(Rational.Zero, (a, r) => a + pick(r));
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        if (!Host.IsOpen) { _rows = new(); _warnings = new(); return; }
+        TryRun(() => (_rows, _warnings, _years) = Read(book =>
+        {
+            var report = new PortfolioService(book).InvestmentLots(new InvestmentLotsOptions
+            {
+                From = _from, To = _to, IncludeClosedLots = _closed, LongTermYears = _longTerm, PriceSource = _source,
+            });
+            var rows = report.Rows.Select(r => new Row(r.Lot.Id, r.Account.Id, r.Account.FullName, r.Account.Commodity?.Mnemonic ?? "", r.Lot.Title, r.Currency, r.OpenedOn, r.ClosedOn,
+                r.OpenedAmount, r.ClosedAmount, r.EndAmount, r.EndBasis, r.ShortTermGain, r.LongTermGain, r.RecordedGain, r.ComputedGainToDate, r.UnrealizedGain,
+                r.ReturnOnInvestment, r.Cagr, r.Warnings)).ToList();
+            int thisYear = book.Clock.Today().Year;
+            int first = book.Transactions.Count > 0 ? book.Transactions.Min(t => t.PostedDate.Year) : thisYear;
+            var years = Enumerable.Range(Math.Max(first, thisYear - 15), Math.Max(1, thisYear - Math.Max(first, thisYear - 15) + 1)).Reverse().ToList();
+            return (rows, report.Warnings.ToList(), years);
+        }));
+    }
+
+    private void SetYear(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int year)) { _from = new DateOnly(year, 1, 1); _to = new DateOnly(year, 12, 31); }
+        else { _from = _to = null; }
+        Load();
+    }
+
+    private void SetLongTerm(ChangeEventArgs e)
+    {
+        _longTermText = e.Value?.ToString() ?? "";
+        if (!Ui.TryNumber(_longTermText, out var years) || years.IsNegative) { _yearsError = "Enter a number of years, for example 1."; return; }
+        _yearsError = null;
+        _longTerm = years;
+        Load();
+    }
+
+    private string Csv()
+    {
+        var sb = new System.Text.StringBuilder("Account,Lot,Opened,Closed,Bought,Sold,Held,BasisHeld,ShortTermGain,LongTermGain,RecordedGain,ComputedGain,UnrealizedGain,Currency\r\n");
+        foreach (var r in _rows)
+        {
+            sb.Append('"').Append(r.Account.Replace("\"", "\"\"")).Append("\",\"").Append(r.Lot.Replace("\"", "\"\"")).Append("\",").Append(Money.Date(r.Opened)).Append(',').Append(Money.Date(r.Closed));
+            foreach (var units in new[] { r.OpenedAmount, r.ClosedAmount, r.EndAmount }) sb.Append(',').Append(Money.Number(units, 4, group: false));
+            foreach (var amount in new[] { r.EndBasis, r.ShortTerm, r.LongTerm, r.Recorded, r.Computed }) sb.Append(',').Append(Money.Format(amount, r.Currency, group: false));
+            sb.Append(',').Append(r.Unrealized is { } u ? Money.Format(u, r.Currency, group: false) : "").Append(',').Append(r.Currency.Mnemonic).Append("\r\n");
+        }
+        return sb.ToString();
+    }
+}

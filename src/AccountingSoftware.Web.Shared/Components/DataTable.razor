@@ -1,0 +1,321 @@
+@* Sortable, paged table with optional quick filter, row selection and column templates.
+   <DataTable Items="rows" PageSize="50" Caption="Accounts">
+       <Column TItem="Row" Title="Name" Value="r => r.Name" />
+       <Column TItem="Row" Title="Balance" Numeric SortBy="r => r.Balance"><Template Context="r">...</Template></Column>
+   </DataTable> *@
+@typeparam TItem
+@attribute [CascadingTypeParameter(nameof(TItem))]
+
+<CascadingValue Value="this" IsFixed="true">@ChildContent</CascadingValue>
+
+@* Deferred: rendered after the columns above have taken their parameters of this render, so that a changed
+   template, title or footer shows at once and not one render late. *@
+<Deferred>
+<div class="table-wrap @Class">
+    @if (SearchText is not null || Toolbar is not null)
+    {
+        <div class="table-toolbar no-print">
+            @if (SearchText is not null)
+            {
+                <label class="table-search">
+                    <Icon Name="search" />
+                    <span class="sr-only">Filter rows</span>
+                    <input type="search" class="input" placeholder="@SearchPlaceholder" value="@_search" @oninput="OnSearch" />
+                </label>
+            }
+            @Toolbar
+        </div>
+    }
+    <div class="table-scroll">
+        <table class="table @(Dense ? "table-dense" : "") @(OnRowClick.HasDelegate ? "table-clickable" : "")">
+            @if (!string.IsNullOrEmpty(Caption))
+            {
+                <caption class="sr-only">@Caption</caption>
+            }
+            <thead>
+                <tr>
+                    @if (Selectable)
+                    {
+                        <th class="col-select" scope="col">
+                            <input type="checkbox" aria-label="Select all rows on this page" checked="@AllOnPageSelected" @onchange="ToggleAllOnPage" />
+                        </th>
+                    }
+                    @foreach (var col in _columns)
+                    {
+                        bool sorted = ReferenceEquals(col, _sortColumn);
+                        <th scope="col" class="@col.CellClass" style="@(col.Width is null ? null : "width:" + col.Width)"
+                            aria-sort="@(sorted ? (_descending ? "descending" : "ascending") : null)">
+                            @if (col.CanSort)
+                            {
+                                <button type="button" class="th-sort" @onclick="() => SortBy(col)">
+                                    @col.Title
+                                    <span class="sort-mark" aria-hidden="true">@(sorted ? (_descending ? "▼" : "▲") : "")</span>
+                                </button>
+                            }
+                            else
+                            {
+                                @col.Title
+                            }
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @if (_view.Count == 0)
+                {
+                    <tr class="table-empty"><td colspan="@(_columns.Count + (Selectable ? 1 : 0))">@(string.IsNullOrEmpty(_search) ? EmptyText : "No rows match the filter.")</td></tr>
+                }
+                @foreach (var item in _page)
+                {
+                    bool selected = Selectable && _selected.Contains(item);
+                    <tr class="@(selected ? "selected" : "") @RowClass?.Invoke(item)" tabindex="@(OnRowClick.HasDelegate ? "0" : null)"
+                        @key="KeyOf(item)" @onclick="() => RowClicked(item)" @onkeydown="e => RowKey(e, item)">
+                        @if (Selectable)
+                        {
+                            <td class="col-select" @onclick:stopPropagation>
+                                <input type="checkbox" aria-label="Select row" checked="@selected" @onchange="() => Toggle(item)" />
+                            </td>
+                        }
+                        @foreach (var col in _columns)
+                        {
+                            <td class="@col.CellClass">
+                                @if (col.Template is not null)
+                                {
+                                    @col.Template(item)
+                                }
+                                else if (col.Value is not null)
+                                {
+                                    @Display(col.Value(item))
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+            @if (_columns.Any(c => c.Footer is not null))
+            {
+                <tfoot>
+                    <tr>
+                        @if (Selectable)
+                        {
+                            <td></td>
+                        }
+                        @foreach (var col in _columns)
+                        {
+                            <td class="@col.CellClass">@col.Footer</td>
+                        }
+                    </tr>
+                </tfoot>
+            }
+        </table>
+    </div>
+    @if (PageSize > 0 && _view.Count > MinPageSize)
+    {
+        <nav class="table-pager no-print" aria-label="Table pages">
+            <span class="pager-info">@(_view.Count == 0 ? 0 : _pageIndex * _pageSize + 1)-@Math.Min(_view.Count, (_pageIndex + 1) * _pageSize) of @_view.Count@(Selectable && _selected.Count > 0 ? $" ({_selected.Count} selected)" : "")</span>
+            <button type="button" class="btn btn-sm" disabled="@(_pageIndex == 0)" @onclick="() => GoTo(0)" aria-label="First page">«</button>
+            <button type="button" class="btn btn-sm" disabled="@(_pageIndex == 0)" @onclick="() => GoTo(_pageIndex - 1)" aria-label="Previous page">‹</button>
+            <span class="pager-page">Page @(_pageIndex + 1) of @PageCount</span>
+            <button type="button" class="btn btn-sm" disabled="@(_pageIndex >= PageCount - 1)" @onclick="() => GoTo(_pageIndex + 1)" aria-label="Next page">›</button>
+            <button type="button" class="btn btn-sm" disabled="@(_pageIndex >= PageCount - 1)" @onclick="() => GoTo(PageCount - 1)" aria-label="Last page">»</button>
+            <label class="pager-size">Rows
+                <select class="input input-select" @onchange="OnPageSize">
+                    @foreach (int size in PageSizes)
+                    {
+                        <option value="@size" selected="@(size == _pageSize)">@size</option>
+                    }
+                </select>
+            </label>
+        </nav>
+    }
+</div>
+</Deferred>
+
+@code {
+    private const int MinPageSize = 25;
+    private static readonly int[] PageSizes = { 25, 50, 100, 250 };
+
+    /// <summary>The rows. Give the table a new list (or call Refresh) when the data changes.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<TItem> Items { get; set; } = Array.Empty<TItem>();
+    /// <summary>The <Column> definitions.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    /// <summary>Rows per page; 0 shows everything (use only for short lists).</summary>
+    [Parameter] public int PageSize { get; set; } = 50;
+    /// <summary>Text a row is matched against by the quick filter; null hides the filter box.</summary>
+    [Parameter] public Func<TItem, string>? SearchText { get; set; }
+    [Parameter] public string SearchPlaceholder { get; set; } = "Filter...";
+    /// <summary>Extra controls next to the filter box.</summary>
+    [Parameter] public RenderFragment? Toolbar { get; set; }
+    [Parameter] public bool Selectable { get; set; }
+    [Parameter] public IReadOnlyCollection<TItem>? SelectedItems { get; set; }
+    [Parameter] public EventCallback<IReadOnlyCollection<TItem>> SelectedItemsChanged { get; set; }
+    /// <summary>Makes rows clickable (and focusable; Enter activates).</summary>
+    [Parameter] public EventCallback<TItem> OnRowClick { get; set; }
+    [Parameter] public Func<TItem, string?>? RowClass { get; set; }
+    /// <summary>Stable key of a row (an id) for efficient re-rendering; default: the item itself.</summary>
+    [Parameter] public Func<TItem, object>? Key { get; set; }
+    [Parameter] public string EmptyText { get; set; } = "Nothing to show.";
+    /// <summary>Accessible table caption (not shown).</summary>
+    [Parameter] public string? Caption { get; set; }
+    [Parameter] public bool Dense { get; set; } = true;
+    [Parameter] public string? Class { get; set; }
+
+    private readonly List<Column<TItem>> _columns = new();
+    private readonly HashSet<TItem> _selected = new();
+    private List<TItem> _view = new(), _page = new();
+    private Column<TItem>? _sortColumn;
+    private bool _descending, _initialSortApplied;
+    private string _search = "";
+    private int _pageIndex, _pageSize;
+    private IReadOnlyList<TItem>? _lastItems;
+
+    private int PageCount => _pageSize <= 0 ? 1 : Math.Max(1, (int)Math.Ceiling(_view.Count / (double)_pageSize));
+    private bool AllOnPageSelected => _page.Count > 0 && _page.All(_selected.Contains);
+    private object KeyOf(TItem item) => Key?.Invoke(item) ?? (object)item!;
+
+    internal void AddColumn(Column<TItem> column)
+    {
+        if (_columns.Contains(column)) return;
+        _columns.Add(column);
+        if (!_initialSortApplied && column.InitialSort is { } dir && column.CanSort)
+        {
+            _initialSortApplied = true;
+            _sortColumn = column;
+            _descending = dir.StartsWith("d", StringComparison.OrdinalIgnoreCase);
+        }
+        Rebuild();
+        StateHasChanged();
+    }
+
+    internal void RemoveColumn(Column<TItem> column)
+    {
+        if (!_columns.Remove(column)) return;
+        if (ReferenceEquals(_sortColumn, column)) _sortColumn = null;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (_pageSize == 0 || PageSize <= 0) _pageSize = PageSize;
+        if (SelectedItems is not null)
+        {
+            _selected.Clear();
+            foreach (var item in SelectedItems) _selected.Add(item);
+        }
+        if (!ReferenceEquals(_lastItems, Items))
+        {
+            _lastItems = Items;
+            if (Selectable && SelectedItems is null) _selected.IntersectWith(Items);
+        }
+        Rebuild();
+    }
+
+    /// <summary>Re-applies filter, sort and paging (after the items of the same list instance changed).</summary>
+    public void Refresh()
+    {
+        Rebuild();
+        StateHasChanged();
+    }
+
+    private void Rebuild()
+    {
+        IEnumerable<TItem> rows = Items;
+        if (SearchText is not null && _search.Trim().Length > 0)
+        {
+            var words = _search.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            rows = rows.Where(r => { string text = SearchText(r) ?? ""; return words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase)); });
+        }
+        if (_sortColumn?.SortKey is { } key)
+        {
+            // stable sort: equal keys keep the order of Items
+            var indexed = rows.Select((item, index) => (item, index, key: key(item)));
+            var ordered = _descending
+                ? indexed.OrderByDescending(x => x.key, CellComparer.Instance).ThenBy(x => x.index)
+                : indexed.OrderBy(x => x.key, CellComparer.Instance).ThenBy(x => x.index);
+            rows = ordered.Select(x => x.item);
+        }
+        _view = rows.ToList();
+        if (_pageIndex > PageCount - 1) _pageIndex = PageCount - 1;
+        if (_pageIndex < 0) _pageIndex = 0;
+        _page = _pageSize <= 0 ? _view : _view.Skip(_pageIndex * _pageSize).Take(_pageSize).ToList();
+    }
+
+    private void SortBy(Column<TItem> column)
+    {
+        if (ReferenceEquals(_sortColumn, column))
+        {
+            if (_descending) { _sortColumn = null; _descending = false; }   // third click: back to the original order
+            else _descending = true;
+        }
+        else { _sortColumn = column; _descending = false; }
+        _pageIndex = 0;
+        Rebuild();
+    }
+
+    private void OnSearch(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? "";
+        _pageIndex = 0;
+        Rebuild();
+    }
+
+    private void GoTo(int page)
+    {
+        _pageIndex = Math.Clamp(page, 0, PageCount - 1);
+        Rebuild();
+    }
+
+    private void OnPageSize(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int size) && size > 0)
+        {
+            _pageSize = size;
+            _pageIndex = 0;
+            Rebuild();
+        }
+    }
+
+    private Task Toggle(TItem item)
+    {
+        if (!_selected.Remove(item)) _selected.Add(item);
+        return SelectedItemsChanged.InvokeAsync(_selected.ToList());
+    }
+
+    private Task ToggleAllOnPage()
+    {
+        if (AllOnPageSelected) foreach (var item in _page) _selected.Remove(item);
+        else foreach (var item in _page) _selected.Add(item);
+        return SelectedItemsChanged.InvokeAsync(_selected.ToList());
+    }
+
+    private Task RowClicked(TItem item) => OnRowClick.HasDelegate ? OnRowClick.InvokeAsync(item) : Task.CompletedTask;
+    private Task RowKey(KeyboardEventArgs e, TItem item) => e.Key == "Enter" ? RowClicked(item) : Task.CompletedTask;
+
+    private static string Display(object? value) => value switch
+    {
+        null => "",
+        string s => s,
+        DateOnly d => Money.Date(d),
+        DateTimeOffset t => Money.DateTime(t),
+        DateTime t => t.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+        Rational r => Money.Number(r, 2),
+        bool b => b ? "Yes" : "No",
+        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? "",
+    };
+
+    /// <summary>Orders mixed cell values: nulls first, numbers and dates by value, everything else as text.</summary>
+    private sealed class CellComparer : IComparer<object?>
+    {
+        public static readonly CellComparer Instance = new();
+
+        public int Compare(object? a, object? b)
+        {
+            if (a is null) return b is null ? 0 : -1;
+            if (b is null) return 1;
+            if (a is Rational ra && b is Rational rb) return ra.CompareTo(rb);
+            if (a is string sa && b is string sb) return string.Compare(sa, sb, StringComparison.OrdinalIgnoreCase);
+            if (a.GetType() == b.GetType() && a is IComparable ca) return ca.CompareTo(b);
+            return string.Compare(Display(a), Display(b), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+}

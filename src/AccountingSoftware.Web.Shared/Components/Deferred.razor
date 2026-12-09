@@ -1,0 +1,8 @@
+@* Renders its content as a component of its own, i.e. after the components declared before it in the same parent
+   have received their new parameters. DataTable uses it: the table body reads the parameters of the <Column>
+   children (templates, titles, footers), which are only up to date once the children were given them. *@
+@ChildContent
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

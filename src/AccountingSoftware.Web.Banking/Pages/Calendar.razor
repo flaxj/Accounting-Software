@@ -1,0 +1,168 @@
+@page "/banking/calendar"
+@inherits BankingPage
+
+<PageTitle>Upcoming calendar</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Upcoming calendar" Subtitle="When scheduled transactions fall due, and what they do to your accounts"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Scheduled transactions", AreaNav.Scheduled), new Crumb("Upcoming calendar") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.Scheduled">Scheduled transactions</a>
+        <a class="btn" href="@AreaNav.SinceLastRun">Since last run</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <div class="bk-toolbar">
+        <button type="button" class="btn" @onclick="() => Move(-1)" aria-label="Previous month">&lsaquo; Previous</button>
+        <div class="field">
+            <label for="cal-month" class="sr-only">Month</label>
+            <input id="cal-month" type="month" class="input" value="@_month.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture)" @onchange="SetMonth" />
+        </div>
+        <button type="button" class="btn" @onclick="() => Move(1)" aria-label="Next month">Next &rsaquo;</button>
+        <button type="button" class="btn" @onclick="Today">This month</button>
+        <label class="checkbox"><input type="checkbox" checked="@_disabled" @onchange="e => { _disabled = e.Value is true; Load(); }" /> Show disabled schedules</label>
+        <span class="spacer"></span>
+        <strong>@_month.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</strong>
+        <span class="muted">@Bk.Int(_items.Count) occurrence(s)</span>
+    </div>
+
+    <div class="bk-cal" role="grid" aria-label="@("Scheduled transactions in " + _month.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture))">
+        @foreach (string d in new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" })
+        {
+            <div class="bk-cal-head" role="columnheader">@d</div>
+        }
+        @foreach (var day in _days)
+        {
+            var items = _byDay.GetValueOrDefault(day);
+            <div role="gridcell" class="bk-cal-day @(day.Month != _month.Month ? "other" : "") @(day == _today ? "today" : "")" aria-label="@Money.Date(day)">
+                <span class="bk-cal-num">@Bk.Int(day.Day)</span>
+                @if (items is not null)
+                {
+                    @foreach (var it in items.Take(4))
+                    {
+                        <a class="bk-cal-item @(it.Postponed ? "postponed" : "") @(it.Enabled ? "" : "disabled")" href="@($"{AreaNav.Scheduled}/{it.SxId}")" title="@($"{it.Name} (instance {Bk.Int(it.Sequence)}{(it.Postponed ? ", postponed" : "")})")">@it.Name</a>
+                    }
+                    @if (items.Count > 4)
+                    {
+                        <span class="muted small">+@Bk.Int(items.Count - 4) more</span>
+                    }
+                }
+            </div>
+        }
+    </div>
+
+    <div class="grid grid-2 mt-4">
+        <section aria-labelledby="cal-list-h">
+            <h2 id="cal-list-h">Occurrences this month</h2>
+            <DataTable TItem="Item" Items="_items" PageSize="15" Caption="Occurrences of the month" EmptyText="Nothing is scheduled in this month." SearchText="r => r.Name">
+                <Column TItem="Item" Title="Date" Value="r => Money.Date(r.Date)" SortBy="r => r.Date" InitialSort="asc" />
+                <Column TItem="Item" Title="Scheduled transaction" Value="r => r.Name">
+                    <Template Context="r">
+                        <a href="@($"{AreaNav.Scheduled}/{r.SxId}")">@r.Name</a>
+                        @if (r.Postponed)
+                        {
+                            <Badge Kind="warning" Text="postponed" />
+                        }
+                        @if (!r.Enabled)
+                        {
+                            <Badge Kind="neutral" Text="disabled" />
+                        }
+                    </Template>
+                </Column>
+                <Column TItem="Item" Title="No." Numeric Value="r => Bk.Int(r.Sequence)" SortBy="r => r.Sequence" />
+            </DataTable>
+        </section>
+        <section aria-labelledby="cal-flow-h">
+            <h2 id="cal-flow-h">Projected effect on accounts</h2>
+            <p class="muted mt-0">From @Money.Date(_from) to @Money.Date(_to): what the enabled schedules will post (formulas with variables count as zero).</p>
+            <DataTable TItem="Flow" Items="_flows" PageSize="15" Caption="Projected change per account" EmptyText="No scheduled transaction posts in this month." SearchText="r => r.Account">
+                <Column TItem="Flow" Title="Account" Value="r => r.Account" InitialSort="asc" />
+                <Column TItem="Flow" Title="Change" Numeric SortBy="r => r.Amount">
+                    <Template Context="r"><MoneyText Value="r.Amount" Commodity="r.Commodity" ShowCommodity /></Template>
+                </Column>
+            </DataTable>
+            @if (_flowErrors.Count > 0)
+            {
+                <details class="mt-2">
+                    <summary>@Bk.Int(_flowErrors.Count) note(s) about the projection</summary>
+                    <ul class="bk-list">
+                        @foreach (string e in _flowErrors.Take(40))
+                        {
+                            <li>@e</li>
+                        }
+                    </ul>
+                </details>
+            }
+        </section>
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Item(DateOnly Date, Guid SxId, string Name, int Sequence, bool Postponed, bool Enabled);
+    private sealed record Flow(string Account, Rational Amount, Commodity? Commodity);
+
+    private DateOnly _month, _today, _from, _to;
+    private bool _disabled;
+    private List<DateOnly> _days = new();
+    private List<Item> _items = new();
+    private Dictionary<DateOnly, List<Item>> _byDay = new();
+    private List<Flow> _flows = new();
+    private List<string> _flowErrors = new();
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        if (!HasBook) return;
+        Error = Peek(book =>
+        {
+            _today = book.Clock.Today();
+            if (_month == default) _month = new DateOnly(_today.Year, _today.Month, 1);
+            _from = _month;
+            _to = _month.AddMonths(1).AddDays(-1);
+            // the grid shows whole weeks, Monday first
+            var gridStart = _from.AddDays(-(((int)_from.DayOfWeek + 6) % 7));
+            var gridEnd = _to.AddDays((7 - (int)_to.DayOfWeek) % 7);
+            _days = Enumerable.Range(0, gridEnd.DayNumber - gridStart.DayNumber + 1).Select(gridStart.AddDays).ToList();
+
+            var service = new ScheduledTransactionService(book);
+            var all = service.GetUpcoming(gridStart, gridEnd, _disabled)
+                .Select(o => new Item(o.Date, o.Sx.Id, o.Sx.Name, o.SequenceNumber, o.IsPostponed, o.Sx.Enabled)).ToList();
+            _byDay = all.GroupBy(i => i.Date).ToDictionary(g => g.Key, g => g.ToList());
+            _items = all.Where(i => i.Date >= _from && i.Date <= _to).ToList();
+
+            var projection = service.ProjectCashFlow(_from, _to);
+            _flows = projection.ByAccount.Where(kv => !kv.Value.IsZero)
+                .Select(kv => (account: book.FindAccount(kv.Key), kv.Value)).Where(x => x.account is not null)
+                .Select(x => new Flow(x.account!.FullName, x.account.ToDisplaySign(x.Value), x.account.Commodity)).ToList();
+            _flowErrors = projection.Errors.Distinct().ToList();
+        });
+    }
+
+    private void Move(int months)
+    {
+        if (_month == default) return;
+        var target = _month.AddMonths(months);
+        if (target.Year < 1900 || target.Year > 2200) return;
+        _month = target;
+        Load();
+    }
+
+    private void Today()
+    {
+        _month = default;
+        Load();
+    }
+
+    private void SetMonth(ChangeEventArgs e)
+    {
+        if (DateOnly.TryParseExact((e.Value?.ToString() ?? "") + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)
+            && d.Year is >= 1900 and <= 2200)
+        {
+            _month = d;
+            Load();
+        }
+    }
+}

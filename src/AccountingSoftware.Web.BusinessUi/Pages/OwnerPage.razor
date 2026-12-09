@@ -1,0 +1,260 @@
+@page "/business/owner/{TypeName}/{Id:guid}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>@(_vm?.Name ?? "Owner")</PageTitle>
+<BizStyles />
+<PageHeader Title="@(_vm?.Name ?? "Not found")" Subtitle="@(_vm is null ? null : Biz.TypeLabel(_type) + " " + _vm.Number)"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb(Biz.TypePlural(_type), Biz.ListUrl(_type)), new Crumb(_vm?.Name ?? "Not found") })">
+    <Actions>
+        @if (_vm is not null)
+        {
+            @if (!_vm.Active) { <Badge Kind="neutral" Text="Inactive" /> }
+            <button type="button" class="btn" @onclick="() => _editing = true" disabled="@(!CanEdit)"><Icon Name="edit" /> Edit</button>
+            <a class="btn" href="@Biz.StatementUrl(Ref)"><Icon Name="report" /> Statement</a>
+            <button type="button" class="btn" @onclick="() => _paying = true" disabled="@(!CanEdit)"><Icon Name="bank" /> Process payment</button>
+            <a class="btn" href="@Biz.NewDocUrl(Ref, creditNote: true)">New credit note</a>
+            <a class="btn btn-primary" href="@Biz.NewDocUrl(Ref)"><Icon Name="plus" /> New @Biz.DocNoun(_vm.Family, false).ToLowerInvariant()</a>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    @if (_vm is null)
+    {
+        <EmptyState Icon="people" Title="Not found" Text="This record does not exist (any more).">
+            <a class="btn" href="@Biz.ListUrl(_type)">Back to @Biz.TypePlural(_type).ToLowerInvariant()</a>
+        </EmptyState>
+    }
+    else
+    {
+        <div class="stack-lg">
+            @if (_type != OwnerType.Job)
+            {
+                <div class="grid grid-4">
+                    <div class="tile"><p class="tile-label">@(_type == OwnerType.Customer ? "Owes us" : "We owe")</p>
+                        <p class="tile-value"><MoneyText Value="_vm.Balance" Commodity="_vm.Currency" ShowCommodity /></p><p class="tile-note">Open documents</p></div>
+                    <div class="tile"><p class="tile-label">Net of pre-payments</p>
+                        <p class="tile-value"><MoneyText Value="_vm.NetBalance" Commodity="_vm.Currency" ShowCommodity /></p>
+                        <p class="tile-note">Unapplied pre-payments: @Money.Format(_vm.Balance - _vm.NetBalance, _vm.Currency)</p></div>
+                    <div class="tile"><p class="tile-label">Open documents</p><p class="tile-value">@_docs.Count(d => d.Status is DocStatus.Open or DocStatus.Overdue)</p>
+                        <p class="tile-note">@_docs.Count(d => d.Status == DocStatus.Overdue) overdue, @_docs.Count(d => d.Status == DocStatus.Draft) unposted</p></div>
+                    @if (_type == OwnerType.Customer)
+                    {
+                        <div class="tile"><p class="tile-label">Credit limit</p><p class="tile-value">@(_vm.CreditLimit.IsZero ? "None" : Money.Format(_vm.CreditLimit, _vm.Currency))</p>
+                            <p class="tile-note">@(!_vm.CreditLimit.IsZero && _vm.NetBalance > _vm.CreditLimit ? "Exceeded" : "Informational")</p></div>
+                    }
+                    else
+                    {
+                        <div class="tile"><p class="tile-label">Currency</p><p class="tile-value">@_vm.Currency.Mnemonic</p><p class="tile-note">@_vm.Currency.FullName</p></div>
+                    }
+                </div>
+            }
+            <div class="grid grid-2">
+                <section class="card">
+                    <div class="card-header"><h2>Details</h2></div>
+                    <dl class="kv">
+                        @foreach (var (label, value) in _vm.Details)
+                        {
+                            <dt>@label</dt><dd class="biz-pre">@value</dd>
+                        }
+                    </dl>
+                </section>
+                <section class="card">
+                    <div class="card-header"><h2>@(_type == OwnerType.Job ? "Belongs to" : "Addresses")</h2></div>
+                    @if (_type == OwnerType.Job)
+                    {
+                        <p>@if (_vm.ParentKey is not null) {<a href="@Biz.OwnerUrl(_vm.ParentKey)">@_vm.ParentName</a>} else {<span class="muted">No owner</span>}</p>
+                    }
+                    else
+                    {
+                        <div class="grid grid-2">
+                            <div><h3 class="small muted">@(_type == OwnerType.Customer ? "Billing" : "Address")</h3><p class="biz-pre">@(_vm.Address.Length > 0 ? _vm.Address : "-")</p>
+                                <p class="small muted biz-pre">@_vm.Contact</p></div>
+                            @if (_type == OwnerType.Customer)
+                            {
+                                <div><h3 class="small muted">Shipping</h3><p class="biz-pre">@(_vm.Shipping.Length > 0 ? _vm.Shipping : "-")</p>
+                                    <p class="small muted biz-pre">@_vm.ShipContact</p></div>
+                            }
+                        </div>
+                    }
+                    <p class="biz-links">Entered by @_vm.EnteredBy@(_vm.ModifiedBy.Length > 0 ? ", last changed by " + _vm.ModifiedBy : "")</p>
+                </section>
+            </div>
+
+            <Tabs @bind-Active="_tab" AriaLabel="Owner records">
+                <Tab Id="docs" Title="Documents" Badge="@Biz.Int(_docs.Count)">
+                    <DataTable TItem="DocRow" Items="_docs" PageSize="25" Caption="Documents" SearchText="@(d => d.Number + " " + d.Type + " " + d.OwnerName + " " + d.Notes)"
+                               OnRowClick="d => Nav.NavigateTo(Biz.DocUrl(d.Id))" Key="d => d.Id" EmptyText="No documents yet.">
+                        <Column TItem="DocRow" Title="Number" Value="d => d.Number"><Template Context="d"><a href="@Biz.DocUrl(d.Id)" @onclick:stopPropagation>@d.Number</a></Template></Column>
+                        <Column TItem="DocRow" Title="Type" Value="d => d.Type" />
+                        <Column TItem="DocRow" Title="For" Value="d => d.OwnerName" />
+                        <Column TItem="DocRow" Title="Opened" Value="d => Money.Date(d.Opened)" InitialSort="desc" />
+                        <Column TItem="DocRow" Title="Posted" Value="d => Money.Date(d.Posted)" />
+                        <Column TItem="DocRow" Title="Due" Value="d => Money.Date(d.Due)" />
+                        <Column TItem="DocRow" Title="Total" Numeric SortBy="d => d.Total"><Template Context="d"><MoneyText Value="d.Total" Commodity="d.Currency" /></Template></Column>
+                        <Column TItem="DocRow" Title="Open" Numeric SortBy="d => d.AmountDue"><Template Context="d"><MoneyText Value="d.AmountDue" Commodity="d.Currency" BlankZero /></Template></Column>
+                        <Column TItem="DocRow" Title="Status" Value="d => d.StatusText"><Template Context="d"><Badge Kind="@d.StatusKind" Text="@d.StatusText" /></Template></Column>
+                    </DataTable>
+                </Tab>
+                @if (_type is OwnerType.Customer or OwnerType.Vendor)
+                {
+                    <Tab Id="jobs" Title="Jobs" Badge="@Biz.Int(_jobs.Count)">
+                        <div class="row mb-2"><button type="button" class="btn btn-sm" @onclick="() => _newJob = true" disabled="@(!CanEdit)"><Icon Name="plus" /> New job</button></div>
+                        <DataTable TItem="JobRow" Items="_jobs" PageSize="25" Caption="Jobs" OnRowClick="j => Nav.NavigateTo(Biz.OwnerUrl(new OwnerRef(OwnerType.Job, j.Id)))"
+                                   Key="j => j.Id" EmptyText="No jobs for this owner.">
+                            <Column TItem="JobRow" Title="Number" Value="j => j.Number" />
+                            <Column TItem="JobRow" Title="Job" Value="j => j.Name" InitialSort="asc" />
+                            <Column TItem="JobRow" Title="Reference" Value="j => j.Reference" />
+                            <Column TItem="JobRow" Title="Rate" Numeric SortBy="j => j.Rate"><Template Context="j">@(j.Rate.IsZero ? "" : Biz.Qty(j.Rate, group: true))</Template></Column>
+                            <Column TItem="JobRow" Title="Status" Value="@(j => j.Active ? "Active" : "Inactive")" />
+                        </DataTable>
+                    </Tab>
+                }
+                @if (_type is OwnerType.Customer or OwnerType.Job && _billable.Count > 0 || _type == OwnerType.Customer)
+                {
+                    <Tab Id="billable" Title="Billable expenses" Badge="@Biz.Int(_billable.Count)">
+                        <p class="muted">Lines of posted bills and expense vouchers marked billable to this customer that were not charged on yet.
+                            Open an unposted invoice of the customer and use "Add billable expenses" to charge them.</p>
+                        <DataTable TItem="BillableRow" Items="_billable" PageSize="25" Caption="Billable expenses" OnRowClick="b => Nav.NavigateTo(Biz.DocUrl(b.SourceId))"
+                                   Key="b => b.EntryId" EmptyText="Nothing to charge on.">
+                            <Column TItem="BillableRow" Title="Date" Value="b => Money.Date(b.Date)" InitialSort="asc" />
+                            <Column TItem="BillableRow" Title="Source" Value="b => b.Source" />
+                            <Column TItem="BillableRow" Title="Description" Value="b => b.Description" />
+                            <Column TItem="BillableRow" Title="Quantity" Numeric SortBy="b => b.Quantity"><Template Context="b">@Biz.Qty(b.Quantity, group: true)</Template></Column>
+                            <Column TItem="BillableRow" Title="Net price" Numeric SortBy="b => b.Price"><Template Context="b">@Biz.Price(b.Price, b.Currency) @b.Currency.Mnemonic</Template></Column>
+                        </DataTable>
+                    </Tab>
+                }
+            </Tabs>
+
+            <div class="row">
+                <button type="button" class="btn btn-danger btn-sm" @onclick="() => _confirmDelete = true" disabled="@(!CanEdit || _vm.Referenced)"
+                        title="@(_vm.Referenced ? "Still used by documents, jobs or payments: mark it inactive instead." : null)"><Icon Name="trash" /> Delete</button>
+                @if (_vm.Referenced) { <span class="muted small">Used by documents, jobs or payments; it can be made inactive but not deleted.</span> }
+            </div>
+        </div>
+    }
+</RequireBook>
+
+<OwnerEditor Visible="_editing" Type="_type" Id="Id" OnClose="() => _editing = false" OnSaved="EditSaved" />
+<OwnerEditor Visible="_newJob" Type="OwnerType.Job" Id="null" JobOwnerKey="@Biz.Key(Ref)" OnClose="() => _newJob = false" OnSaved="JobSaved" />
+<PaymentDialog Visible="_paying" OwnerKey="@Biz.Key(Ref)" OnClose="() => _paying = false" OnDone="Load" />
+<ConfirmDialog Visible="_confirmDelete" Title="@("Delete " + (_vm?.Name ?? "") + "?")" Message="The record is removed permanently." Danger ConfirmText="Delete"
+               OnConfirm="Delete" OnCancel="() => _confirmDelete = false" />
+
+@code {
+    [Parameter] public string TypeName { get; set; } = "";
+    [Parameter] public Guid Id { get; set; }
+
+    private sealed record Vm(string Name, string Number, bool Active, OwnerType Family, Commodity Currency, Rational Balance, Rational NetBalance, Rational CreditLimit,
+        List<(string Label, string Value)> Details, string Address, string Contact, string Shipping, string ShipContact, string? ParentKey, string ParentName,
+        bool Referenced, string EnteredBy, string ModifiedBy);
+    private sealed record JobRow(Guid Id, string Number, string Name, string Reference, Rational Rate, bool Active);
+    private sealed record BillableRow(Guid SourceId, Guid EntryId, DateOnly Date, string Source, string Description, Rational Quantity, Rational Price, Commodity Currency);
+
+    private OwnerType _type = OwnerType.Customer;
+    private Vm? _vm;
+    private List<DocRow> _docs = new();
+    private List<JobRow> _jobs = new();
+    private List<BillableRow> _billable = new();
+    private string? _tab = "docs";
+    private bool _editing, _newJob, _paying, _confirmDelete;
+
+    private OwnerRef Ref => new(_type, Id);
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    protected override void OnParametersSet()
+    {
+        _type = Enum.TryParse<OwnerType>(TypeName, ignoreCase: true, out var t) && t is OwnerType.Customer or OwnerType.Vendor or OwnerType.Employee or OwnerType.Job
+            ? t : OwnerType.Customer;
+        Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private static string Contact(Address a) =>
+        string.Join("\n", new[] { a.Phone.Length > 0 ? "Phone " + a.Phone : "", a.Fax.Length > 0 ? "Fax " + a.Fax : "", a.Email }.Where(s => s.Length > 0));
+
+    private void Load()
+    {
+        var owner = Ref;
+        _vm = ReadOr<Vm?>(null, book =>
+        {
+            var biz = book.Business();
+            if (biz.FindOwner(owner) is not { } o) return null;
+            var end = biz.EndOwnerOf(owner);
+            bool resolved = end.Type != OwnerType.Job;
+            var currency = resolved ? biz.CurrencyOf(owner) : book.DefaultCurrency;
+            string Term(Guid? id) => id is { } t ? biz.BillTerms.Find(t)?.Name ?? "(missing)" : "(none)";
+            string Table(Guid? id) => id is { } t ? biz.TaxTables.Find(t)?.Name ?? "(missing)" : "(none)";
+            string Included(TaxIncluded i) => i switch { TaxIncluded.Yes => "Yes", TaxIncluded.No => "No", _ => "Book preference" };
+            var details = new List<(string, string)> { ("Number", o.Number), ("Status", o.Active ? "Active" : "Inactive") };
+            string address = "", contact = "", shipping = "", shipContact = "", parentName = "";
+            string? parentKey = null;
+            Rational credit = Rational.Zero;
+            var entity = (ModuleEntity)o;
+            switch (o)
+            {
+                case Customer c:
+                    details.Add(("Billing terms", Term(c.TermsId))); details.Add(("Currency", currency.PrintName));
+                    details.Add(("Tax table", c.TaxTableOverride ? Table(c.TaxTableId) : "Book default"));
+                    details.Add(("Tax included", Included(c.TaxIncluded))); details.Add(("Discount", Biz.Qty(c.Discount) + " %"));
+                    if (c.Notes.Length > 0) details.Add(("Notes", c.Notes));
+                    address = Biz.AddressText(c.Address); contact = Contact(c.Address);
+                    shipping = Biz.AddressText(c.ShippingAddress); shipContact = Contact(c.ShippingAddress); credit = c.CreditLimit;
+                    break;
+                case Vendor v:
+                    details.Add(("Billing terms", Term(v.TermsId))); details.Add(("Currency", currency.PrintName));
+                    details.Add(("Tax table", v.TaxTableOverride ? Table(v.TaxTableId) : "Book default")); details.Add(("Tax included", Included(v.TaxIncluded)));
+                    if (v.Notes.Length > 0) details.Add(("Notes", v.Notes));
+                    address = Biz.AddressText(v.Address); contact = Contact(v.Address);
+                    break;
+                case Employee e:
+                    details.Add(("Username", e.Username)); details.Add(("Currency", currency.PrintName)); details.Add(("Language", e.Language));
+                    details.Add(("Access control", e.Acl)); details.Add(("Hours per day", Biz.Qty(e.Workday))); details.Add(("Hourly rate", Biz.Qty(e.Rate, group: true)));
+                    details.Add(("Credit-card account", e.CreditCardAccountId is { } card ? book.FindAccount(card)?.FullName ?? "(missing)" : "(none)"));
+                    address = Biz.AddressText(e.Address); contact = Contact(e.Address);
+                    break;
+                case Job j:
+                    details.Add(("Reference", j.Reference)); details.Add(("Rate", j.Rate is { } r ? Biz.Qty(r, group: true) : "(none)"));
+                    if (j.Owner is { } p && biz.FindOwner(p) is { } parent) { parentKey = Biz.Key(p); parentName = Biz.TypeLabel(parent.Type) + ": " + parent.Name; }
+                    break;
+            }
+            Rational balance = Rational.Zero, net = Rational.Zero;
+            if (resolved && o.Type != OwnerType.Job)
+            {
+                try { balance = biz.GetOwnerBalance(owner); net = biz.GetOwnerBalance(owner, includePrePayments: true); }
+                catch (AccountingException) { }
+            }
+            return new Vm(o.Name, o.Number, o.Active, resolved ? end.Type : OwnerType.Customer, currency, balance, net, credit, details, address, contact, shipping, shipContact,
+                parentKey, parentName, biz.IsOwnerReferenced(owner), entity.EnteredBy, entity.ModifiedBy);
+        });
+        if (_vm is null) { _docs = new(); _jobs = new(); _billable = new(); return; }
+        (_docs, _jobs, _billable) = Read(book =>
+        {
+            var biz = book.Business();
+            var today = book.Clock.Today();
+            var docs = biz.InvoicesOf(owner).Select(i => Biz.Row(biz, i, today)).ToList();
+            var jobs = owner.Type == OwnerType.Job ? new List<JobRow>()
+                : biz.JobsOf(owner).Select(j => new JobRow(j.Id, j.Number, j.Name, j.Reference, j.Rate ?? Rational.Zero, j.Active)).ToList();
+            var billable = owner.Type is OwnerType.Customer or OwnerType.Job
+                ? biz.GetBillableEntries(owner).Select(b => new BillableRow(b.Source.Id, b.Entry.Id, b.Entry.Date, biz.TypeString(b.Source) + " " + b.Source.Number + " - " + Biz.OwnerPath(biz, b.Source.Owner),
+                    b.Entry.Description, b.Entry.Quantity, biz.ComputeEntry(b.Source, b.Entry).NetPrice, biz.CurrencyOf(b.Source))).ToList()
+                : new List<BillableRow>();
+            return (docs, jobs, billable);
+        });
+    }
+
+    private void EditSaved(OwnerRef _) { _editing = false; Load(); }
+    private void JobSaved(OwnerRef _) { _newJob = false; _tab = "jobs"; Load(); }
+
+    private void Delete()
+    {
+        _confirmDelete = false;
+        var owner = Ref;
+        if (Try(book => { var biz = book.Business(); biz.Delete(biz.GetOwner(owner)); }, "Deleted."))
+            Nav.NavigateTo(Biz.ListUrl(_type));
+    }
+}

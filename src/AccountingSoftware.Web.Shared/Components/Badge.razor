@@ -1,0 +1,11 @@
+@* Status pill. Kind: neutral | info | success | warning | danger. *@
+<span class="badge badge-@Kind @Class" title="@Title">@if (Icon is not null) {<Icon Name="@Icon" Size="12" />}@(Text)@ChildContent</span>
+
+@code {
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public string Kind { get; set; } = "neutral";
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

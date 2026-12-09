@@ -1,0 +1,127 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject BookHost Host
+@inject UserSession User
+@inject ToastService Toasts
+@inject NavigationManager Nav
+@inject IEnumerable<INavContributor> Contributors
+
+<div class="app">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <aside class="sidebar no-print">
+        <a class="brand" href="/"><Icon Name="ledger" Size="18" /> Accounting</a>
+        <nav class="nav" aria-label="Main">
+            @foreach (var group in _groups)
+            {
+                <div class="nav-group">
+                    @if (!string.IsNullOrEmpty(group.Key))
+                    {
+                        <p class="nav-group-title">@group.Key</p>
+                    }
+                    <ul>
+                        @foreach (var entry in group)
+                        {
+                            <li>
+                                <NavLink class="@(entry.Prominent ? "nav-link prominent" : "nav-link")" href="@entry.Href"
+                                         Match="@(entry.Href == "/" ? NavLinkMatch.All : NavLinkMatch.Prefix)">
+                                    <Icon Name="@entry.Icon" /> <span>@entry.Title</span>
+                                </NavLink>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+        </nav>
+        <div class="sidebar-footer">Data: @Host.DataDirectory</div>
+    </aside>
+
+    <header class="topbar no-print">
+        <div class="topbar-book">
+            <Icon Name="book" />
+            @if (Host.IsOpen)
+            {
+                <a href="/book" title="Book management">@Host.BookName</a>
+                @if (Host.IsReadOnly)
+                {
+                    <Badge Kind="warning" Icon="lock" Text="Read-only" />
+                }
+                else if (Host.IsDirty)
+                {
+                    <Badge Kind="warning" Text="Unsaved changes" Title="The book has changes that are not saved yet" />
+                }
+                else
+                {
+                    <Badge Kind="success" Text="Saved" />
+                }
+            }
+            else
+            {
+                <a href="/book">No book open</a>
+            }
+        </div>
+        <span class="topbar-spacer"></span>
+        @if (Host.IsOpen && !Host.IsReadOnly)
+        {
+            <button type="button" class="btn @(Host.IsDirty ? "btn-primary" : "")" disabled="@(!Host.IsDirty)" @onclick="Save" title="Save the book (changes are kept in memory until saved)">
+                <Icon Name="save" /> Save
+            </button>
+        }
+        <UserSwitcher />
+    </header>
+
+    <main class="main" id="main">
+        <div class="content">
+            <ErrorPanel @ref="_errors">
+                @Body
+            </ErrorPanel>
+        </div>
+    </main>
+</div>
+
+<ToastHost />
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unexpected error occurred. <a href="." class="reload">Reload</a>
+    <span class="dismiss">x</span>
+</div>
+
+@code {
+    private List<IGrouping<string, NavEntry>> _groups = new();
+    private ErrorPanel? _errors;
+
+    protected override void OnInitialized()
+    {
+        _groups = Contributors.SelectMany(c => c.GetEntries())
+            .OrderBy(e => e.Order).ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(e => e.Group ?? "")
+            .ToList();
+        Host.Changed += Refresh;
+        User.Changed += Refresh;
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    // a page that failed must not keep the error panel up after the user navigates away
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(() => { _errors?.Recover(); StateHasChanged(); });
+
+    private void Save()
+    {
+        try
+        {
+            Host.Save(User.Name);
+            Toasts.Success("Book saved.");
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            Toasts.Error(ex);
+        }
+    }
+
+    public void Dispose()
+    {
+        Host.Changed -= Refresh;
+        User.Changed -= Refresh;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

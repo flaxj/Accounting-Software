@@ -1,0 +1,187 @@
+@page "/business/document/{Id:guid}/print"
+@inherits BookComponentBase
+
+<PageTitle>@(_vm is null ? "Document" : _vm.Title + " " + _vm.Number)</PageTitle>
+<BizStyles />
+<div class="no-print">
+    <PageHeader Title="@(_vm is null ? "Document not found" : _vm.Title + " " + _vm.Number)" Subtitle="Printable view"
+                Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Document", Biz.DocUrl(Id)), new Crumb("Print") })">
+        <Actions>
+            <a class="btn" href="@Biz.DocUrl(Id)">Back to the document</a>
+            <button type="button" class="btn btn-primary" onclick="window.print()"><Icon Name="print" /> Print</button>
+        </Actions>
+    </PageHeader>
+</div>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    @if (_vm is null)
+    {
+        <EmptyState Icon="invoice" Title="Document not found" Text="This document does not exist (any more)." />
+    }
+    else
+    {
+        <article class="biz-doc" aria-label="@(_vm.Title + " " + _vm.Number)">
+            <header class="biz-doc-head">
+                <div>
+                    <div class="biz-doc-company">@(_vm.CompanyName.Length > 0 ? _vm.CompanyName : "(Company name not set)")</div>
+                    <p class="biz-pre">@_vm.CompanyAddress</p>
+                    <p class="biz-pre small muted">@_vm.CompanyContact</p>
+                </div>
+                <div class="right">
+                    <h2>@_vm.Title</h2>
+                    <dl class="kv">
+                        <dt>Number</dt><dd>@(_vm.Number.Length > 0 ? _vm.Number : "(not assigned)")</dd>
+                        <dt>Date</dt><dd>@Money.Date(_vm.Posted ?? _vm.Opened)</dd>
+                        @if (_vm.Due is not null) { <dt>Due</dt><dd>@Money.Date(_vm.Due)</dd> }
+                        @if (_vm.BillingId.Length > 0) { <dt>Reference</dt><dd>@_vm.BillingId</dd> }
+                        @if (_vm.Terms.Length > 0) { <dt>Terms</dt><dd>@_vm.Terms</dd> }
+                    </dl>
+                    @if (!_vm.IsPosted) { <Badge Kind="warning" Text="Draft - not posted" /> }
+                    else if (_vm.IsPaid) { <Badge Kind="success" Text="Paid" /> }
+                </div>
+            </header>
+
+            <section class="biz-doc-parties">
+                <div>
+                    <h3>@_vm.PartyLabel</h3>
+                    <p class="biz-pre"><strong>@_vm.OwnerName</strong>@("\n" + _vm.Billing)</p>
+                    @if (_vm.OwnerNumber.Length > 0) { <p class="small muted">Account @_vm.OwnerNumber</p> }
+                </div>
+                @if (_vm.Shipping.Length > 0)
+                {
+                    <div><h3>Ship to</h3><p class="biz-pre">@_vm.Shipping</p></div>
+                }
+                @if (_vm.Job.Length > 0)
+                {
+                    <div><h3>Job</h3><p>@_vm.Job</p></div>
+                }
+            </section>
+
+            <table class="table table-dense">
+                <caption class="sr-only">Lines</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Date</th><th scope="col">Description</th><th scope="col">Action</th>
+                        <th scope="col" class="num">Quantity</th><th scope="col" class="num">Unit price</th>
+                        @if (_vm.HasDiscount) { <th scope="col" class="num">Discount</th> }
+                        <th scope="col" class="num">Net</th><th scope="col" class="num">Tax</th><th scope="col" class="num">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in _vm.Lines)
+                    {
+                        <tr>
+                            <td class="nowrap">@Money.Date(l.Date)</td><td>@l.Description</td><td>@l.Action</td>
+                            <td class="num">@Biz.Qty(l.Quantity, group: true)</td>
+                            <td class="num">@Biz.Price(l.UnitPrice, _vm.Currency)</td>
+                            @if (_vm.HasDiscount)
+                            {
+                                <td class="num">@(l.DiscountValue.IsZero ? "" : l.DiscountPercent ? Biz.Qty(l.Discount) + " %" : Money.Format(l.DiscountValue, _vm.Currency))</td>
+                            }
+                            <td class="num"><MoneyText Value="l.Net" Commodity="_vm.Currency" /></td>
+                            <td class="num"><MoneyText Value="l.Tax" Commodity="_vm.Currency" BlankZero /></td>
+                            <td class="num"><MoneyText Value="l.Total" Commodity="_vm.Currency" /></td>
+                        </tr>
+                    }
+                    @if (_vm.Lines.Count == 0)
+                    {
+                        <tr><td colspan="9" class="table-empty">No lines.</td></tr>
+                    }
+                </tbody>
+            </table>
+
+            <div class="biz-doc-foot">
+                <div style="flex: 1 1 280px">
+                    @if (_vm.Notes.Length > 0)
+                    {
+                        <h3 class="small muted">Notes</h3>
+                        <p class="biz-pre">@_vm.Notes</p>
+                    }
+                    @if (_vm.Payments.Count > 0)
+                    {
+                        <h3 class="small muted">Payments and credits</h3>
+                        <table class="table table-dense">
+                            <caption class="sr-only">Payments and credits</caption>
+                            <tbody>
+                                @foreach (var p in _vm.Payments)
+                                {
+                                    <tr><td class="nowrap">@Money.Date(p.Date)</td><td>@p.Description</td><td class="num"><MoneyText Value="p.Amount" Commodity="_vm.Currency" /></td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+                <div class="biz-totals">
+                    <table>
+                        <tbody>
+                            <tr><td>Subtotal</td><td class="num"><MoneyText Value="_vm.Subtotal" Commodity="_vm.Currency" /></td></tr>
+                            @foreach (var t in _vm.Taxes)
+                            {
+                                <tr><td class="muted">@t.Name</td><td class="num"><MoneyText Value="t.Amount" Commodity="_vm.Currency" /></td></tr>
+                            }
+                            <tr class="biz-grand"><td>Total</td><td class="num"><MoneyText Value="_vm.Total" Commodity="_vm.Currency" ShowCommodity /></td></tr>
+                            @if (_vm.IsPosted)
+                            {
+                                <tr><td class="muted">Paid or credited</td><td class="num"><MoneyText Value="_vm.AmountPaid" Commodity="_vm.Currency" /></td></tr>
+                                <tr class="biz-grand"><td>Amount due</td><td class="num"><MoneyText Value="_vm.AmountDue" Commodity="_vm.Currency" ShowCommodity /></td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @if (_vm.CompanyId.Length > 0)
+            {
+                <p class="small muted center mt-4">@_vm.CompanyName - Company ID @_vm.CompanyId</p>
+            }
+        </article>
+    }
+</RequireBook>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private sealed record Line(DateOnly Date, string Description, string Action, Rational Quantity, Rational UnitPrice, Rational Discount, bool DiscountPercent,
+        Rational DiscountValue, Rational Tax, Rational Net, Rational Total);
+    private sealed record Named(string Name, Rational Amount);
+    private sealed record Pay(DateOnly Date, string Description, Rational Amount);
+    private sealed record Vm(string Title, string Number, string CompanyName, string CompanyAddress, string CompanyContact, string CompanyId, string PartyLabel,
+        string OwnerNumber, string OwnerName, string Billing, string Shipping, string Job, DateOnly? Opened, DateOnly? Posted, DateOnly? Due, string Terms, string BillingId,
+        string Notes, Commodity Currency, List<Line> Lines, bool HasDiscount, Rational Subtotal, List<Named> Taxes, Rational Total, List<Pay> Payments,
+        Rational AmountPaid, Rational AmountDue, bool IsPosted, bool IsPaid);
+
+    private Vm? _vm;
+
+    protected override void OnParametersSet() => Load();
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        var id = Id;
+        _vm = ReadOr<Vm?>(null, book =>
+        {
+            var biz = book.Business();
+            if (biz.Invoices.Find(id) is not { } inv || inv.Owner is null || biz.FindOwner(inv.Owner) is null) return null;
+            var p = biz.GetPrintableInvoice(inv);
+            var c = p.Company;
+            string contact = string.Join("\n", new[]
+            {
+                c.ContactPerson, c.Phone.Length > 0 ? "Phone " + c.Phone : "", c.Fax.Length > 0 ? "Fax " + c.Fax : "", c.Email, c.Website,
+            }.Where(s => s.Length > 0));
+            // the addressee line repeats the owner name on most records
+            string billing = string.Join("\n", p.BillingAddress.Lines.Where(l => !string.Equals(l, p.OwnerName, StringComparison.OrdinalIgnoreCase)));
+            string party = p.Type switch
+            {
+                InvoiceType.VendorBill or InvoiceType.VendorCreditNote => "Vendor",
+                InvoiceType.EmployeeVoucher or InvoiceType.EmployeeCreditNote => "Employee",
+                _ => "Bill to",
+            };
+            return new Vm(p.Title.Length > 0 ? p.Title : biz.TypeString(inv), p.Number, c.Name, c.Address, contact, c.Id, party, p.OwnerNumber, p.OwnerName, billing,
+                Biz.AddressText(p.ShippingAddress), p.JobName is null ? "" : (p.JobNumber + " " + p.JobName).Trim(), p.DateOpened, p.DatePosted, p.DueDate, p.Terms,
+                p.BillingId, p.Notes, p.Currency,
+                p.Lines.Select(l => new Line(l.Date, l.Description, l.Action, l.Quantity, l.UnitPrice, l.Discount, l.DiscountType == AmountType.Percent, l.DiscountValue, l.Tax, l.Net, l.Total)).ToList(),
+                p.Lines.Any(l => !l.DiscountValue.IsZero), p.Subtotal, p.Taxes.Select(t => new Named(t.AccountName, t.Amount)).ToList(), p.Total,
+                p.Payments.Select(x => new Pay(x.Date, x.Description, x.Amount)).ToList(), p.AmountPaid, p.AmountDue, p.IsPosted, p.IsPaid);
+        });
+    }
+}

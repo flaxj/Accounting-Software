@@ -1,0 +1,41 @@
+@inherits StepBase
+@* Phase I, step 2: understand the client's business and industry (seven sub-areas). *@
+
+<section class="card au-section">
+    <div class="card-header"><strong>Understanding of the entity and its environment</strong>
+        <span class="muted small">@E.Understanding.Count(u => !string.IsNullOrWhiteSpace(u.Response)) of @E.Understanding.Count documented</span></div>
+    <p class="muted small">The article lists six matters to understand; the first (external factors including the applicable financial reporting framework) is documented in two parts, which gives seven.
+        Each response is saved when you leave the field.</p>
+    <FormError Message="@_error" />
+    @{ int n = 0; }
+    @foreach (var u in E.Understanding)
+    {
+        n++;
+        string id = "s2-" + u.Area;
+        <div class="au-section">
+            <label for="@id"><strong>@n. @L.Understanding(u.Area)</strong></label>
+            <p class="muted small mb-0">@u.Question</p>
+            @if (Editable)
+            {
+                <textarea id="@id" class="input" rows="3" value="@u.Response" @onchange="args => Save(u.Area, args.Value?.ToString() ?? string.Empty)"></textarea>
+            }
+            else
+            {
+                <pre class="au-pre au-note">@(u.Response.Length > 0 ? u.Response : "Not documented.")</pre>
+            }
+            @if (u.DocumentedBy is not null) { <div class="muted small">Documented by @Ctx.UserLabel(u.DocumentedBy), @L.Time(u.DocumentedAt)</div> }
+        </div>
+    }
+</section>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.UnderstandClientBusinessAndIndustry;
+    private string? _error;
+
+    private void Save(UnderstandingArea area, string text)
+    {
+        text = text.Trim();
+        if (text == E.Understanding.First(u => u.Area == area).Response) return;
+        _error = Do((a, e) => a.DocumentUnderstanding(e, area, text));
+    }
+}

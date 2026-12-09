@@ -1,0 +1,12 @@
+@* Wraps form fields so that Enter (on key up, after the field's change event) triggers OnEnter. Do not wrap
+   comboboxes (Enter picks an option there) or text areas. *@
+<div class="@Class" @onkeyup="KeyUp">@ChildContent</div>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback OnEnter { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private Task KeyUp(KeyboardEventArgs e) =>
+        e.Key is "Enter" or "NumpadEnter" && !e.CtrlKey && !e.AltKey && !e.ShiftKey ? OnEnter.InvokeAsync() : Task.CompletedTask;
+}

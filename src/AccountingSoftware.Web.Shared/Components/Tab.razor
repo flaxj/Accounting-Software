@@ -1,0 +1,20 @@
+@* One tab of a <Tabs> strip. *@
+@implements IDisposable
+
+@if (Owner?.Current == Id)
+{
+    <div class="tab-panel" role="tabpanel" id="@("panel-" + Id)" aria-labelledby="@("tab-" + Id)">@ChildContent</div>
+}
+
+@code {
+    [CascadingParameter] private Tabs? Owner { get; set; }
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    /// <summary>Small counter shown next to the title.</summary>
+    [Parameter] public string? Badge { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    protected override void OnInitialized() => Owner?.Register(this);
+    public void Dispose() => Owner?.Unregister(this);
+}

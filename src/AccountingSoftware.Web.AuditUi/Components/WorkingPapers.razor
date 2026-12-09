@@ -1,0 +1,271 @@
+@* Working paper of a step: notes, evidence items (with the article's evidence-collection method, document
+   references and links to transactions and accounts) and the conclusion. *@
+<section class="card au-section" aria-label="Working papers">
+    <div class="card-header"><strong>Working papers</strong> <span class="muted small">notes @S.Notes.Count, evidence @S.Evidence.Count</span></div>
+    <Tabs @bind-Active="_tab" AriaLabel="Working papers">
+        <Tab Id="evidence" Title="Evidence" Badge="@S.Evidence.Count.ToString()">
+            <DataTable TItem="EvidenceItem" Items="S.Evidence" PageSize="10" Caption="Evidence items" EmptyText="No evidence recorded yet." OnRowClick="@((EvidenceItem e) => { _show = e; _showError = null; })" Key="e => e.Id">
+                <Column TItem="EvidenceItem" Title="Method" Value="e => L.Method(e.Method)" />
+                <Column TItem="EvidenceItem" Title="Description" Value="e => e.Description" />
+                <Column TItem="EvidenceItem" Title="Document references" Value="Refs" />
+                <Column TItem="EvidenceItem" Title="Links" Sortable="false">
+                    <Template Context="e">@(e.TransactionIds.Count + e.AccountIds.Count + e.EntityIds.Count + e.SplitIds.Count)</Template>
+                </Column>
+                <Column TItem="EvidenceItem" Title="Obtained" Value="e => Money.Date(e.ObtainedOn)" />
+                <Column TItem="EvidenceItem" Title="Recorded by" Value="e => e.RecordedBy" />
+            </DataTable>
+            @if (Editable)
+            {
+                <fieldset class="fieldset mt-2">
+                    <legend>Add evidence</legend>
+                    <FormError Message="@_error" />
+                    <form id="@Fid("form")" class="form" @onsubmit="AddEvidence" @onsubmit:preventDefault novalidate>
+                        <div class="form-grid">
+                            <FormField Label="Evidence-collection method" For="@Fid("method")">
+                                <select id="@Fid("method")" class="input input-select" @bind="_method">
+                                    @foreach (var m in Enum.GetValues<EvidenceMethod>()) { <option value="@m">@L.Method(m)</option> }
+                                </select>
+                            </FormField>
+                            <FormField Label="Description" For="@Fid("desc")" Required Error="@_descError">
+                                <input id="@Fid("desc")" class="input" @bind="_description" maxlength="400" />
+                            </FormField>
+                            <FormField Label="Document references" For="@Fid("refs")" Hint="Separate several references with commas.">
+                                <input id="@Fid("refs")" class="input" @bind="_refs" />
+                            </FormField>
+                            <FormField Label="Obtained from" For="@Fid("from")"><input id="@Fid("from")" class="input" @bind="_from" /></FormField>
+                            <FormField Label="Obtained on" For="@Fid("on")"><DateInput Id="@Fid("on")" @bind-Value="_on" /></FormField>
+                        </div>
+                    </form>
+                    <div class="au-section">
+                        <strong>Linked records</strong>
+                        <span class="muted small">Transactions, business documents and accounts this evidence supports; any number of each.</span>
+                        <div class="au-inline mt-2">
+                            @if (_links.Count == 0) { <span class="muted small">none linked yet</span> }
+                            @foreach (var link in _links)
+                            {
+                                <span class="badge badge-neutral">@link.Label <button type="button" class="link" aria-label="@("Remove link to " + link.Label)" @onclick="() => _links.Remove(link)">x</button></span>
+                            }
+                        </div>
+                        <div class="au-inline mt-2">
+                            <AccountPicker Id="@Fid("acct")" AriaLabel="Link an account" Value="null" ValueChanged="LinkAccount" Placeholder="Link an account..." AllowPlaceholder />
+                        </div>
+                        <form class="form au-inline mt-2" role="search" @onsubmit="Find" @onsubmit:preventDefault novalidate>
+                            <label for="@Fid("find")">Find a transaction or document</label>
+                            <input id="@Fid("find")" class="input" style="width:280px" @bind="_find" placeholder="number, description, party, date or amount" />
+                            <button type="submit" class="btn btn-sm">Find</button>
+                            @if (_findError is not null) { <span class="field-error" role="alert">@_findError</span> }
+                        </form>
+                        @if (_hits is not null)
+                        {
+                            @if (_hits.Count == 0) { <p class="muted small mt-2" role="status">Nothing in the book matches.</p> }
+                            else
+                            {
+                                <div class="table-wrap mt-2">
+                                    <table class="table table-dense">
+                                        <caption class="sr-only">Records found</caption>
+                                        <thead><tr><th scope="col">Kind</th><th scope="col">Record</th><th scope="col"><span class="sr-only">Link</span></th></tr></thead>
+                                        <tbody>
+                                            @foreach (var h in _hits)
+                                            {
+                                                bool linked = _links.Any(l => l.Kind == h.Kind && l.Id == h.Id);
+                                                <tr>
+                                                    <td>@(h.Kind == LinkKind.Document ? "Document" : "Transaction")</td>
+                                                    <td>@h.Label</td>
+                                                    <td class="right"><button type="button" class="btn btn-sm" disabled="@linked" @onclick="() => _links.Add(h)">@(linked ? "Linked" : "Link")</button></td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                </div>
+                                @if (_hits.Count >= MaxHits) { <p class="muted small">Only the first @MaxHits matches are shown; type more to narrow the search.</p> }
+                            }
+                        }
+                    </div>
+                    <div class="form-actions"><button type="submit" form="@Fid("form")" class="btn"><Icon Name="plus" /> Add evidence</button></div>
+                </fieldset>
+            }
+        </Tab>
+        <Tab Id="notes" Title="Notes" Badge="@S.Notes.Count.ToString()">
+            @if (S.Notes.Count == 0) { <p class="muted">No notes yet.</p> }
+            @foreach (var n in S.Notes)
+            {
+                <div class="au-note"><div class="au-note-by">@Ctx.UserLabel(n.User), @Money.DateTime(n.At)</div><pre class="au-pre">@n.Text</pre></div>
+            }
+            @if (Editable)
+            {
+                <form class="form" @onsubmit="AddNote" @onsubmit:preventDefault novalidate>
+                    <FormField Label="New note" For="@Fid("note")" Error="@_noteError">
+                        <textarea id="@Fid("note")" class="input" rows="2" @bind="_note"></textarea>
+                    </FormField>
+                    <div class="form-actions"><button type="submit" class="btn"><Icon Name="plus" /> Add note</button></div>
+                </form>
+            }
+        </Tab>
+        <Tab Id="conclusion" Title="Conclusion">
+            @if (Editable)
+            {
+                <form class="form" @onsubmit="SaveConclusion" @onsubmit:preventDefault novalidate>
+                    <FormError Message="@_conclusionError" />
+                    <FormField Label="Conclusion of this step" For="@Fid("concl")">
+                        <textarea id="@Fid("concl")" class="input" rows="3" @bind="_conclusion"></textarea>
+                    </FormField>
+                    <div class="form-actions"><button type="submit" class="btn">Save conclusion</button></div>
+                </form>
+            }
+            else if (S.Conclusion.Length > 0) { <pre class="au-pre">@S.Conclusion</pre> }
+            else { <p class="muted">No conclusion recorded.</p> }
+        </Tab>
+    </Tabs>
+</section>
+
+<Modal Visible="@(_show is not null)" Title="Evidence item" Size="lg" OnClose="() => _show = null">
+    <ChildContent>
+        @if (_show is { } ev)
+        {
+            <FormError Message="@_showError" />
+            <dl class="au-kv au-section">
+                <dt>Method</dt><dd>@L.Method(ev.Method)</dd>
+                <dt>Description</dt><dd>@ev.Description</dd>
+                <dt>Document references</dt><dd>@(ev.DocumentReferences.Count == 0 ? "none" : string.Join(", ", ev.DocumentReferences))</dd>
+                <dt>Obtained</dt><dd>@ev.ObtainedFrom @Money.Date(ev.ObtainedOn)</dd>
+                <dt>Recorded</dt><dd>@Ctx.UserLabel(ev.RecordedBy), @Money.DateTime(ev.RecordedAt)</dd>
+                @if (ev.Key is not null) { <dt>Recorded by the system</dt><dd class="mono">@ev.Key</dd> }
+            </dl>
+            @foreach (var id in ev.TransactionIds) { <SourceView TransactionId="id" /> }
+            @foreach (var id in ev.SplitIds) { <SourceView SplitId="id" /> }
+            @foreach (var id in ev.AccountIds) { <SourceView AccountId="id" /> }
+            @foreach (var id in ev.EntityIds) { <SourceView EntityId="id" /> }
+        }
+    </ChildContent>
+    <Footer>
+        @if (Editable && _show is { Key: null })
+        {
+            <button type="button" class="btn btn-danger" @onclick="RemoveEvidence"><Icon Name="trash" /> Remove</button>
+        }
+        <button type="button" class="btn" @onclick="() => _show = null">Close</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter, EditorRequired] public AuditStepId Step { get; set; }
+
+    private AuditStep S => Ctx.E.Step(Step);
+    private bool Editable => Ctx.StepOpen(Step);
+    private static object? Refs(EvidenceItem e) => string.Join(", ", e.DocumentReferences);
+    private string Fid(string name) => $"wp{(int)Step}-{name}";
+
+    private string? _tab = "evidence";
+    private EvidenceItem? _show;
+    private EvidenceMethod _method = EvidenceMethod.Inspection;
+    private enum LinkKind { Transaction, Document, Account }
+    private sealed record Link(LinkKind Kind, Guid Id, string Label);
+    private const int MaxHits = 30;
+
+    private string _description = "", _refs = "", _from = "", _find = "", _note = "", _conclusion = "";
+    private DateOnly? _on;
+    private readonly List<Link> _links = new();
+    private List<Link>? _hits;
+    private string? _error, _descError, _findError, _noteError;
+    private string? _showError, _conclusionError;
+    private (AuditStepId, string)? _conclusionOf;
+
+    protected override void OnParametersSet()
+    {
+        // take over the stored conclusion unless the user is editing it
+        var key = (Step, S.Conclusion);
+        if (_conclusionOf != key) { _conclusionOf = key; _conclusion = S.Conclusion; }
+        if (_show is not null) _show = S.Evidence.FirstOrDefault(x => x.Id == _show.Id);
+    }
+
+    private void LinkAccount(Guid? id)
+    {
+        if (id is { } g && !_links.Any(l => l.Kind == LinkKind.Account && l.Id == g)) _links.Add(new Link(LinkKind.Account, g, "Account " + Ctx.AccountName(g)));
+    }
+
+    /// <summary>Looks up transactions and business documents by what the auditor sees on them (number, text, party, date, amount).</summary>
+    private void Find()
+    {
+        _findError = null; _hits = null;
+        string q = _find.Trim();
+        if (q.Length < 2) { _findError = "Type at least two characters."; return; }
+        bool Match(string text) => text.Contains(q, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            _hits = Ctx.Query((a, _) =>
+            {
+                var book = a.Book;
+                var list = new List<Link>();
+                Guid.TryParse(q, out var byId);
+                foreach (var t in book.Transactions.OrderByDescending(t => t.PostedDate))
+                {
+                    string amount = Money.Number(t.Splits.Where(x => x.Value.IsPositive).Aggregate(Rational.Zero, (sum, x) => sum + x.Value), Money.Places(t.Currency));
+                    string label = $"{Money.Date(t.PostedDate)}{(t.Num.Length > 0 ? " #" + t.Num : "")} {t.Description}, {amount}{(t.IsVoided ? " (voided)" : "")}";
+                    if (t.Id != byId && !Match(label) && !Match(amount.Replace(",", "", StringComparison.Ordinal))) continue;
+                    list.Add(new Link(LinkKind.Transaction, t.Id, label));
+                    if (list.Count >= MaxHits / 2) break;
+                }
+                try
+                {
+                    var biz = book.Business();
+                    foreach (var inv in book.Collection<Invoice>().OrderByDescending(i => i.DateOpened))
+                    {
+                        string label = $"{biz.TypeString(inv)} {inv.Number}, {biz.NameOf(inv.Owner)}, {Money.Date(inv.DateOpened)}{(inv.DatePosted is null ? " (not posted)" : "")}";
+                        if (inv.Id != byId && !Match(label)) continue;
+                        list.Add(new Link(LinkKind.Document, inv.Id, label));
+                        if (list.Count >= MaxHits) break;
+                    }
+                }
+                catch (AccountingException) { /* a book without business documents */ }
+                return list;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _findError = Errors.Friendly(ex); }
+    }
+
+    private void AddEvidence()
+    {
+        _descError = string.IsNullOrWhiteSpace(_description) ? "Describe the evidence." : null;
+        if (_descError is not null) return;
+        var item = new EvidenceItem
+        {
+            Method = _method, Description = _description.Trim(), ObtainedFrom = _from.Trim(), ObtainedOn = _on,
+            DocumentReferences = _refs.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
+            TransactionIds = _links.Where(l => l.Kind == LinkKind.Transaction).Select(l => l.Id).ToList(),
+            EntityIds = _links.Where(l => l.Kind == LinkKind.Document).Select(l => l.Id).ToList(),
+            AccountIds = _links.Where(l => l.Kind == LinkKind.Account).Select(l => l.Id).ToList(),
+        };
+        var step = Step;
+        bool ok = Ctx.Act((s, e) =>
+        {
+            foreach (var id in item.TransactionIds)
+                if (s.Book.FindTransaction(id) is null) throw new AccountingException(ErrorCode.NotFound, "A linked transaction no longer exists in the book; remove the link and search again.");
+            s.AddEvidence(e, step, item);
+        }, "Evidence added.");
+        if (ok) { _description = _refs = _from = _find = ""; _links.Clear(); _hits = null; _on = null; _error = null; }
+        else _error = Ctx.Error;
+    }
+
+    private void RemoveEvidence()
+    {
+        if (_show is null) return;
+        var (step, id) = (Step, _show.Id);
+        if (Ctx.Act((s, e) => s.RemoveEvidence(e, step, id), "Evidence removed.")) { _show = null; _showError = null; }
+        else _showError = Ctx.Error;
+    }
+
+    private void AddNote()
+    {
+        _noteError = string.IsNullOrWhiteSpace(_note) ? "Write the note first." : null;
+        if (_noteError is not null) return;
+        var (step, text) = (Step, _note.Trim());
+        if (Ctx.Act((s, e) => s.AddNote(e, step, text), "Note added.")) _note = "";
+        else _noteError = Ctx.Error;
+    }
+
+    private void SaveConclusion()
+    {
+        var (step, text) = (Step, _conclusion.Trim());
+        _conclusionError = Ctx.Act((s, e) => s.SetConclusion(e, step, text), "Conclusion saved.") ? null : Ctx.Error;
+    }
+}

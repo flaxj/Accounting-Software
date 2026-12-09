@@ -1,0 +1,303 @@
+@page "/ledger/register/{AccountId:guid}"
+@inherits BookComponentBase
+
+<PageTitle>@(_head?.Name ?? "Register")</PageTitle>
+<LedgerStyles />
+<PageHeader Title="@(_head?.Name ?? "Register")" Subtitle="@Subtitle"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Chart of accounts", "/ledger/accounts"), new Crumb(_head?.ShortName ?? "Register") })">
+    <Actions>
+        @if (_head is not null)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(!CanEnter)" @onclick="NewInDialog"><Icon Name="plus" /> New transaction</button>
+            <button type="button" class="btn" disabled="@(!CanEnter)" @onclick="OpenTransfer">Transfer...</button>
+            <a class="btn" href="@($"/ledger/find?account={AccountId}")"><Icon Name="search" /> Find</a>
+            <a class="btn" href="@($"/ledger/accounts?edit={AccountId}")"><Icon Name="edit" /> Edit account</a>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (_head is null)
+    {
+        <EmptyState Icon="accounts" Title="Account not found" Text="The account does not exist in this book (it may have been deleted or merged).">
+            <a class="btn btn-primary" href="/ledger/accounts">Chart of accounts</a>
+        </EmptyState>
+    }
+    else
+    {
+        <div class="stack">
+            <FormError Message="@Error" />
+            <div class="grid grid-4">
+                <div class="tile"><div class="tile-label">Ending balance</div><div class="tile-value">@Bal(_head.Ending)</div><div class="tile-note">includes future transactions</div></div>
+                <div class="tile"><div class="tile-label">Present balance</div><div class="tile-value">@Bal(_head.Present)</div><div class="tile-note">as of today</div></div>
+                <div class="tile"><div class="tile-label">Cleared</div><div class="tile-value">@Bal(_head.Cleared)</div><div class="tile-note">cleared and reconciled</div></div>
+                <div class="tile"><div class="tile-label">Reconciled</div><div class="tile-value">@Bal(_head.Reconciled)</div><div class="tile-note">@(_head.LockDate is { } ld ? "period closed through " + Money.Date(ld) : "no closed period")</div></div>
+            </div>
+
+            <div class="card no-print">
+                <div class="lg-toolbar" role="toolbar" aria-label="Register view">
+                    <div class="btn-group" role="group" aria-label="Register style">
+                        <button type="button" class="btn btn-sm @(_options.Style == RegisterStyle.Ledger ? "active" : "")" aria-pressed="@(_options.Style == RegisterStyle.Ledger ? "true" : "false")" @onclick="() => SetStyle(RegisterStyle.Ledger)">Basic ledger</button>
+                        <button type="button" class="btn btn-sm @(_options.Style == RegisterStyle.AutoLedger ? "active" : "")" aria-pressed="@(_options.Style == RegisterStyle.AutoLedger ? "true" : "false")" @onclick="() => SetStyle(RegisterStyle.AutoLedger)">Auto-split ledger</button>
+                        <button type="button" class="btn btn-sm @(_options.Style == RegisterStyle.Journal ? "active" : "")" aria-pressed="@(_options.Style == RegisterStyle.Journal ? "true" : "false")" @onclick="() => SetStyle(RegisterStyle.Journal)">Transaction journal</button>
+                    </div>
+                    <label class="checkbox"><input type="checkbox" checked="@_options.DoubleLine" @onchange="e => Change(_options with { DoubleLine = (bool)(e.Value ?? false) })" /> Double line</label>
+                    @if (_head.HasChildren)
+                    {
+                        <label class="checkbox"><input type="checkbox" checked="@_options.IncludeSubAccounts" @onchange="e => Change(_options with { IncludeSubAccounts = (bool)(e.Value ?? false) })" /> Sub-accounts</label>
+                    }
+                    <label class="lg-inline">Status
+                        <select class="input" value="@(((int)_options.Status).ToString(CultureInfo.InvariantCulture))" @onchange="StatusChanged">
+                            <option value="31">All</option>
+                            <option value="1">Not reconciled</option>
+                            <option value="2">Cleared</option>
+                            <option value="3">Not reconciled or cleared</option>
+                            <option value="4">Reconciled</option>
+                            <option value="8">Frozen</option>
+                            <option value="16">Voided</option>
+                        </select>
+                    </label>
+                    <label class="lg-inline">From <DateInput Value="_options.From" ValueChanged="d => Change(_options with { From = d })" AriaLabel="Show from date" /></label>
+                    <label class="lg-inline">To <DateInput Value="_options.To" ValueChanged="d => Change(_options with { To = d })" AriaLabel="Show to date" /></label>
+                    <label class="lg-inline">Sort
+                        <select class="input" value="@_options.Sort.ToString()" @onchange="SortChanged">
+                            @foreach (var sort in Enum.GetValues<RegisterSort>())
+                            {
+                                <option value="@sort.ToString()">@SortName(sort)</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="checkbox"><input type="checkbox" checked="@_options.ReverseOrder" @onchange="e => Change(_options with { ReverseOrder = (bool)(e.Value ?? false) })" /> Newest first</label>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="SaveView" title="Remember this view for the account">Save view</button>
+                    <button type="button" class="btn btn-sm" @onclick="ResetView">Reset</button>
+                </div>
+            </div>
+
+            <div class="lg-actions no-print" role="toolbar" aria-label="Selected transaction">
+                <span class="muted small">@(_selected is null ? "Select a row (click, or Space), double-click or Enter opens it." : $"Selected: {Money.Date(_selected.Date)} {_selected.Description}")</span>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null)" @onclick="@(() => OpenPanel(null))">Open</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanEdit || _selected.Voided)" @onclick="@(() => OpenPanel("edit"))">Edit</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanEdit)" @onclick="@(() => OpenPanel("duplicate"))">Duplicate</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanEdit || _selected.Voided)" @onclick="@(() => OpenPanel("reverse"))">Reverse</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanEdit || _selected.Voided)" @onclick="@(() => OpenPanel("void"))">Void</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanEdit)" @onclick="@(() => OpenPanel("delete"))">Delete</button>
+                <button type="button" class="btn btn-sm" disabled="@(_selected is null || !CanApprove || _selected.ApprovedBy is not null)" @onclick="ApproveSelected">Approve</button>
+            </div>
+
+            <RegisterTable Rows="_rows" Style="_options.Style" DoubleLine="_options.DoubleLine" ShowBalance="_head.ShowBalance"
+                           DebitLabel="@_head.DebitLabel" CreditLabel="@_head.CreditLabel" Caption="@("Register of " + _head.Name)"
+                           SelectedId="_selected?.TxnId" SelectedSplitId="_selected?.SplitId" OnSelect="Select" OnOpen="Open"
+                           OnToggleReconcile="ToggleReconcile" FutureIndex="_futureIndex" StartAtEnd="@(!_options.ReverseOrder)" ResetKey="_resetKey"
+                           EmptyText="No transactions match this view." />
+
+            @if (_head.Placeholder)
+            {
+                <div class="alert alert-info" role="status"><Icon Name="info" /> <span>This is a placeholder account: it groups sub-accounts and does not accept transactions.</span></div>
+            }
+            else if (CanEnter)
+            {
+                <section aria-label="New transaction" class="no-print">
+                    <h2 class="mb-2" style="font-size:var(--fs)">New transaction in @_head.ShortName</h2>
+                    <TxnEditor RegisterAccountId="AccountId" Basic OnSaved="Saved" />
+                </section>
+            }
+            else
+            {
+                <div class="alert alert-info" role="status"><Icon Name="info" /> <span>@(Host.IsReadOnly ? "The book is open read-only; transactions cannot be entered." : $"{User.RoleLabel} cannot enter transactions.")</span></div>
+            }
+        </div>
+    }
+
+    <Modal Visible="_panelOpen" Title="@(_panelAction == "new" ? "New transaction" : "Transaction")" Size="xl" OnClose="ClosePanel" CloseOnBackdrop="false">
+        <TxnPanel TransactionId="_panelTxn" RegisterAccountId="AccountId" InitialAction="@_panelAction" OnClose="ClosePanel" OnNavigate="Navigate" />
+    </Modal>
+
+    <Modal Visible="_transferOpen" Title="Transfer funds" Size="md" OnClose="() => _transferOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form">
+                <FormError Message="@_transferError" />
+                <div class="form-grid">
+                    <FormField Label="Transfer from" For="tr-from" Required><AccountPicker Id="tr-from" @bind-Value="_trFrom" /></FormField>
+                    <FormField Label="Transfer to" For="tr-to" Required><AccountPicker Id="tr-to" @bind-Value="_trTo" /></FormField>
+                </div>
+                <EnterArea Class="form-grid" OnEnter="DoTransfer">
+                    <FormField Label="Amount (in the from account's commodity)" For="tr-amount" Required><AmountInput Id="tr-amount" @bind-Value="_trAmount" AllowNegative="false" ErrorChanged="@(e => _trBad.Set("amount", e))" /></FormField>
+                    <FormField Label="Date" For="tr-date" Required><DateInput Id="tr-date" @bind-Value="_trDate" Required /></FormField>
+                    <FormField Label="Number" For="tr-num"><input id="tr-num" class="input" @bind="_trNum" maxlength="30" /></FormField>
+                    <FormField Label="Description" For="tr-desc"><input id="tr-desc" class="input" @bind="_trDesc" maxlength="200" /></FormField>
+                    <FormField Label="Memo" For="tr-memo"><input id="tr-memo" class="input" @bind="_trMemo" maxlength="200" /></FormField>
+                    <FormField Label="Exchange rate" For="tr-rate" Hint="Only for accounts in different commodities: to-units per from-unit."><AmountInput Id="tr-rate" @bind-Value="_trRate" Fraction="100000000" AllowNegative="false" ErrorChanged="@(e => _trBad.Set("rate", e))" /></FormField>
+                    <FormField Label="or amount received" For="tr-toamount" Hint="In the to account's commodity."><AmountInput Id="tr-toamount" @bind-Value="_trToAmount" Fraction="1000000" AllowNegative="false" ErrorChanged="@(e => _trBad.Set("toamount", e))" /></FormField>
+                </EnterArea>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _transferOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="DoTransfer">Transfer</button>
+        </Footer>
+    </Modal>
+</RequireBook>
+
+@code {
+    [Parameter] public Guid AccountId { get; set; }
+
+    private sealed record Head(string Name, string ShortName, AccountType Type, Commodity? Commodity, bool Placeholder, bool HasChildren,
+        string DebitLabel, string CreditLabel, Rational? Ending, Rational? Present, Rational? Cleared, Rational? Reconciled, bool ShowBalance,
+        DateOnly? LockDate, string Code, bool Hidden);
+
+    private Head? _head;
+    private IReadOnlyList<RowVm> _rows = Array.Empty<RowVm>();
+    private RegisterOptions _options = new();
+    private Guid _optionsFor;
+    private int _futureIndex = -1;
+    private int _resetKey;
+    private RowVm? _selected;
+    private bool _panelOpen;
+    private Guid? _panelTxn;
+    private string? _panelAction;
+
+    private bool _transferOpen;
+    private string? _transferError;
+    private Guid? _trFrom, _trTo;
+    private Rational? _trAmount, _trRate, _trToAmount;
+    private DateOnly? _trDate;
+    private string _trNum = "", _trDesc = "", _trMemo = "";
+    private readonly InvalidInputs _trBad = new();
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private bool CanApprove => !Host.IsReadOnly && User.CanApprove;
+    private bool CanEnter => CanEdit && _head is { Placeholder: false };
+    private string Subtitle => _head is null ? "" : $"{LedgerMaps.TypeName(_head.Type)}{(_head.Code.Length > 0 ? " - code " + _head.Code : "")} - {_head.Commodity?.Mnemonic}{(_head.Hidden ? " - hidden" : "")}";
+
+    private string Bal(Rational? value) => value is { } v ? Money.Format(v, _head?.Commodity, showCommodity: true) : "mixed commodities";
+
+    private static string SortName(RegisterSort s) => s switch
+    {
+        RegisterSort.Standard => "Standard order", RegisterSort.DateEntered => "Date entered", RegisterSort.DateReconciled => "Date reconciled",
+        RegisterSort.Num => "Number", _ => s.ToString(),
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (_optionsFor != AccountId) { _selected = null; _resetKey++; Load(); }
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        if (!Host.IsOpen) { _head = null; _rows = Array.Empty<RowVm>(); return; }
+        var id = AccountId;
+        bool loadOptions = _optionsFor != id;
+        var result = ReadOr<(Head? Head, IReadOnlyList<RowVm> Rows, RegisterOptions Options, int Future)>((null, Array.Empty<RowVm>(), _options, -1), book =>
+        {
+            var account = book.FindAccount(id);
+            if (account is null) return (null, Array.Empty<RowVm>(), new RegisterOptions(), -1);
+            var reg = new RegisterService(book);
+            var options = loadOptions ? reg.LoadOptions(account) : _options;
+            if (account.Children.Count == 0 && options.IncludeSubAccounts) options = options with { IncludeSubAccounts = false };
+            var view = reg.Load(account, options);
+            bool running = options.Status != ReconcileFlags.All || options.Sort is not (RegisterSort.Standard or RegisterSort.Date);
+            var head = new Head(account.FullName, account.Name, account.Type, account.Commodity, account.Placeholder, account.Children.Count > 0,
+                view.DebitLabel, view.CreditLabel, Sign(account, view.EndingBalance), Sign(account, view.PresentBalance),
+                Sign(account, view.ClearedBalance), Sign(account, view.ReconciledBalance), view.EndingBalance is not null,
+                PeriodLock.GetLockDate(book), account.Code, account.IsEffectivelyHidden);
+            return (head, LedgerMaps.Rows(view, running), options, view.FirstFutureRowIndex);
+        });
+        (_head, _rows, _options, _futureIndex) = result;
+        _optionsFor = id;
+        if (_selected is not null)
+            _selected = _rows.FirstOrDefault(r => r.TxnId == _selected.TxnId && r.SplitId == _selected.SplitId) ?? _rows.FirstOrDefault(r => r.TxnId == _selected.TxnId);
+    }
+
+    private static Rational? Sign(Account account, Rational? raw) => raw is { } v ? account.ToDisplaySign(v) : null;
+
+    private void Change(RegisterOptions options) { _options = options; _resetKey++; Load(); }
+    private void SetStyle(RegisterStyle style) { _options = _options with { Style = style }; }
+
+    private void StatusChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int flags))
+            Change(_options with { Status = (ReconcileFlags)flags });
+    }
+
+    private void SortChanged(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<RegisterSort>(e.Value?.ToString(), out var sort)) Change(_options with { Sort = sort });
+    }
+
+    private void SaveView()
+    {
+        var id = AccountId; var options = _options;
+        Try(book => new RegisterService(book).SaveOptions(book.GetAccount(id), options), "View saved for this account.");
+    }
+
+    private void ResetView() => Change(new RegisterOptions());
+
+    private void Select(RowVm row) => _selected = row;
+    private void Open(RowVm row) { _selected = row; OpenPanel(null); }
+
+    private void OpenPanel(string? action)
+    {
+        if (_selected is null) return;
+        _panelTxn = _selected.TxnId; _panelAction = action; _panelOpen = true;
+    }
+
+    private void NewInDialog() { _panelTxn = null; _panelAction = "new"; _panelOpen = true; }
+    private void ClosePanel() { _panelOpen = false; _panelTxn = null; _panelAction = null; }
+    private void Navigate(Guid id) { _panelTxn = id; _panelAction = null; _panelOpen = true; }
+
+    private void Saved(Guid id)
+    {
+        _selected = _rows.FirstOrDefault(r => r.TxnId == id);
+        _resetKey++;
+    }
+
+    private void ApproveSelected()
+    {
+        if (_selected is not { } row) return;
+        Try(book => LedgerMaps.Approve(book, book.FindTransaction(row.TxnId) ?? throw new AccountingException(ErrorCode.NotFound, "The transaction no longer exists.")),
+            "Transaction approved.");
+    }
+
+    private void ToggleReconcile(RowVm row)
+    {
+        _selected = row;
+        if (!CanEdit || row.SplitId is not { } sid) return;
+        if (row.State == ReconcileState.Reconciled) { OpenPanel(null); Toasts.Info("This split is reconciled. Use its R button in the split list to un-reconcile it."); return; }
+        var next = row.State == ReconcileState.NotReconciled ? ReconcileState.Cleared : ReconcileState.NotReconciled;
+        Try(book =>
+        {
+            var s = book.FindSplit(sid) ?? throw new AccountingException(ErrorCode.NotFound, "The split no longer exists.");
+            s.SetReconcileState(next);                                 // no date: only a real reconciliation stamps one
+        });
+    }
+
+    private void OpenTransfer()
+    {
+        _transferError = null;
+        _trBad.Clear();                                                // the dialog's amount boxes are created anew
+        _trFrom = AccountId; _trTo = null; _trAmount = null; _trRate = null; _trToAmount = null;
+        _trDate = ReadOr<DateOnly?>(null, b => b.Clock.Today());
+        _trNum = ""; _trDesc = ""; _trMemo = "";
+        _transferOpen = true;
+    }
+
+    private void DoTransfer()
+    {
+        _transferError = _trBad.Any ? InvalidInputs.Message
+            : _trFrom is null || _trTo is null ? "Choose both accounts."
+            : _trAmount is not { IsPositive: true } ? "Enter the amount to transfer."
+            : _trDate is null ? "Enter the date." : null;
+        if (_transferError is not null) return;
+        Guid from = _trFrom!.Value, to = _trTo!.Value;
+        var request = (Amount: _trAmount!.Value, Date: _trDate, Num: _trNum.Trim(), Desc: _trDesc.Trim(), Memo: _trMemo.Trim(), Rate: _trRate, ToAmount: _trToAmount);
+        _transferError = Errors.Try(() => User.Execute(book => new RegisterService(book).Transfer(new TransferRequest
+        {
+            From = book.GetAccount(from), To = book.GetAccount(to), Amount = request.Amount, Date = request.Date, Num = request.Num,
+            Description = request.Desc, Memo = request.Memo, ExchangeRate = request.Rate, ToAmount = request.ToAmount,
+        }).Id));
+        if (_transferError is null) { _transferOpen = false; Toasts.Success("Transfer entered."); }
+    }
+}

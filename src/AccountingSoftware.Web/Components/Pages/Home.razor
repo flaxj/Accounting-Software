@@ -1,0 +1,286 @@
+﻿@page "/"
+@inherits BookComponentBase
+
+<PageTitle>Dashboard</PageTitle>
+
+<PageHeader Title="Dashboard" Subtitle="@(_data is null ? "Open a book to see its position" : _data.Company)">
+    <Actions>
+        @if (_data is not null && _data.Years.Count > 0)
+        {
+            <label class="row">
+                <span class="muted">Period</span>
+                <select class="input input-select" style="width:auto" aria-label="Period" @onchange="OnYear">
+                    @foreach (int y in _data.Years)
+                    {
+                        <option value="@y" selected="@(y == _data.Year)">Year @y</option>
+                    }
+                </select>
+            </label>
+        }
+    </Actions>
+</PageHeader>
+
+<FormError Message="@Error" />
+
+<RequireBook>
+    @if (_data is { } d)
+    {
+        <div class="stack-lg">
+            <section class="callout" aria-labelledby="audit-callout">
+                <Icon Name="shield" Size="32" />
+                <div>
+                    <h2 id="audit-callout">Financial Audit</h2>
+                    <p>Plan and perform an audit of these books: risk assessment, tests of controls, substantive tests and the auditor's report.</p>
+                </div>
+                <a class="btn btn-primary btn-lg" href="/audit"><Icon Name="shield" /> Open Financial Audit</a>
+            </section>
+
+            <div class="grid grid-4">
+                <div class="tile">
+                    <p class="tile-label">Net worth</p>
+                    <p class="tile-value @(d.NetWorth.IsNegative ? "neg" : "")">@Fmt(d.NetWorth)</p>
+                    <p class="tile-note">Assets @Fmt(d.Assets) less liabilities @Fmt(d.Liabilities), as of @Money.Date(d.AsOf)</p>
+                </div>
+                <div class="tile">
+                    <p class="tile-label">Income, @d.Year</p>
+                    <p class="tile-value">@Fmt(d.Income)</p>
+                    <p class="tile-note">@Money.Date(d.From) to @Money.Date(d.To)</p>
+                </div>
+                <div class="tile">
+                    <p class="tile-label">Expenses, @d.Year</p>
+                    <p class="tile-value">@Fmt(d.Expenses)</p>
+                    <p class="tile-note">@Money.Date(d.From) to @Money.Date(d.To)</p>
+                </div>
+                <div class="tile">
+                    <p class="tile-label">Net income, @d.Year</p>
+                    <p class="tile-value @(d.NetIncome.IsNegative ? "neg" : "")">@Fmt(d.NetIncome)</p>
+                    <p class="tile-note">Income less expenses (@d.Currency)</p>
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <section class="card" aria-labelledby="ie-title">
+                    <div class="card-header"><h2 id="ie-title">Income and expenses by month, @d.Year</h2></div>
+                    <BarChart Categories="d.Months" Series="d.MonthlySeries" AriaLabel="Income and expenses by month" Height="240" />
+                </section>
+                <section class="card" aria-labelledby="quick-title">
+                    <div class="card-header"><h2 id="quick-title">Quick links</h2></div>
+                    <div class="quick-links">
+                        @foreach (var link in _links)
+                        {
+                            <a class="btn" href="@link.Href"><Icon Name="@link.Icon" /> @link.Title</a>
+                        }
+                    </div>
+                    <hr />
+                    <dl class="kv">
+                        <dt>Book</dt><dd>@Host.BookName @(Host.IsReadOnly ? "(read-only)" : "")</dd>
+                        <dt>Accounts</dt><dd>@d.AccountCount</dd>
+                        <dt>Transactions</dt><dd>@d.TransactionCount</dd>
+                        <dt>Signed in as</dt><dd>@User.DisplayName (@User.RoleLabel)</dd>
+                        @if (d.IsDemo)
+                        {
+                            <dt>Demo</dt><dd>Demo company with seeded audit findings, financial year @d.DemoYear</dd>
+                        }
+                    </dl>
+                </section>
+            </div>
+
+            <div class="grid grid-2">
+                <section class="card card-flush" aria-labelledby="ar-title">
+                    <div class="card-header">
+                        <h2 id="ar-title">Receivables due</h2>
+                        <span class="strong">@Fmt(d.Receivables.Aggregate(Rational.Zero, (a, r) => a + r.Amount))</span>
+                    </div>
+                    <DataTable Items="d.Receivables" PageSize="0" Caption="Receivables due" EmptyText="No customer invoices are due.">
+                        <Column TItem="DueRow" Title="Due" Value="r => r.Due" Width="6.5rem" />
+                        <Column TItem="DueRow" Title="Invoice" Value="r => r.Number" Width="5.5rem" />
+                        <Column TItem="DueRow" Title="Customer" Value="r => r.Owner" />
+                        <Column TItem="DueRow" Title="Status" Sortable="false">
+                            <Template Context="r"><Badge Kind="@(r.Overdue ? "danger" : "neutral")" Text="@(r.Overdue ? "Overdue" : "Open")" /></Template>
+                        </Column>
+                        <Column TItem="DueRow" Title="Amount due" Numeric SortBy="r => r.Amount">
+                            <Template Context="r"><MoneyText Value="r.Amount" Commodity="d.CurrencyCommodity" /></Template>
+                        </Column>
+                    </DataTable>
+                </section>
+                <section class="card card-flush" aria-labelledby="ap-title">
+                    <div class="card-header">
+                        <h2 id="ap-title">Payables due</h2>
+                        <span class="strong">@Fmt(d.Payables.Aggregate(Rational.Zero, (a, r) => a + r.Amount))</span>
+                    </div>
+                    <DataTable Items="d.Payables" PageSize="0" Caption="Payables due" EmptyText="No vendor bills are due.">
+                        <Column TItem="DueRow" Title="Due" Value="r => r.Due" Width="6.5rem" />
+                        <Column TItem="DueRow" Title="Bill" Value="r => r.Number" Width="5.5rem" />
+                        <Column TItem="DueRow" Title="Vendor" Value="r => r.Owner" />
+                        <Column TItem="DueRow" Title="Status" Sortable="false">
+                            <Template Context="r"><Badge Kind="@(r.Overdue ? "danger" : "neutral")" Text="@(r.Overdue ? "Overdue" : "Open")" /></Template>
+                        </Column>
+                        <Column TItem="DueRow" Title="Amount due" Numeric SortBy="r => r.Amount">
+                            <Template Context="r"><MoneyText Value="r.Amount" Commodity="d.CurrencyCommodity" /></Template>
+                        </Column>
+                    </DataTable>
+                </section>
+            </div>
+
+            <div class="grid grid-2">
+                <section class="card card-flush" aria-labelledby="sx-title">
+                    <div class="card-header"><h2 id="sx-title">Upcoming scheduled transactions</h2><span class="muted">next 60 days</span></div>
+                    <DataTable Items="d.Upcoming" PageSize="0" Caption="Upcoming scheduled transactions" EmptyText="Nothing is scheduled in the next 60 days.">
+                        <Column TItem="UpcomingRow" Title="Date" Value="r => r.Date" Width="6.5rem" />
+                        <Column TItem="UpcomingRow" Title="Scheduled transaction" Value="r => r.Name" />
+                        <Column TItem="UpcomingRow" Title="Entry" Sortable="false">
+                            <Template Context="r"><Badge Kind="@(r.Auto ? "info" : "neutral")" Text="@(r.Auto ? "Automatic" : "Manual")" /></Template>
+                        </Column>
+                    </DataTable>
+                </section>
+                <section class="card card-flush" aria-labelledby="recent-title">
+                    <div class="card-header"><h2 id="recent-title">Recent transactions</h2><a href="/ledger">Open ledger</a></div>
+                    <DataTable Items="d.Recent" PageSize="0" Caption="Recent transactions" EmptyText="No transactions yet.">
+                        <Column TItem="RecentRow" Title="Date" Value="r => r.Date" Width="6.5rem" />
+                        <Column TItem="RecentRow" Title="Num" Value="r => r.Num" Width="4.5rem" />
+                        <Column TItem="RecentRow" Title="Description" Value="r => r.Description" />
+                        <Column TItem="RecentRow" Title="Entered by" Value="r => r.EnteredBy" />
+                        <Column TItem="RecentRow" Title="Amount" Numeric SortBy="r => r.Amount">
+                            <Template Context="r"><MoneyText Value="r.Amount" Commodity="r.Currency" /></Template>
+                        </Column>
+                    </DataTable>
+                </section>
+            </div>
+        </div>
+    }
+</RequireBook>
+
+@code {
+    [Inject] private IEnumerable<INavContributor> Contributors { get; set; } = default!;
+
+    private sealed record DueRow(DateOnly Due, string Number, string Owner, Rational Amount, bool Overdue);
+    private sealed record UpcomingRow(DateOnly Date, string Name, bool Auto);
+    private sealed record RecentRow(DateOnly Date, string Num, string Description, string EnteredBy, Rational Amount, Commodity Currency);
+
+    private sealed class Dashboard
+    {
+        public string Company = "", Currency = "";
+        public Commodity CurrencyCommodity = null!;
+        public int Year;
+        public List<int> Years = new();
+        public DateOnly From, To, AsOf;
+        public Rational Assets, Liabilities, NetWorth, Income, Expenses, NetIncome;
+        public List<string> Months = new();
+        public List<ChartSeriesModel> MonthlySeries = new();
+        public List<DueRow> Receivables = new(), Payables = new();
+        public List<UpcomingRow> Upcoming = new();
+        public List<RecentRow> Recent = new();
+        public int AccountCount, TransactionCount;
+        public bool IsDemo;
+        public int? DemoYear;
+    }
+
+    private Dashboard? _data;
+    private int? _year;
+    private List<NavEntry> _links = new();
+
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        _links = Contributors.SelectMany(c => c.GetEntries()).Where(e => e.Href != "/").OrderBy(e => e.Order).ToList();
+        Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void OnYear(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int y)) _year = y;
+        Load();
+    }
+
+    private string Fmt(Rational value) => Money.Format(value, _data?.CurrencyCommodity, showCommodity: false);
+
+    private void Load()
+    {
+        Error = null;
+        if (!Host.IsOpen) { _data = null; return; }
+        try
+        {
+            _data = Read(Build);
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _data = null;
+            Error = Errors.Friendly(ex);
+        }
+    }
+
+    private Dashboard Build(Book book)
+    {
+        var today = book.Clock.Today();
+        var currency = book.DefaultCurrency;
+        var d = new Dashboard { CurrencyCommodity = currency, Currency = currency.Mnemonic };
+        var biz = book.Business();
+        d.Company = string.IsNullOrWhiteSpace(biz.Options.CompanyName) ? Host.BookName : biz.Options.CompanyName;
+        d.IsDemo = DemoData.IsDemo(book);
+        d.DemoYear = DemoData.FiscalYearOf(book);
+
+        var transactions = book.Transactions;
+        d.TransactionCount = transactions.Count;
+        d.AccountCount = book.Accounts.Count();
+        d.Years = transactions.Select(t => t.PostedDate.Year).Append(today.Year).Distinct().OrderByDescending(y => y).ToList();
+        d.Year = _year is { } chosen && d.Years.Contains(chosen) ? chosen : d.DemoYear ?? today.Year;
+        d.From = new DateOnly(d.Year, 1, 1);
+        d.To = new DateOnly(d.Year, 12, 31);
+        d.AsOf = d.To < today ? d.To : today;
+
+        // value of an amount of the account's commodity in the book currency (latest price on or before the date)
+        Rational Value(Account a, Rational amount, DateOnly date)
+        {
+            if (amount.IsZero || a.Commodity is not { } commodity || commodity.Equiv(currency)) return amount;
+            var price = book.Prices.LookupNearestBefore(commodity, currency, new DateTimeOffset(date.Year, date.Month, date.Day, 23, 59, 59, TimeSpan.Zero))
+                        ?? book.Prices.LookupLatest(commodity, currency);
+            return price is null ? Rational.Zero : (amount * price.RateFrom(commodity)).Round(Money.Places(currency));
+        }
+
+        foreach (var a in book.Accounts)
+        {
+            var kind = AccountTypeRules.Fundamental(a.Type);
+            if (kind == AccountType.Asset) d.Assets += Value(a, a.GetBalanceAsOf(d.AsOf), d.AsOf);
+            else if (kind == AccountType.Liability) d.Liabilities -= Value(a, a.GetBalanceAsOf(d.AsOf), d.AsOf);
+        }
+        d.NetWorth = d.Assets - d.Liabilities;
+
+        var income = book.Accounts.Where(a => a.Type == AccountType.Income).ToList();
+        var expense = book.Accounts.Where(a => a.Type == AccountType.Expense).ToList();
+        var incomeByMonth = new List<double>();
+        var expenseByMonth = new List<double>();
+        for (int m = 1; m <= 12; m++)
+        {
+            var from = new DateOnly(d.Year, m, 1);
+            var to = new DateOnly(d.Year, m, DateTime.DaysInMonth(d.Year, m));
+            var inc = income.Aggregate(Rational.Zero, (sum, a) => sum - Value(a, a.GetBalanceChange(from, to, BalanceKind.NoClosing), to));
+            var exp = expense.Aggregate(Rational.Zero, (sum, a) => sum + Value(a, a.GetBalanceChange(from, to, BalanceKind.NoClosing), to));
+            d.Income += inc;
+            d.Expenses += exp;
+            d.Months.Add(CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(m));
+            incomeByMonth.Add(inc.ToDouble());
+            expenseByMonth.Add(exp.ToDouble());
+        }
+        d.NetIncome = d.Income - d.Expenses;
+        d.MonthlySeries = new List<ChartSeriesModel> { new("Income", incomeByMonth), new("Expenses", expenseByMonth) };
+
+        List<DueRow> Due(bool receivables) => biz.GetDocumentsDue(receivables, 30).Take(12).Select(i =>
+        {
+            var due = biz.GetDueDate(i) ?? today;
+            return new DueRow(due, i.Number, biz.NameOf(biz.EndOwnerOf(i.Owner!)), biz.GetAmountDue(i).Abs(), due < today);
+        }).ToList();
+        d.Receivables = Due(true);
+        d.Payables = Due(false);
+
+        d.Upcoming = new ScheduledTransactionService(book).GetUpcoming(today, today.AddDays(60))
+            .Take(12).Select(o => new UpcomingRow(o.Date, o.Sx.Name, o.Sx.AutoCreate)).ToList();
+
+        d.Recent = transactions.OrderByDescending(t => t.PostedDate).ThenByDescending(t => t.EnteredAt).Take(10)
+            .Select(t => new RecentRow(t.PostedDate, t.Num, t.Description, t.EnteredBy,
+                t.Splits.Where(s => s.Value.IsPositive).Aggregate(Rational.Zero, (sum, s) => sum + s.Value), t.Currency))
+            .ToList();
+        return d;
+    }
+}

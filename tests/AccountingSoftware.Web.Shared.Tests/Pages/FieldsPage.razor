@@ -1,0 +1,31 @@
+@* Harness: a ranged DateInput inside a FormField, and two AccountPickers. *@
+@page "/harness/fields"
+@inherits BookComponentBase
+
+<FormField Label="Delivery date" For="delivery">
+    <DateInput Id="delivery" @bind-Value="_date" Min="Min" Max="Max" />
+</FormField>
+<FormField Label="Open date" For="open-date">
+    <DateInput Id="open-date" @bind-Value="_open" />
+</FormField>
+<button type="button" @onclick="() => _date = Max">Use the last day</button>
+<p id="date">@Money.Date(_date)</p>
+<p id="open">@Money.Date(_open)</p>
+
+<FormField Label="Paid from" For="paid-from">
+    <AccountPicker Id="paid-from" @bind-Value="_account" />
+</FormField>
+<FormField Label="Parent" For="parent">
+    <AccountPicker Id="parent" @bind-Value="_parent" AllowPlaceholder />
+</FormField>
+<p id="account">@Name(_account)</p>
+<p id="parent-name">@Name(_parent)</p>
+
+@code {
+    public static readonly DateOnly Min = new(2026, 3, 1), Max = new(2026, 3, 31);
+
+    private DateOnly? _date = new DateOnly(2026, 3, 10), _open;
+    private Guid? _account, _parent;
+
+    private string Name(Guid? id) => id is { } g ? ReadOr("", b => b.FindAccount(g)?.FullName ?? "") : "";
+}

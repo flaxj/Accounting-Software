@@ -1,0 +1,284 @@
+@page "/banking/import-prices"
+@inherits BankingPage
+
+<PageTitle>Import prices</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Import prices" Subtitle="Commodity and currency prices from a CSV file"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Import", AreaNav.Import), new Crumb("Prices") })" />
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <div class="bk-toolbar">
+        <FileUpload OnUpload="Uploaded" Accept=".csv,.txt,.tsv" Label="Choose price file..." Id="price-file" />
+        @if (_file is not null)
+        {
+            <span class="muted">@Bk.Int(_rows.Count) line(s), @Bk.Int(_columnCount) column(s)</span>
+        }
+    </div>
+
+    @if (_summary is not null)
+    {
+        <div class="alert @(_summary.Failed > 0 ? "alert-warning" : "alert-success") mb-2" role="status">
+            <Icon Name="check" />
+            <div>
+                <strong>Price import finished</strong>
+                <p class="mb-0">@Bk.Int(_summary.Added) added, @Bk.Int(_summary.Replaced) replaced, @Bk.Int(_summary.Duplicated) already present and kept, @Bk.Int(_summary.Failed) failed.</p>
+                @if (_summary.Errors.Count > 0)
+                {
+                    <ul class="bk-list">
+                        @foreach (string e in _summary.Errors.Take(50))
+                        {
+                            <li>@e</li>
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+    }
+
+    @if (_file is null)
+    {
+        <EmptyState Icon="upload" Title="No file chosen" Text="Choose a CSV file with a date, a price and (optionally) the commodity symbol and the currency per line." />
+    }
+    else
+    {
+        <fieldset class="fieldset mb-2">
+            <legend>Saved presets</legend>
+            <div class="bk-toolbar mb-0">
+                <div class="field">
+                    <label for="price-preset">Preset</label>
+                    <select id="price-preset" class="input bk-wide" @bind="_presetName">
+                        @foreach (var p in _presets)
+                        {
+                            <option value="@p.Name">@p.Name@(p.BuiltIn ? " (built-in)" : "")</option>
+                        }
+                    </select>
+                </div>
+                <button type="button" class="btn" @onclick="ApplyPreset">Load preset</button>
+                <button type="button" class="btn btn-danger" disabled="@(!CanEdit || _presets.FirstOrDefault(p => p.Name == _presetName) is not { BuiltIn: false })" @onclick="DeletePreset">Delete preset</button>
+                <span class="spacer"></span>
+                <div class="field">
+                    <label for="price-preset-name">Save current settings as</label>
+                    <input id="price-preset-name" class="input bk-wide" maxlength="60" @bind="_saveName" />
+                </div>
+                <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="SavePreset"><Icon Name="save" /> Save preset</button>
+            </div>
+        </fieldset>
+
+        <CsvFormatFields Settings="_settings" OnChanged="Reload" IdPrefix="price" />
+
+        <fieldset class="fieldset mb-2">
+            <legend>Fixed values (when the file has no column for them)</legend>
+            <div class="bk-toolbar mb-0">
+                <div class="field bk-wide">
+                    <label for="price-from">Commodity being priced</label>
+                    <CommodityPicker Id="price-from" Kind="CommodityKind.All" AllowEmpty EmptyText="(from the file)" Value="@_settings.FromCommodity" ValueChanged="v => { _settings.FromCommodity = Blank(v); Reload(); }" />
+                </div>
+                <div class="field bk-wide">
+                    <label for="price-to">Currency of the prices</label>
+                    <CommodityPicker Id="price-to" Kind="CommodityKind.Currencies" AllowEmpty EmptyText="(from the file)" Value="@_settings.ToCurrency" ValueChanged="v => { _settings.ToCurrency = Blank(v); Reload(); }" />
+                </div>
+                <label class="checkbox"><input type="checkbox" @bind="_overwrite" /> Replace a price that already exists on the same day</label>
+            </div>
+        </fieldset>
+
+        <div class="table-wrap">
+            <div class="table-scroll">
+                <table class="table table-dense bk-preview">
+                    <caption class="sr-only">Preview of the price file with one selector per column</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Line</th>
+                            @for (int c = 0; c < _columnCount; c++)
+                            {
+                                int column = c;
+                                <th scope="col">
+                                    <select class="input" aria-label="@("Content of column " + Bk.Int(column + 1))" value="@TypeOf(column).ToString()" @onchange="e => SetColumn(column, e.Value?.ToString())">
+                                        @foreach (var t in Enum.GetValues<PricePropType>())
+                                        {
+                                            <option value="@t.ToString()">@CsvDetect.Label(t)</option>
+                                        }
+                                    </select>
+                                </th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var (row, i) in _rows.Skip(_page * PageSize).Take(PageSize).Select((r, i) => (r, i)))
+                        {
+                            int lineNo = _page * PageSize + i;
+                            <tr class="@(IsSkipped(lineNo) ? "bk-skipped" : null)">
+                                <td class="num">@Bk.Int(lineNo + 1)</td>
+                                @for (int c = 0; c < _columnCount; c++)
+                                {
+                                    <td>@(c < row.Count ? row[c] : "")</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="bk-pager">
+                <span>Lines @Bk.Int(Math.Min(_rows.Count, _page * PageSize + 1)) to @Bk.Int(Math.Min(_rows.Count, (_page + 1) * PageSize)) of @Bk.Int(_rows.Count)</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-sm" disabled="@(_page == 0)" @onclick="() => _page--">Previous</button>
+                <button type="button" class="btn btn-sm" disabled="@((_page + 1) * PageSize >= _rows.Count)" @onclick="() => _page++">Next</button>
+            </div>
+        </div>
+
+        @if (_problems.Count > 0)
+        {
+            <div class="alert alert-warning mt-2" role="alert">
+                <Icon Name="warning" />
+                <ul class="bk-list">
+                    @foreach (string p in _problems)
+                    {
+                        <li>@p</li>
+                    }
+                </ul>
+            </div>
+        }
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || _problems.Count > 0 || _rows.Count == 0)" @onclick="Import"><Icon Name="import" /> Import prices</button>
+            <a class="btn" href="@AreaNav.Import">Back to import</a>
+        </div>
+    }
+</RequireBook>
+
+@code {
+    private const int PageSize = 20;
+    private sealed record PresetVm(string Name, bool BuiltIn);
+
+    private UploadedFile? _file;
+    private CsvPriceImportSettings _settings = new();
+    private List<List<string>> _rows = new();
+    private int _columnCount, _page;
+    private List<string> _problems = new();
+    private List<PresetVm> _presets = new();
+    private string _presetName = CsvPresets.NoSettingsName, _saveName = "";
+    private bool _overwrite;
+    private PriceImportSummary? _summary;
+
+    private static string? Blank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v;
+
+    private PricePropType TypeOf(int column) => column < _settings.ColumnTypes.Count ? _settings.ColumnTypes[column] : PricePropType.None;
+
+    private bool IsSkipped(int line) =>
+        line < _settings.SkipStartLines || line >= _rows.Count - _settings.SkipEndLines || (_settings.SkipAltLines && (line - _settings.SkipStartLines) % 2 == 1);
+
+    protected override void OnBookChanged()
+    {
+        if (_file is not null) Reload();
+    }
+
+    private void Uploaded(UploadedFile file)
+    {
+        _summary = null;
+        Error = null;
+        if (file.Content.Length == 0) { Error = "The file is empty."; return; }
+        _file = file;
+        _page = 0;
+        string text = ImportText.Decode(file.Content, _settings.Encoding);
+        _settings = new CsvPriceImportSettings { Encoding = _settings.Encoding, Separators = CsvDetect.Separator(text), ToCurrency = _settings.ToCurrency, FromCommodity = _settings.FromCommodity };
+        var rows = CsvTokenizer.Tokenize(text, _settings);
+        // a first line naming the columns is a header
+        if (rows.Count > 1)
+        {
+            var types = rows[0].Select(HeaderType).ToList();
+            if (types.Contains(PricePropType.Date) || types.Contains(PricePropType.Amount))
+            {
+                _settings.ColumnTypes = types;
+                _settings.SkipStartLines = 1;
+            }
+        }
+        Reload();
+    }
+
+    private static PricePropType HeaderType(string name)
+    {
+        string n = name.Trim().ToLowerInvariant();
+        if (n.Contains("date")) return PricePropType.Date;
+        if (n.Contains("namespace")) return PricePropType.FromNamespace;
+        if (n.Contains("symbol") || n.Contains("from") || n.Contains("commodity") || n.Contains("security")) return PricePropType.FromSymbol;
+        if (n.Contains("currency") || n == "to") return PricePropType.ToCurrency;
+        if (n.Contains("price") || n.Contains("amount") || n.Contains("close") || n.Contains("rate")) return PricePropType.Amount;
+        return PricePropType.None;
+    }
+
+    private void Reload()
+    {
+        if (_file is null) return;
+        var file = _file;
+        Error = Peek(book =>
+        {
+            string text = ImportText.Decode(file.Content, _settings.Encoding);
+            _rows = CsvTokenizer.Tokenize(text, _settings);
+            _columnCount = _rows.Select(r => r.Count).DefaultIfEmpty(0).Max();
+            while (_settings.ColumnTypes.Count < _columnCount) _settings.ColumnTypes.Add(PricePropType.None);
+            var importer = new CsvPriceImporter(book, _settings);
+            importer.Load(text);
+            _problems = importer.Verify().ToList();
+            _presets = CsvPresets.List(book, CsvPresetKind.Prices).Select(p => new PresetVm(p.Name, p.IsBuiltIn)).ToList();
+            if (_presets.All(p => p.Name != _presetName)) _presetName = _presets.FirstOrDefault()?.Name ?? "";
+        });
+        if (_page * PageSize >= Math.Max(1, _rows.Count)) _page = 0;
+    }
+
+    private void SetColumn(int column, string? value)
+    {
+        if (!Enum.TryParse<PricePropType>(value, out var type)) return;
+        while (_settings.ColumnTypes.Count <= column) _settings.ColumnTypes.Add(PricePropType.None);
+        _settings.ColumnTypes[column] = type;
+        Reload();
+    }
+
+    private void ApplyPreset()
+    {
+        string name = _presetName;
+        string? error = Peek(book =>
+        {
+            var preset = CsvPresets.Find(book, CsvPresetKind.Prices, name) ?? throw new AccountingException(ErrorCode.NotFound, $"The preset '{name}' no longer exists.");
+            _settings = preset.Prices!.Clone();
+        });
+        Reload();
+        if (error is not null) Error = error; else Toasts.Info($"Preset '{name}' loaded.");
+    }
+
+    private void SavePreset()
+    {
+        string name = _saveName.Trim();
+        if (name.Length == 0) { Error = "Enter a name for the preset."; return; }
+        if (!Try(book => CsvPresets.Save(book, name, _settings), $"Preset '{name}' saved.")) return;
+        _presetName = name;
+        _saveName = "";
+        Reload();
+    }
+
+    private void DeletePreset()
+    {
+        string name = _presetName;
+        if (Try(book => CsvPresets.Delete(book, CsvPresetKind.Prices, name), $"Preset '{name}' deleted.")) Reload();
+    }
+
+    private void Import()
+    {
+        if (_file is null) return;
+        var file = _file;
+        bool overwrite = _overwrite;
+        PriceImportSummary? summary = null;
+        if (!Try(book =>
+        {
+            var importer = new CsvPriceImporter(book, _settings);
+            importer.Load(ImportText.Decode(file.Content, _settings.Encoding));
+            summary = importer.Import(overwrite);
+        })) return;
+        _summary = summary;
+        Toasts.Success("The prices were imported.");
+    }
+}

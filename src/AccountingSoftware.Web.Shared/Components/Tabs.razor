@@ -1,0 +1,68 @@
+@* Tab strip. Usage: <Tabs @bind-Active="tab"><Tab Id="a" Title="First">...</Tab><Tab Id="b" Title="Second">...</Tab></Tabs>
+   Only the active tab's content is rendered. Left/Right arrows move between tabs. *@
+<CascadingValue Value="this" IsFixed="true">
+    <div class="tabs @Class">
+        <div class="tab-strip" role="tablist" aria-label="@AriaLabel" @onkeydown="OnKeyDown">
+            @foreach (var tab in _tabs)
+            {
+                bool active = tab.Id == Current;
+                <button type="button" role="tab" id="@("tab-" + tab.Id)" class="tab @(active ? "active" : "")" aria-selected="@(active ? "true" : "false")"
+                        aria-controls="@("panel-" + tab.Id)" tabindex="@(active ? 0 : -1)" disabled="@tab.Disabled" @onclick="() => Select(tab.Id)">
+                    @tab.Title
+                    @if (tab.Badge is not null)
+                    {
+                        <span class="tab-badge">@tab.Badge</span>
+                    }
+                </button>
+            }
+        </div>
+        @ChildContent
+    </div>
+</CascadingValue>
+
+@code {
+    /// <summary>Id of the active tab; the first tab when null.</summary>
+    [Parameter] public string? Active { get; set; }
+    [Parameter] public EventCallback<string?> ActiveChanged { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private readonly List<Tab> _tabs = new();
+
+    internal string? Current => _tabs.Any(t => t.Id == Active) ? Active : _tabs.FirstOrDefault()?.Id;
+
+    internal void Register(Tab tab)
+    {
+        if (_tabs.Contains(tab)) return;
+        _tabs.Add(tab);
+        StateHasChanged();
+    }
+
+    internal void Unregister(Tab tab)
+    {
+        if (_tabs.Remove(tab)) StateHasChanged();
+    }
+
+    private async Task Select(string id)
+    {
+        if (id == Current) return;
+        Active = id;
+        await ActiveChanged.InvokeAsync(id);
+    }
+
+    private Task OnKeyDown(KeyboardEventArgs e)
+    {
+        var enabled = _tabs.Where(t => !t.Disabled).ToList();
+        int i = enabled.FindIndex(t => t.Id == Current);
+        if (i < 0 || enabled.Count < 2) return Task.CompletedTask;
+        return e.Key switch
+        {
+            "ArrowRight" => Select(enabled[(i + 1) % enabled.Count].Id),
+            "ArrowLeft" => Select(enabled[(i - 1 + enabled.Count) % enabled.Count].Id),
+            "Home" => Select(enabled[0].Id),
+            "End" => Select(enabled[^1].Id),
+            _ => Task.CompletedTask,
+        };
+    }
+}

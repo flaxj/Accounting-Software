@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountingSoftware.Core\AccountingSoftware.Core.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Business\AccountingSoftware.Business.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Reconciliation\AccountingSoftware.Reconciliation.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Scheduling\AccountingSoftware.Scheduling.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+</Project>

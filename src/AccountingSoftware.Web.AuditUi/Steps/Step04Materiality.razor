@@ -1,0 +1,202 @@
+@inherits StepBase
+@* Phase I, step 4: set materiality and assess accepted audit risk and inherent risk. *@
+
+<section class="card au-section">
+    <div class="card-header"><strong>Materiality calculator</strong>
+        <Badge Kind="@(E.Materiality is null ? "warning" : "success")" Text="@(E.Materiality is null ? "Not set" : "Set")" />
+        <span class="muted small">Base figures are read live from the book for @Money.Date(E.PeriodStart) to @Money.Date(E.PeriodEnd), in @Ctx.V.Currency.</span></div>
+    <div class="grid grid-2">
+        <div>
+            <div class="table-wrap">
+                <table class="table table-dense">
+                    <caption class="sr-only">Materiality benchmarks</caption>
+                    <thead><tr><th scope="col">Benchmark</th><th scope="col" class="num">Amount in the book</th><th scope="col" class="num">Usual %</th><th scope="col" class="num">At the usual %</th></tr></thead>
+                    <tbody>
+                        @foreach (var b in Enum.GetValues<MaterialityBenchmark>())
+                        {
+                            var amount = _benchmarks.TryGetValue(b, out var v) ? v : Rational.Zero;
+                            var usual = AuditService.DefaultMaterialityPercentage(b);
+                            <tr class="@(b == _benchmark ? "au-hl" : "")">
+                                <td><label class="checkbox"><input type="radio" name="s4-benchmark" checked="@(b == _benchmark)" disabled="@(!Editable)" @onchange="() => Pick(b)" /> @L.Of(b)</label></td>
+                                <td class="num money">@Ctx.M(amount)</td>
+                                <td class="num">@Parse.Short(usual) %</td>
+                                <td class="num money">@Ctx.M(amount.Abs() * usual / 100)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (Editable)
+            {
+                <form class="form mt-2" @onsubmit="SetMateriality" @onsubmit:preventDefault novalidate>
+                    <FormError Message="@_error" />
+                    <div class="form-grid">
+                        <FormField Label="Percentage of the benchmark" For="s4-pct" Required Error="@_pctError"><AmountInput Id="s4-pct" @bind-Value="_pct" Fraction="10000" AllowNegative="false" /></FormField>
+                        <FormField Label="Performance materiality, % of overall" For="s4-perf" Required Error="@_perfError"><AmountInput Id="s4-perf" @bind-Value="_perf" Fraction="10000" AllowNegative="false" /></FormField>
+                        <FormField Label="Clearly trivial, % of overall" For="s4-trivial" Required Error="@_trivialError"><AmountInput Id="s4-trivial" @bind-Value="_trivial" Fraction="10000" AllowNegative="false" /></FormField>
+                    </div>
+                    <FormField Label="Rationale" For="s4-rationale"><textarea id="s4-rationale" class="input" rows="2" @bind="_rationale"></textarea></FormField>
+                    <div class="form-actions"><button type="submit" class="btn btn-primary"><Icon Name="calculator" /> @(E.Materiality is null ? "Set materiality" : "Set materiality again")</button></div>
+                </form>
+            }
+        </div>
+        <div>
+            <div class="grid grid-3">
+                <div class="tile"><div class="tile-label">Overall materiality</div><div class="tile-value">@Ctx.M(PreviewOverall)</div><div class="tile-note">@(Editable ? "preview" : "as set")</div></div>
+                <div class="tile"><div class="tile-label">Performance materiality</div><div class="tile-value">@Ctx.M(PreviewPerformance)</div><div class="tile-note">drives sample sizes</div></div>
+                <div class="tile"><div class="tile-label">Clearly trivial below</div><div class="tile-value">@Ctx.M(PreviewTrivial)</div><div class="tile-note">not accumulated</div></div>
+            </div>
+            @if (E.Materiality is { } m)
+            {
+                <dl class="au-kv mt-4">
+                    <dt>Set</dt><dd>@Parse.Short(m.Percentage) % of @L.Of(m.Benchmark) (@Ctx.M(m.BenchmarkAmount)) by @Ctx.UserLabel(m.SetBy), @Money.DateTime(m.SetAt)</dd>
+                    <dt>Overall materiality</dt><dd class="money">@Ctx.M(m.OverallMateriality) @m.Currency</dd>
+                    <dt>Performance materiality</dt><dd class="money">@Ctx.M(m.PerformanceMateriality) (@Parse.Short(m.PerformancePercentage) %)</dd>
+                    <dt>Clearly-trivial threshold</dt><dd class="money">@Ctx.M(m.ClearlyTrivialThreshold) (@Parse.Short(m.ClearlyTrivialPercentage) %)</dd>
+                    @if (m.Rationale.Length > 0) { <dt>Rationale</dt><dd>@m.Rationale</dd> }
+                    @if (_benchmarks.TryGetValue(m.Benchmark, out var live) && live != m.BenchmarkAmount)
+                    {
+                        <dt>Note</dt><dd class="au-bad">The book has changed since materiality was set: the benchmark is now @Ctx.M(live). Set materiality again to use the current figure.</dd>
+                    }
+                </dl>
+            }
+        </div>
+    </div>
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Accepted audit risk</strong> <span class="muted small">currently @L.Pct(E.AcceptedAuditRisk)</span></div>
+    <p class="muted small">The risk the auditor is willing to accept that the opinion is unmodified although the statements are materially misstated. A lower accepted risk lowers the planned detection risk of every area.</p>
+    @if (Editable)
+    {
+        <form class="form au-inline" @onsubmit="SetAar" @onsubmit:preventDefault novalidate>
+            <label for="s4-aar">Accepted audit risk in %</label>
+            <AmountInput Id="s4-aar" @bind-Value="_aar" Fraction="10000" AllowNegative="false" />
+            <button type="submit" class="btn">Set accepted audit risk</button>
+            @if (_aarError is not null) { <span class="field-error" role="alert">@_aarError</span> }
+        </form>
+    }
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Inherent risk per account area</strong>
+        <span class="muted small">@E.RiskAssessments.Count(r => r.InScope && r.InherentRisk is null) area(s) in scope not yet assessed</span></div>
+    <FormError Message="@_irError" />
+    <div class="table-wrap">
+        <table class="table table-dense">
+            <caption class="sr-only">Inherent risk per account area</caption>
+            <thead><tr><th scope="col">Area</th><th scope="col" class="num">Size</th><th scope="col" style="width:150px">Inherent risk</th><th scope="col" style="width:38%">Rationale</th>
+                <th scope="col" class="num">Planned detection risk</th><th scope="col">Extent of evidence</th></tr></thead>
+            <tbody>
+                @foreach (var r in E.RiskAssessments)
+                {
+                    var d = Draft(r);
+                    <tr class="@(r.InScope ? (r.InherentRisk is null ? "au-flag" : "") : "muted")">
+                        <th scope="row">@L.Area(r.Area)@if (!r.InScope) { <span class="small"> (out of scope: no balance or activity)</span> }</th>
+                        <td class="num money">@Ctx.M(r.BookAmount)</td>
+                        <td>
+                            <select @key="(r.Area, _rev)" class="input input-select" aria-label="@("Inherent risk of " + L.Area(r.Area))" disabled="@(!Editable)" value="@(d.Level?.ToString() ?? "")"
+                                    @onchange="args => { d.Level = Enum.TryParse<RiskLevel>(args.Value?.ToString(), out var l) ? l : null; SaveRisk(r.Area); }">
+                                <option value="">not assessed</option>
+                                @foreach (var l in Enum.GetValues<RiskLevel>()) { <option value="@l.ToString()">@L.Of(l)</option> }
+                            </select>
+                        </td>
+                        <td><input class="input au-wide" aria-label="@("Rationale for " + L.Area(r.Area))" disabled="@(!Editable)" value="@d.Rationale"
+                                   @onchange="args => { d.Rationale = args.Value?.ToString() ?? string.Empty; SaveRisk(r.Area); }" /></td>
+                        <td class="num">@L.Pct(r.PlannedDetectionRisk)</td>
+                        <td>@(r.Extent is { } x ? L.Of(x) : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Editable)
+    {
+        <div class="au-inline mt-2 no-print">
+            <label for="s4-all">Set every area in scope that is not assessed to</label>
+            <select id="s4-all" class="input input-select" @bind="_allLevel">@foreach (var l in Enum.GetValues<RiskLevel>()) { <option value="@l">@L.Of(l)</option> }</select>
+            <button type="button" class="btn btn-sm" @onclick="AssessAll" disabled="@(!E.RiskAssessments.Any(r => r.InScope && r.InherentRisk is null))">Apply</button>
+        </div>
+    }
+    <p class="muted small mt-2">Control risk is assessed in the next step; until then the planned detection risk assumes control risk at maximum.</p>
+</section>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.SetMaterialityAndAssessAcceptedAuditRiskAndInherentRisk;
+
+    private sealed class RiskDraft { public RiskLevel? Level; public string Rationale = ""; }
+
+    private IReadOnlyDictionary<MaterialityBenchmark, Rational> _benchmarks = new Dictionary<MaterialityBenchmark, Rational>();
+    private readonly Dictionary<AccountArea, RiskDraft> _drafts = new();
+    private MaterialityBenchmark _benchmark = MaterialityBenchmark.TotalRevenue;
+    private Rational? _pct = 1, _perf = 75, _trivial = 5, _aar;
+    private string _rationale = "";
+    private RiskLevel _allLevel = RiskLevel.Moderate;
+    private string? _error, _pctError, _perfError, _trivialError, _aarError, _irError;
+    private long _version = -1;
+    private bool _seeded;
+    private int _rev;
+
+    private Rational Base => _benchmarks.TryGetValue(_benchmark, out var v) ? v.Abs() : Rational.Zero;
+    private Rational PreviewOverall => Editable ? Base * (_pct ?? Rational.Zero) / 100 : E.Materiality?.OverallMateriality ?? Rational.Zero;
+    private Rational PreviewPerformance => Editable ? PreviewOverall * (_perf ?? Rational.Zero) / 100 : E.Materiality?.PerformanceMateriality ?? Rational.Zero;
+    private Rational PreviewTrivial => Editable ? PreviewOverall * (_trivial ?? Rational.Zero) / 100 : E.Materiality?.ClearlyTrivialThreshold ?? Rational.Zero;
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version) return;
+        _version = Ctx.V.Version;
+        try { _benchmarks = Ctx.Query((a, e) => a.GetMaterialityBenchmarks(e)); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); }
+        foreach (var r in E.RiskAssessments) _drafts[r.Area] = new RiskDraft { Level = r.InherentRisk, Rationale = r.InherentRiskRationale };
+        if (!_seeded)
+        {
+            _seeded = true;
+            if (E.Materiality is { } m) { _benchmark = m.Benchmark; _pct = m.Percentage; _perf = m.PerformancePercentage; _trivial = m.ClearlyTrivialPercentage; _rationale = m.Rationale; }
+            _aar = E.AcceptedAuditRisk * 100;
+        }
+    }
+
+    private RiskDraft Draft(AreaRiskAssessment r) => _drafts.TryGetValue(r.Area, out var d) ? d : _drafts[r.Area] = new RiskDraft { Level = r.InherentRisk, Rationale = r.InherentRiskRationale };
+
+    private void Pick(MaterialityBenchmark b) { _benchmark = b; _pct = AuditService.DefaultMaterialityPercentage(b); }
+
+    private void SetMateriality()
+    {
+        _pctError = _pct is not { IsPositive: true } p || p > 100 ? "Enter a percentage above 0 and at most 100." : null;
+        _perfError = _perf is not { IsPositive: true } f || f > 100 ? "Enter a percentage above 0 and at most 100." : null;
+        _trivialError = _trivial is not { IsPositive: true } t || (_perf is { } pf && t >= pf) ? "Enter a percentage above 0 and below the performance percentage." : null;
+        if (_pctError is not null || _perfError is not null || _trivialError is not null) return;
+        var (b, pct, perf, trivial, why) = (_benchmark, _pct!.Value, _perf!.Value, _trivial!.Value, _rationale.Trim());
+        _error = Do((a, e) => a.SetMateriality(e, b, pct, perf, trivial, why), "Materiality set.");
+    }
+
+    private void SetAar()
+    {
+        _aarError = _aar is not { IsPositive: true } v || v >= 100 ? "Enter a percentage above 0 and below 100." : null;
+        if (_aarError is not null) return;
+        var risk = _aar!.Value / 100;
+        _aarError = Do((a, e) => a.SetAcceptedAuditRisk(e, risk), "Accepted audit risk set.");
+    }
+
+    private void SaveRisk(AccountArea area)
+    {
+        var d = _drafts[area];
+        if (d.Level is not { } level) return;
+        string why = d.Rationale.Trim();
+        _irError = Do((a, e) => a.AssessInherentRisk(e, area, level, why));
+        // refused: back to the stored value, and rebuild the select so that the browser shows it again
+        if (_irError is not null) { if (E.Risk(area) is { } r) d.Level = r.InherentRisk; _rev++; }
+    }
+
+    private void AssessAll()
+    {
+        var level = _allLevel;
+        var notes = _drafts.ToDictionary(d => d.Key, d => d.Value.Rationale.Trim());
+        _irError = Do((a, e) =>
+        {
+            foreach (var r in e.RiskAssessments.Where(r => r.InScope && r.InherentRisk is null).ToList())
+                a.AssessInherentRisk(e, r.Area, level, notes.TryGetValue(r.Area, out var why) ? why : "");
+        }, "Inherent risk assessed.");
+    }
+}

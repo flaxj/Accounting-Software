@@ -1,0 +1,31 @@
+@* Layout details of the Business area (only CSS variables of the shared stylesheet are used). Render once per page. *@
+<style>
+    .biz-lines td { padding: 2px 3px; vertical-align: top; }
+    .biz-lines th { white-space: nowrap; }
+    .biz-lines .input, .biz-lines .input-select { width: 100%; min-width: 0; }
+    .biz-lines .combo { min-width: 190px; }
+    /* The grid scrolls sideways, which would clip the account list: let the list escape the scroll box. */
+    .biz-grid-scroll .combo-list { position: fixed; left: auto; right: auto; top: auto; width: 340px; margin-top: 2px; }
+    .biz-lines td.biz-check { text-align: center; vertical-align: middle; }
+    .biz-lines td.num { vertical-align: middle; white-space: nowrap; }
+    .biz-w-date { min-width: 128px; } .biz-w-text { min-width: 180px; } .biz-w-sm { min-width: 84px; } .biz-w-md { min-width: 120px; }
+    .biz-totals { margin-left: auto; min-width: 300px; max-width: 420px; }
+    .biz-totals table { width: 100%; }
+    .biz-totals td { padding: 2px 0; }
+    .biz-totals tr.biz-grand td { border-top: 1px solid var(--border-strong); font-weight: 600; padding-top: var(--sp-2); }
+    .biz-filter { display: flex; gap: var(--sp-3); flex-wrap: wrap; align-items: flex-end; margin-bottom: var(--sp-3); }
+    .biz-filter .field { margin: 0; }
+    .biz-doc { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-6); max-width: 960px; margin: 0 auto; }
+    .biz-doc-head { display: flex; justify-content: space-between; gap: var(--sp-6); margin-bottom: var(--sp-5); }
+    .biz-doc-head h2 { font-size: 24px; margin: 0 0 var(--sp-2); letter-spacing: .04em; text-transform: uppercase; }
+    .biz-doc-company { font-size: 16px; font-weight: 600; }
+    .biz-doc-parties { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--sp-5); margin-bottom: var(--sp-5); }
+    .biz-doc-parties h3 { font-size: var(--fs-sm); color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 var(--sp-1); }
+    .biz-pre { white-space: pre-line; margin: 0; }
+    .biz-doc-foot { display: flex; gap: var(--sp-6); justify-content: space-between; align-items: flex-start; margin-top: var(--sp-4); flex-wrap: wrap; }
+    .biz-fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); margin: 0 0 var(--sp-3); }
+    .biz-fieldset > legend { font-weight: 600; padding: 0 var(--sp-1); }
+    .biz-inline-check { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+    .biz-links { font-size: var(--fs-sm); color: var(--text-muted); }
+    @@media print { .biz-doc { border: 0; padding: 0; max-width: none; } }
+</style>

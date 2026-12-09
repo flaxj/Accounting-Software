@@ -1,0 +1,268 @@
+@* Findings (exceptions) of the engagement or of one test: sortable, paged, with a drill-down to the underlying
+   transaction or document and the auditor's disposition (one finding, or all selected ones at once). *@
+<DataTable TItem="AuditFinding" Items="Items" PageSize="@PageSize" Caption="@Caption" SearchText="Search" SearchPlaceholder="Filter findings..." Selectable="@CanResolve"
+           SelectedItems="_selected" SelectedItemsChanged="@((IReadOnlyCollection<AuditFinding> s) => _selected = s)" OnRowClick="Open" Key="f => f.Id" EmptyText="@EmptyText">
+    <Toolbar>
+        @if (CanResolve)
+        {
+            <button type="button" class="btn btn-sm" disabled="@(_selected.Count == 0)" @onclick="OpenBulk"><Icon Name="check" /> Resolve selected (@_selected.Count)</button>
+        }
+        @Toolbar
+    </Toolbar>
+    <ChildContent>
+        <Column TItem="AuditFinding" Title="Severity" SortBy="f => (int)f.Severity" Width="90px">
+            <Template Context="f"><Badge Kind="@L.Kind(f.Severity)" Text="@f.Severity.ToString()" /></Template>
+        </Column>
+        @if (ShowTest)
+        {
+            <Column TItem="AuditFinding" Title="Procedure" Value="f => L.Test(f.Test)" />
+        }
+        <Column TItem="AuditFinding" Title="Kind" Value="f => f.Kind" />
+        <Column TItem="AuditFinding" Title="Finding" Value="f => f.Title">
+            <Template Context="f"><span title="@f.Detail">@f.Title</span></Template>
+        </Column>
+        <Column TItem="AuditFinding" Title="Area" Value="f => L.Area(f.Area)" />
+        <Column TItem="AuditFinding" Title="Amount" Numeric SortBy="f => f.Amount ?? Rational.Zero">
+            <Template Context="f"><span class="money">@Ctx.M(f.Amount)</span></Template>
+        </Column>
+        <Column TItem="AuditFinding" Title="Disposition" SortBy="f => (int)f.Disposition" InitialSort="asc">
+            <Template Context="f"><Badge Kind="@L.Kind(f.Disposition)" Text="@L.Of(f.Disposition)" /></Template>
+        </Column>
+    </ChildContent>
+</DataTable>
+
+<Modal Visible="@(_open is not null)" Title="@(_open?.Title ?? "Finding")" Size="lg" OnClose="Close">
+    <ChildContent>
+        @if (_open is { } f)
+        {
+            <dl class="au-kv au-section">
+                <dt>Procedure</dt><dd>@L.Test(f.Test) <span class="muted">(@L.Step(f.Step))</span></dd>
+                <dt>Evidence method</dt><dd>@L.Method(f.Method)</dd>
+                <dt>Kind</dt><dd><span class="mono">@f.Kind</span> <Badge Kind="@L.Kind(f.Severity)" Text="@f.Severity.ToString()" />
+                    @if (f.IsControlDeviation) { <Badge Kind="warning" Text="Control deviation" /> }
+                    @if (f.FromSample) { <Badge Kind="info" Text="Found in a sample (extrapolated)" /> }</dd>
+                <dt>Area</dt><dd>@L.Area(f.Area)</dd>
+                <dt>Detail</dt><dd>@f.Detail</dd>
+                @if (f.Amount is { } amount) { <dt>Monetary effect</dt><dd class="money">@Ctx.M(amount) @Ctx.V.Currency</dd> }
+                <dt>Disposition</dt><dd><Badge Kind="@L.Kind(f.Disposition)" Text="@L.Of(f.Disposition)" />
+                    @if (f.ResolvedBy is not null) { <span class="muted small"> by @f.ResolvedBy, @L.Time(f.ResolvedAt)</span> }</dd>
+                @if (f.Explanation.Length > 0) { <dt>Explanation</dt><dd>@f.Explanation</dd> }
+            </dl>
+            <h3 class="au-h3">Underlying records</h3>
+            @if (!CanResolve) { <FormError Message="@_error" /> }
+            <SourceView TransactionId="f.TransactionId" SplitId="f.SplitId" AccountId="f.AccountId" EntityId="f.EntityId" />
+            @if (CanResolve)
+            {
+                <form class="form" @onsubmit="ResolveOne" @onsubmit:preventDefault novalidate>
+                    <h3 class="au-h3">Auditor's disposition</h3>
+                    <FormError Message="@_error" />
+                    <div class="form-grid">
+                        <FormField Label="Disposition" For="fd-disp" Hint="A misstatement with an amount enters the summary of misstatements at once.">
+                            <select id="fd-disp" class="input input-select" @bind="_disposition">
+                                @foreach (var d in Enum.GetValues<FindingDisposition>()) { <option value="@d">@L.Of(d)</option> }
+                            </select>
+                        </FormField>
+                        <FormField Label="Explanation" For="fd-expl" Required="@(_disposition != FindingDisposition.Open)" Error="@_explError">
+                            <textarea id="fd-expl" class="input" @bind="_explanation" rows="3"></textarea>
+                        </FormField>
+                    </div>
+                    @if (NeedsQuantifying(f))
+                    {
+                        <fieldset class="fieldset">
+                            <legend>Quantify the misstatement</legend>
+                            <p class="muted small">This finding carries no amount. To count as a misstatement it must be entered in the summary of identified misstatements with the amount you determined, or, without an amount, with your assessment of whether it is material by nature.</p>
+                            <div class="form-grid">
+                                <FormField Label="Amount by which the books are misstated" For="fd-qamt" Hint="Leave empty for a misstatement without an amount." Error="@_qError">
+                                    <AmountInput Id="fd-qamt" @bind-Value="_qAmount" Fraction="Ctx.V.Fraction" />
+                                </FormField>
+                                <FormField Label="How the amount was determined" For="fd-qtype">
+                                    <select id="fd-qtype" class="input input-select" @bind="_qType">@foreach (var t in Enum.GetValues<MisstatementType>().Where(t => t != MisstatementType.Projected)) { <option value="@t">@L.Of(t)</option> }</select>
+                                </FormField>
+                                <FormField Label="Classification" For="fd-qclass">
+                                    <select id="fd-qclass" class="input input-select" @bind="_qClass">@foreach (var c in Enum.GetValues<MisstatementClassification>()) { <option value="@c">@L.Of(c)</option> }</select>
+                                </FormField>
+                            </div>
+                            <label class="checkbox"><input type="checkbox" @bind="_qMaterial" /> Material by nature, whatever its amount</label>
+                            <FormField Label="Reasoning on materiality by nature" For="fd-qwhy" Hint="Required when no amount is entered and the item is not marked material by nature.">
+                                <textarea id="fd-qwhy" class="input" rows="2" @bind="_qWhy"></textarea>
+                            </FormField>
+                        </fieldset>
+                    }
+                    else if (_disposition == FindingDisposition.Misstatement && Quantified(f) is { } qm)
+                    {
+                        <p class="muted small">In the summary of identified misstatements: @(qm.Amount.IsZero ? "without an amount" : Ctx.M(qm.Amount) + " " + Ctx.V.Currency), @L.Of(qm.Classification)@(qm.QualitativelyMaterial ? ", material by nature" : ""). Change it in the <a href="@Ctx.Href("misstatements")">summary</a>.</p>
+                    }
+                    <div class="form-actions">
+                        <button type="submit" class="btn btn-primary">Save disposition</button>
+                        <button type="button" class="btn" @onclick="() => _contravention = !_contravention">Raise suspected contravention...</button>
+                    </div>
+                </form>
+                @if (_contravention)
+                {
+                    <form class="form mt-2" @onsubmit="RaiseContravention" @onsubmit:preventDefault novalidate>
+                        <div class="form-grid">
+                            <FormField Label="Suspected contravention" For="fd-cdesc" Required><input id="fd-cdesc" class="input" @bind="_cDescription" /></FormField>
+                            <FormField Label="Law or regulation" For="fd-claw"><input id="fd-claw" class="input" @bind="_cLaw" /></FormField>
+                        </div>
+                        <div class="form-actions"><button type="submit" class="btn">Add to the contraventions register</button></div>
+                    </form>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_open is { } of && Ctx.StepOpen(of.Step) && (of.TransactionId ?? of.SplitId ?? of.AccountId ?? of.EntityId) is not null)
+        {
+            <button type="button" class="btn" @onclick="RecordEvidence" title="@($"Adds an evidence item that links these records to the working paper of step {(int)of.Step}")"><Icon Name="plus" /> Record as evidence</button>
+        }
+        <span class="spacer"></span>
+        <button type="button" class="btn" @onclick="Close">Close</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_bulk" Title="@($"Resolve {_selected.Count} finding(s)")" OnClose="() => _bulk = false">
+    <ChildContent>
+        <form id="fd-bulk" class="form" @onsubmit="ResolveBulk" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_error" />
+            <FormField Label="Disposition" For="fb-disp">
+                <select id="fb-disp" class="input input-select" @bind="_disposition">
+                    @foreach (var d in Enum.GetValues<FindingDisposition>()) { <option value="@d">@L.Of(d)</option> }
+                </select>
+            </FormField>
+            <FormField Label="Explanation (applied to every selected finding)" For="fb-expl" Required="@(_disposition != FindingDisposition.Open)" Error="@_explError">
+                <textarea id="fb-expl" class="input" @bind="_explanation" rows="3"></textarea>
+            </FormField>
+            @if (_disposition == FindingDisposition.Misstatement && _selected.Count(f => L.IsSubstantive(f) && f.Amount is not { IsZero: false } && Quantified(f) is null) is > 0 and var unquantified)
+            {
+                <div class="alert alert-warning" role="status">@unquantified of the selected finding(s) carry no amount. A misstatement must be quantified or assessed by nature: resolve those one by one (open the finding), where the amount and the assessment can be entered.</div>
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _bulk = false">Cancel</button>
+        <button type="submit" form="fd-bulk" class="btn btn-primary">Resolve</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<AuditFinding> Items { get; set; } = Array.Empty<AuditFinding>();
+    [Parameter] public bool ShowTest { get; set; } = true;
+    [Parameter] public string Caption { get; set; } = "Findings";
+    [Parameter] public string EmptyText { get; set; } = "No findings.";
+    [Parameter] public int PageSize { get; set; } = 25;
+    [Parameter] public RenderFragment? Toolbar { get; set; }
+
+    private IReadOnlyCollection<AuditFinding> _selected = Array.Empty<AuditFinding>();
+    private AuditFinding? _open;
+    private bool _bulk, _contravention;
+    private FindingDisposition _disposition = FindingDisposition.Explained;
+    private string _explanation = "", _cDescription = "", _cLaw = "";
+    private string? _error, _explError, _qError;
+    // quantification of a finding without an amount that is dispositioned as a misstatement
+    private Rational? _qAmount;
+    private MisstatementType _qType = MisstatementType.Factual;
+    private MisstatementClassification _qClass = MisstatementClassification.Error;
+    private bool _qMaterial;
+    private string _qWhy = "";
+    private long _version = -1;
+
+    // dispositions can change until the conclusion is signed off
+    private bool CanResolve => Ctx.CanEdit && Ctx.E.Step(AuditStepId.AccumulateEvidenceAndFormOverallConclusion).Status != StepStatus.Completed;
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version) return;
+        _version = Ctx.V.Version;
+        _selected = Array.Empty<AuditFinding>();
+        if (_open is not null) _open = Ctx.E.Findings.FirstOrDefault(f => f.Id == _open.Id);
+    }
+
+    private static string Search(AuditFinding f) => $"{f.Kind} {f.Title} {f.Detail} {L.Test(f.Test)} {L.Area(f.Area)} {f.Disposition} {f.Severity}";
+
+    /// <summary>The misstatement already entered for this finding, if any.</summary>
+    private Misstatement? Quantified(AuditFinding f) => Ctx.E.Misstatements.FirstOrDefault(m => m.SourceFindingId == f.Id);
+
+    /// <summary>The chosen disposition is "misstatement" but the finding has no amount and nothing stands for it in the summary yet.</summary>
+    private bool NeedsQuantifying(AuditFinding f) =>
+        _disposition == FindingDisposition.Misstatement && L.IsSubstantive(f) && f.Amount is not { IsZero: false } && Quantified(f) is null;
+
+    private void Open(AuditFinding f)
+    {
+        _open = f; _error = _explError = _qError = null; _contravention = false;
+        _qAmount = null; _qType = MisstatementType.Factual; _qClass = MisstatementClassification.Error; _qMaterial = false; _qWhy = "";
+        _disposition = f.Disposition == FindingDisposition.Open ? FindingDisposition.Explained : f.Disposition;
+        _explanation = f.Explanation; _cDescription = f.Title; _cLaw = "";
+    }
+
+    private void Close() => _open = null;
+
+    private void OpenBulk() { _bulk = true; _error = _explError = null; _disposition = FindingDisposition.Explained; _explanation = ""; }
+
+    private bool Validate()
+    {
+        _explError = _disposition != FindingDisposition.Open && string.IsNullOrWhiteSpace(_explanation) ? "Enter an explanation." : null;
+        return _explError is null;
+    }
+
+    private void ResolveOne()
+    {
+        if (_open is null || !Validate()) return;
+        var f = _open;
+        var id = f.Id;
+        var (disposition, explanation) = (_disposition, _explanation.Trim());
+        Misstatement? quantified = null;
+        _qError = null;
+        if (NeedsQuantifying(f))
+        {
+            var amount = _qAmount ?? Rational.Zero;
+            if (amount.IsZero && !_qMaterial && string.IsNullOrWhiteSpace(_qWhy))
+            { _qError = "Enter the amount, or mark the item as material by nature, or give your reasoning why it is not."; return; }
+            string description = f.Detail.Length > 0 ? $"{f.Title}: {f.Detail}" : f.Title;
+            quantified = new Misstatement
+            {
+                Description = description, Type = _qType, Classification = _qClass, Area = f.Area, AccountId = f.AccountId, Amount = amount,
+                QualitativelyMaterial = _qMaterial, QualitativeAssessment = _qWhy.Trim(), SourceFindingId = f.Id, SourceTest = f.Test,
+            };
+        }
+        bool ok = Ctx.Act((a, e) =>
+        {
+            a.ResolveFinding(e, id, disposition, explanation);
+            // the engine keeps a misstatement that carries the finding's id for as long as the finding stays a misstatement
+            if (quantified is not null && e.Misstatements.All(m => m.SourceFindingId != id)) a.AddMisstatement(e, quantified);
+        }, quantified is null ? "Disposition saved." : "Disposition saved; the misstatement was entered in the summary.");
+        if (ok) _open = null;
+        else _error = Ctx.Error;
+    }
+
+    private void ResolveBulk()
+    {
+        if (!Validate()) return;
+        var ids = _selected.Select(f => f.Id).ToList();
+        var (disposition, explanation) = (_disposition, _explanation.Trim());
+        if (Ctx.Act((a, e) => { foreach (var id in ids) a.ResolveFinding(e, id, disposition, explanation); }, $"{ids.Count} finding(s) resolved.")) _bulk = false;
+        else _error = Ctx.Error;
+    }
+
+    /// <summary>Adds the finding's source records as an evidence item to the working paper of the finding's step.</summary>
+    private void RecordEvidence()
+    {
+        if (_open is not { } f) return;
+        var item = new EvidenceItem { Method = f.Method, Description = $"Source records of the finding examined: {f.Title}" };
+        if (f.TransactionId is { } t) item.TransactionIds.Add(t);
+        if (f.SplitId is { } sp) item.SplitIds.Add(sp);
+        if (f.AccountId is { } acc) item.AccountIds.Add(acc);
+        if (f.EntityId is { } en) item.EntityIds.Add(en);
+        var step = f.Step;
+        _error = Ctx.Act((a, e) => a.AddEvidence(e, step, item), $"Recorded as evidence in the working paper of step {(int)step}.") ? null : Ctx.Error;
+    }
+
+    private void RaiseContravention()
+    {
+        if (_open is null || string.IsNullOrWhiteSpace(_cDescription)) { _error = "Describe the suspected contravention."; return; }
+        var id = _open.Id;
+        var (description, law) = (_cDescription.Trim(), _cLaw.Trim());
+        if (Ctx.Act((a, e) => a.AddSuspectedContravention(e, description, law, id), "Added to the contraventions register.")) _contravention = false;
+        else _error = Ctx.Error;
+    }
+}

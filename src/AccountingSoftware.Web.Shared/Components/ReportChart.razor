@@ -1,0 +1,34 @@
+@* Renders a chart of the Reports module (ChartData) with the matching SVG chart component. *@
+@if (Chart is not null)
+{
+    var categories = ChartMath.Categories(Chart);
+    var series = ChartMath.Series(Chart);
+    switch (Chart.Kind)
+    {
+        case ChartKind.Line:
+            <LineChart Title="@Chart.Title" Categories="categories" Series="series" Height="Height" />
+            break;
+        case ChartKind.Pie:
+            <PieChart Title="@Chart.Title" Slices="@PieSlices(categories, series)" />
+            break;
+        case ChartKind.StackedBar:
+            <BarChart Title="@Chart.Title" Categories="categories" Series="series" Stacked="true" Height="Height" />
+            break;
+        default:
+            <BarChart Title="@Chart.Title" Categories="categories" Series="series" Height="Height" />
+            break;
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public ChartData? Chart { get; set; }
+    [Parameter] public int Height { get; set; } = 260;
+
+    // a pie is either one series over the categories or one single-valued series per slice
+    private static IReadOnlyList<PieSlice> PieSlices(IReadOnlyList<string> categories, IReadOnlyList<ChartSeriesModel> series)
+    {
+        if (series.Count == 1 && categories.Count > 0)
+            return categories.Select((c, i) => new PieSlice(c, i < series[0].Values.Count ? series[0].Values[i] : 0)).ToList();
+        return series.Select(s => new PieSlice(s.Name, s.Values.Sum())).ToList();
+    }
+}

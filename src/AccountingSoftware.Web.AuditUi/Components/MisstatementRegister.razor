@@ -1,0 +1,215 @@
+@* Summary of identified misstatements: the register with add, assess (classification, cause, material by nature),
+   corrected by management and remove, plus the comparison with materiality. *@
+@{
+    var s = Ctx.V.Summary;
+    double mat = (s.Materiality ?? Rational.Zero).ToDouble(), total = s.UncorrectedTotal.ToDouble();
+    int width = (int)Math.Min(100, mat <= 0 ? (total > 0 ? 100 : 0) : total / mat * 100);
+}
+<div class="grid grid-4 au-section">
+    <div class="tile"><div class="tile-label">Uncorrected misstatements</div><div class="tile-value">@Ctx.M(s.UncorrectedTotal)</div>
+        <div class="tile-note">factual @Ctx.M(s.UncorrectedFactual), judgemental @Ctx.M(s.UncorrectedJudgemental), projected @Ctx.M(s.UncorrectedProjected)</div></div>
+    <div class="tile"><div class="tile-label">Overall materiality</div><div class="tile-value">@(s.Materiality is { } m ? Ctx.M(m) : "not set")</div>
+        <div class="tile-note">performance @Ctx.M(s.PerformanceMateriality), clearly trivial below @Ctx.M(s.ClearlyTrivialThreshold)</div></div>
+    <div class="tile"><div class="tile-label">Largest uncorrected</div><div class="tile-value">@Ctx.M(s.LargestUncorrected)</div><div class="tile-note">corrected by management: @Ctx.M(s.CorrectedTotal)</div></div>
+    <div class="tile"><div class="tile-label">Conclusion</div>
+        <div class="tile-value"><Badge Kind="@(s.Material ? "danger" : s.AggregateExceedsPerformanceMateriality ? "warning" : "success")" Text="@(s.Material ? "Material" : s.AggregateExceedsPerformanceMateriality ? "Above performance materiality" : "Not material")" /></div>
+        <div class="tile-note">@string.Join("; ", Reasons(s))</div></div>
+</div>
+<div class="au-section">
+    <div class="au-meter @(s.AggregateMaterial ? "over" : "")" role="img" aria-label="@($"Uncorrected misstatements {Ctx.M(s.UncorrectedTotal)} against materiality {Ctx.M(s.Materiality)}")"><span style="width:@(width)%"></span></div>
+    <p class="muted small mb-0">Uncorrected misstatements as a share of overall materiality. @s.ClearlyTrivialCount clearly trivial item(s) are not accumulated; @s.NonMonetaryCount item(s) without an amount@(s.UnassessedNonMonetaryCount > 0 ? $", {s.UnassessedNonMonetaryCount} of them not yet assessed" : "").</p>
+</div>
+@if (s.ByArea.Count > 0)
+{
+    <div class="table-wrap au-section">
+        <table class="table table-dense">
+            <caption class="sr-only">Uncorrected misstatements per area</caption>
+            <thead><tr><th scope="col">Area</th><th scope="col" class="num">Uncorrected</th><th scope="col" class="num">% of materiality</th></tr></thead>
+            <tbody>
+                @foreach (var kv in s.ByArea.OrderByDescending(k => k.Value))
+                {
+                    <tr><th scope="row">@L.Area(kv.Key)</th><td class="num money">@Ctx.M(kv.Value)</td><td class="num">@(s.Materiality is { IsPositive: true } mm ? L.Pct(kv.Value / mm) : "")</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+<FormError Message="@_error" />
+<DataTable TItem="Misstatement" Items="Ctx.E.Misstatements" PageSize="25" Caption="Summary of identified misstatements" Key="m => m.Id" OnRowClick="Open"
+           SearchText="@(m => m.Description + " " + L.Area(m.Area))" EmptyText="No misstatements identified.">
+    <Toolbar>
+        @if (Ctx.CanEdit)
+        {
+            int pending = Ctx.E.Findings.Count(L.IsOpenMonetaryException);
+            if (pending > 0)
+            {
+                <button type="button" class="btn btn-sm" @onclick="() => _confirmAccumulate = true"
+                        title="Dispositions every open finding of a substantive procedure that has an amount as a misstatement, then brings the summary and the sample projections up to date. Asks for confirmation.">
+                    Treat @pending open finding(s) with an amount as misstatements...</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-sm" @onclick="Accumulate"
+                        title="Brings the summary in line with the findings dispositioned as misstatements and recomputes the sample projections. No finding is waiting to be dispositioned.">Update from findings</button>
+            }
+            <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Add misstatement</button>
+        }
+    </Toolbar>
+    <ChildContent>
+        <Column TItem="Misstatement" Title="Area" Value="m => L.Area(m.Area)" />
+        <Column TItem="Misstatement" Title="Description" Value="m => m.Description" />
+        <Column TItem="Misstatement" Title="Type" Value="m => L.Of(m.Type)" />
+        <Column TItem="Misstatement" Title="Classification" Value="m => L.Of(m.Classification)" />
+        <Column TItem="Misstatement" Title="Cause" SortBy="m => (int)m.Cause"><Template Context="m"><Badge Kind="@(m.Cause == MisstatementCause.Fraud ? "danger" : "neutral")" Text="@L.Of(m.Cause)" /></Template></Column>
+        <Column TItem="Misstatement" Title="Amount" Numeric SortBy="m => m.Amount.Abs()"><Template Context="m">@(m.Amount.IsZero ? "no amount" : Ctx.M(m.Amount))</Template></Column>
+        <Column TItem="Misstatement" Title="Status" SortBy="@(m => m.Corrected ? 1 : 0)">
+            <Template Context="m">
+                <Badge Kind="@(m.Corrected ? "success" : "warning")" Text="@(m.Corrected ? "Corrected" : "Uncorrected")" />
+                @if (m.QualitativelyMaterial) { <Badge Kind="danger" Text="Material by nature" /> }
+                else if (!m.Amount.IsZero && m.Amount.Abs() <= s.ClearlyTrivialThreshold) { <Badge Kind="neutral" Text="Clearly trivial" /> }
+            </Template>
+        </Column>
+        <Column TItem="Misstatement" Title="Source" Value="@(m => m.SourceTest is { } t ? L.Test(t) : m.SourceFindingId is not null ? "Finding" : "Auditor")" />
+    </ChildContent>
+</DataTable>
+
+<Modal Visible="@(_d is not null)" Title="@(_id is null ? "Add misstatement" : "Misstatement")" Size="lg" OnClose="() => _d = null" CloseOnBackdrop="false">
+    <ChildContent>
+        @if (_d is { } d)
+        {
+            <FormError Message="@_dlgError" />
+            <form id="mr-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+                @if (_id is null)
+                {
+                    <FormField Label="Description" For="mr-desc" Required Error="@_descError"><textarea id="mr-desc" class="input" rows="2" @bind="d.Description"></textarea></FormField>
+                    <div class="form-grid">
+                        <FormField Label="Area" For="mr-area"><select id="mr-area" class="input input-select" @bind="d.Area">@foreach (var a in Enum.GetValues<AccountArea>()) { <option value="@a">@L.Area(a)</option> }</select></FormField>
+                        <FormField Label="Account" For="mr-acct"><AccountPicker Id="mr-acct" @bind-Value="_account" AllowPlaceholder /></FormField>
+                        <FormField Label="How the amount was determined" For="mr-type"><select id="mr-type" class="input input-select" @bind="d.Type">@foreach (var t in Enum.GetValues<MisstatementType>()) { <option value="@t">@L.Of(t)</option> }</select></FormField>
+                        <FormField Label="Amount by which the books are misstated" For="mr-amt" Hint="Leave empty for an omitted disclosure or an accounting policy without an amount."><AmountInput Id="mr-amt" @bind-Value="_amount" Fraction="Ctx.V.Fraction" /></FormField>
+                    </div>
+                    <label class="checkbox"><input type="checkbox" @bind="d.Corrected" /> Corrected by management</label>
+                }
+                else
+                {
+                    <dl class="au-kv au-section">
+                        <dt>Description</dt><dd>@d.Description</dd>
+                        <dt>Area</dt><dd>@L.Area(d.Area)@(d.AccountId is not null ? ", " + Ctx.AccountName(d.AccountId) : "")</dd>
+                        <dt>Amount</dt><dd class="money">@(d.Amount.IsZero ? "no amount" : Ctx.M(d.Amount)) (@L.Of(d.Type))</dd>
+                        <dt>Identified</dt><dd>@Ctx.UserLabel(d.IdentifiedBy), @Money.DateTime(d.IdentifiedAt)@(d.SourceTest is { } st ? ", from " + L.Test(st) : "")</dd>
+                    </dl>
+                }
+                <fieldset class="fieldset" disabled="@(!Ctx.CanEdit)">
+                    <legend>Assessment</legend>
+                    <div class="form-grid">
+                        <FormField Label="Classification" For="mr-class"><select id="mr-class" class="input input-select" @bind="d.Classification">@foreach (var c in Enum.GetValues<MisstatementClassification>()) { <option value="@c">@L.Of(c)</option> }</select></FormField>
+                        <FormField Label="Cause" For="mr-cause"><select id="mr-cause" class="input input-select" @bind="d.Cause">@foreach (var c in Enum.GetValues<MisstatementCause>()) { <option value="@c">@L.Of(c)</option> }</select></FormField>
+                    </div>
+                    <label class="checkbox"><input type="checkbox" @bind="d.QualitativelyMaterial" /> Material by nature, whatever its amount</label>
+                    <FormField Label="Reasoning on materiality by nature" For="mr-qual" Hint="Required for an item without an amount that is not marked material by nature."><textarea id="mr-qual" class="input" rows="2" @bind="d.QualitativeAssessment"></textarea></FormField>
+                </fieldset>
+                @if (d.Cause == MisstatementCause.Fraud)
+                {
+                    <div class="alert alert-warning" role="status">A misstatement due to fraud may be a suspected contravention: consider recording it in the <a href="@Ctx.Href("registers")">register of suspected contraventions</a>.</div>
+                }
+            </form>
+        }
+    </ChildContent>
+    <Footer>
+        @if (_id is { } id && Ctx.CanEdit)
+        {
+            <button type="button" class="btn btn-danger" @onclick="() => _confirmRemove = true">Remove</button>
+            <button type="button" class="btn" @onclick="() => ToggleCorrected(id)">@(_d?.Corrected == true ? "Mark as uncorrected" : "Mark as corrected by management")</button>
+        }
+        <span class="spacer"></span>
+        <button type="button" class="btn" @onclick="() => _d = null">@(Ctx.CanEdit ? "Cancel" : "Close")</button>
+        @if (Ctx.CanEdit) { <button type="submit" form="mr-form" class="btn btn-primary">@(_id is null ? "Add" : "Save assessment")</button> }
+    </Footer>
+</Modal>
+<ConfirmDialog Visible="_confirmAccumulate" Title="Treat open findings as misstatements" ConfirmText="Disposition as misstatements" Danger
+               OnConfirm="Accumulate" OnCancel="() => _confirmAccumulate = false"
+               Message="@AccumulateMessage()" />
+<ConfirmDialog Visible="_confirmRemove" Title="Remove the misstatement" Message="Remove this misstatement from the summary? Use this only for an item entered in error." ConfirmText="Remove" Danger
+               OnConfirm="Remove" OnCancel="() => _confirmRemove = false" />
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+
+    private Misstatement? _d;
+    private Guid? _id, _account;
+    private Rational? _amount;
+    private bool _confirmRemove, _confirmAccumulate;
+    private string? _error, _dlgError, _descError;
+
+    private static IEnumerable<string> Reasons(MisstatementSummary s)
+    {
+        if (s.AnyIndividuallyMaterial) yield return "an item is individually material";
+        if (s.AggregateMaterial) yield return "the aggregate exceeds materiality";
+        if (s.AnyQualitativelyMaterial) yield return "an item is material by nature";
+        if (!s.Material) yield return s.AggregateExceedsPerformanceMateriality ? "aggregate above performance materiality" : "below materiality";
+    }
+
+    private bool Act(Action<AuditService, AuditEngagement> work, string success, out string? error)
+    {
+        bool ok = Ctx.Act(work, success);
+        error = ok ? null : Ctx.Error;
+        return ok;
+    }
+
+    private string AccumulateMessage()
+    {
+        var open = Ctx.E.Findings.Where(L.IsOpenMonetaryException).ToList();
+        var total = open.Aggregate(Rational.Zero, (sum, f) => sum + f.Amount!.Value.Abs());
+        return $"{open.Count} finding(s) of substantive procedures with an amount, {Ctx.M(total)} {Ctx.V.Currency} in total, have not been judged yet. "
+             + $"Continuing dispositions every one of them as a misstatement under your name ({Ctx.UserName}), enters them in the summary of identified misstatements and recomputes the sample projections. "
+             + "This can change the recommended opinion. To judge the findings one by one, cancel and use the findings register instead.";
+    }
+
+    private void Accumulate()
+    {
+        _confirmAccumulate = false;
+        Act((a, e) => a.AccumulateMisstatements(e), "Summary of identified misstatements updated.", out _error);
+    }
+
+    private void New() { _id = null; _account = null; _amount = null; _dlgError = _descError = null; _d = new Misstatement { Area = AccountArea.None }; }
+
+    private void Open(Misstatement m)
+    {
+        _id = m.Id; _dlgError = _descError = null;
+        _d = new Misstatement { Description = m.Description, Area = m.Area, AccountId = m.AccountId, Amount = m.Amount, Type = m.Type, Classification = m.Classification, Cause = m.Cause,
+            Corrected = m.Corrected, QualitativelyMaterial = m.QualitativelyMaterial, QualitativeAssessment = m.QualitativeAssessment, IdentifiedBy = m.IdentifiedBy, IdentifiedAt = m.IdentifiedAt, SourceTest = m.SourceTest };
+    }
+
+    private void Save()
+    {
+        if (_d is not { } d) return;
+        bool ok;
+        if (_id is { } id)
+        {
+            var (c, q, why, cause) = (d.Classification, d.QualitativelyMaterial, d.QualitativeAssessment.Trim(), d.Cause);
+            ok = Act((a, e) => a.AssessMisstatement(e, id, c, q, why, cause), "Assessment saved.", out _dlgError);
+        }
+        else
+        {
+            _descError = string.IsNullOrWhiteSpace(d.Description) ? "Describe the misstatement." : null;
+            if (_descError is not null) return;
+            var m = new Misstatement { Description = d.Description.Trim(), Area = d.Area, AccountId = _account, Amount = _amount ?? Rational.Zero, Type = d.Type, Classification = d.Classification,
+                Cause = d.Cause, Corrected = d.Corrected, QualitativelyMaterial = d.QualitativelyMaterial, QualitativeAssessment = d.QualitativeAssessment.Trim() };
+            ok = Act((a, e) => a.AddMisstatement(e, m), "Misstatement added.", out _dlgError);
+        }
+        if (ok) _d = null;
+    }
+
+    private void ToggleCorrected(Guid id)
+    {
+        bool corrected = _d?.Corrected != true;
+        if (Act((a, e) => a.SetMisstatementCorrected(e, id, corrected), corrected ? "Marked as corrected." : "Marked as uncorrected.", out _dlgError)) _d = null;
+    }
+
+    private void Remove()
+    {
+        _confirmRemove = false;
+        if (_id is not { } id) return;
+        if (Act((a, e) => a.RemoveMisstatement(e, id), "Misstatement removed.", out _dlgError)) _d = null;
+    }
+}

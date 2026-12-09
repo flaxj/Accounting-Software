@@ -1,0 +1,107 @@
+@page "/business/due"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Bills due</PageTitle>
+<BizStyles />
+<PageHeader Title="Bills due" Subtitle="Posted, unpaid documents that are due or fall due soon"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Bills due") })">
+    <Actions>
+        <a class="btn" href="@(Biz.Prefix + "/company")"><Icon Name="settings" /> Reminder preferences</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <div class="biz-filter">
+        <FormField Label="Look ahead (days)" For="due-days" Error="@_daysError">
+            <input id="due-days" class="input input-amount" type="number" min="0" max="3650" step="1" value="@Biz.Int(_days)" @onchange="DaysChanged" />
+        </FormField>
+        <p class="muted small">Reminder at start-up: <strong>@(_notify ? "on" : "off")</strong>, @Biz.Int(_defaultDays) days in advance (book preference).</p>
+    </div>
+
+    <Tabs @bind-Active="_tab" AriaLabel="Documents due">
+        <Tab Id="payable" Title="Bills and vouchers to pay" Badge="@Biz.Int(_payable.Count)">
+            @Table(_payable, "Bills and vouchers due", "No bill or voucher is due within this window.", "Pay")
+        </Tab>
+        <Tab Id="receivable" Title="Invoices to collect" Badge="@Biz.Int(_receivable.Count)">
+            @Table(_receivable, "Invoices due", "No invoice is due within this window.", "Receive")
+        </Tab>
+    </Tabs>
+</RequireBook>
+
+<PaymentDialog Visible="_payId is not null" InvoiceId="_payId" OnClose="() => _payId = null" OnDone="Load" />
+
+@code {
+    private sealed record Row(DocRow Doc, int DaysLeft);
+
+    private List<Row> _payable = new(), _receivable = new();
+    private string? _tab = "payable";
+    private int _days = 7, _defaultDays = 7;
+    private bool _notify, _daysSet;
+    private string? _daysError;
+    private Guid? _payId;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    private RenderFragment Table(List<Row> rows, string caption, string empty, string action) => __builder =>
+    {
+        <DataTable TItem="Row" Items="rows" PageSize="50" Caption="@caption" SearchText="@(r => r.Doc.Number + " " + r.Doc.OwnerName)" EmptyText="@empty"
+                   OnRowClick="r => Nav.NavigateTo(Biz.DocUrl(r.Doc.Id))" Key="r => r.Doc.Id">
+            <Column TItem="Row" Title="Due" Value="r => Money.Date(r.Doc.Due)" InitialSort="asc" Width="7.5em" />
+            <Column TItem="Row" Title="When" SortBy="r => r.DaysLeft" Width="10em">
+                <Template Context="r">
+                    @if (r.DaysLeft < 0) { <Badge Kind="danger" Text="@(Biz.Int(-r.DaysLeft) + " days overdue")" /> }
+                    else if (r.DaysLeft == 0) { <Badge Kind="warning" Text="Due today" /> }
+                    else { <Badge Kind="info" Text="@("In " + Biz.Int(r.DaysLeft) + " days")" /> }
+                </Template>
+            </Column>
+            <Column TItem="Row" Title="Number" Value="r => r.Doc.Number">
+                <Template Context="r"><a href="@Biz.DocUrl(r.Doc.Id)" @onclick:stopPropagation>@r.Doc.Number</a></Template>
+            </Column>
+            <Column TItem="Row" Title="Type" Value="r => r.Doc.Type" />
+            <Column TItem="Row" Title="Owner" Value="r => r.Doc.OwnerName">
+                <Template Context="r"><a href="@Biz.OwnerUrl(r.Doc.OwnerKey)" @onclick:stopPropagation>@r.Doc.OwnerName</a></Template>
+            </Column>
+            <Column TItem="Row" Title="Posted" Value="r => Money.Date(r.Doc.Posted)" Width="7.5em" />
+            <Column TItem="Row" Title="Total" Numeric SortBy="r => r.Doc.Total"><Template Context="r"><MoneyText Value="r.Doc.Total" Commodity="r.Doc.Currency" /></Template></Column>
+            <Column TItem="Row" Title="Open" Numeric SortBy="r => r.Doc.AmountDue">
+                <Template Context="r"><MoneyText Value="r.Doc.AmountDue" Commodity="r.Doc.Currency" ShowCommodity /></Template>
+            </Column>
+            <Column TItem="Row" Title="Actions" Sortable="false" Width="7em">
+                <Template Context="r">
+                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => _payId = r.Doc.Id" @onclick:stopPropagation>@action</button>
+                </Template>
+            </Column>
+        </DataTable>
+    };
+
+    protected override void OnBookChanged() => Load();
+
+    private void DaysChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int days) && days is >= 0 and <= 3650)
+        {
+            _days = days; _daysSet = true; _daysError = null;
+            Load();
+        }
+        else _daysError = "Enter a number of days from 0 to 3650.";
+    }
+
+    private void Load() => ReadOr(false, book =>
+    {
+        var biz = book.Business();
+        var today = book.Clock.Today();
+        _notify = biz.Options.NotifyWhenDue;
+        _defaultDays = biz.Options.DueDaysInAdvance;
+        if (!_daysSet) _days = Math.Clamp(_defaultDays, 0, 3650);
+        List<Row> Rows(bool receivables) => biz.GetDocumentsDue(receivables, _days).Select(i =>
+        {
+            var doc = Biz.Row(biz, i, today);
+            return new Row(doc, doc.Due is { } d ? d.DayNumber - today.DayNumber : 0);
+        }).ToList();
+        _payable = Rows(false);
+        _receivable = Rows(true);
+        return true;
+    });
+}

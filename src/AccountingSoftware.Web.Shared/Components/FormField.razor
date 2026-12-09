@@ -1,0 +1,24 @@
+@* Label + control + hint + validation message. Put the control (with id = For) as child content. *@
+<div class="field @(Error is not null ? "has-error" : "") @Class">
+    <label for="@For">@Label@if (Required) {<span class="required" aria-hidden="true"> *</span>}</label>
+    <div class="field-control">@ChildContent</div>
+    @if (!string.IsNullOrEmpty(Error))
+    {
+        <p class="field-error" id="@(For)-error" role="alert">@Error</p>
+    }
+    else if (!string.IsNullOrEmpty(Hint))
+    {
+        <p class="field-hint" id="@(For)-hint">@Hint</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    /// <summary>The id of the control inside, so the label is associated with it.</summary>
+    [Parameter, EditorRequired] public string For { get; set; } = "";
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? Hint { get; set; }
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

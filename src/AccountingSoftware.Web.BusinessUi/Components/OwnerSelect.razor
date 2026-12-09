@@ -1,0 +1,48 @@
+@* Select over customers, vendors, employees and jobs. The parent supplies the options (read inside a gate). *@
+<select id="@Id" class="input input-select @Class" value="@(Value ?? "")" disabled="@Disabled" aria-label="@AriaLabel" @onchange="OnChange">
+    @if (AllowEmpty)
+    {
+        <option value="">@EmptyText</option>
+    }
+    @foreach (var group in Options.GroupBy(o => o.Type))
+    {
+        if (_multi)
+        {
+            <optgroup label="@Biz.TypePlural(group.Key)">
+                @foreach (var o in group)
+                {
+                    <option value="@o.Key">@o.Label</option>
+                }
+            </optgroup>
+        }
+        else
+        {
+            foreach (var o in group)
+            {
+                <option value="@o.Key">@o.Label</option>
+            }
+        }
+    }
+</select>
+
+@code {
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<OwnerOption> Options { get; set; } = Array.Empty<OwnerOption>();
+    [Parameter] public bool AllowEmpty { get; set; } = true;
+    [Parameter] public string EmptyText { get; set; } = "(choose)";
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private bool _multi;
+
+    protected override void OnParametersSet() => _multi = Options.Select(o => o.Type).Distinct().Count() > 1;
+
+    private Task OnChange(ChangeEventArgs e)
+    {
+        string? v = e.Value?.ToString();
+        return ValueChanged.InvokeAsync(string.IsNullOrEmpty(v) ? null : v);
+    }
+}

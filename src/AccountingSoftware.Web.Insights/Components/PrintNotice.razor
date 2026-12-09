@@ -1,0 +1,12 @@
+@* Printed (never shown on screen) above a paged table: the paper holds only the rows visible on screen. *@
+@if (Count > PageSize)
+{
+    <p class="print-only"><strong>Incomplete print:</strong> only the rows visible on screen are printed (@Count.ToString("#,0", CultureInfo.InvariantCulture) in total). Choose more rows per page below the table before printing, or use the CSV download for the complete list.</p>
+}
+
+@code {
+    /// <summary>Number of rows of the table.</summary>
+    [Parameter, EditorRequired] public int Count { get; set; }
+    /// <summary>The table's initial page size.</summary>
+    [Parameter] public int PageSize { get; set; } = 50;
+}

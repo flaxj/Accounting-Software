@@ -1,0 +1,511 @@
+@page "/banking/budgets/{Id:guid}"
+@inherits BankingPage
+
+<PageTitle>@(_name.Length > 0 ? _name : "Budget")</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="@(_name.Length > 0 ? _name : "Budget")" Subtitle="@_subtitle"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Budgets", AreaNav.Budgets), new Crumb("Edit") })">
+    <Actions>
+        <a class="btn" href="@($"{AreaNav.Budgets}/{Id}/report")"><Icon Name="chart" /> Budget vs actual</a>
+        <button type="button" class="btn" disabled="@(!CanEdit || _missing)" @onclick="OpenOptions"><Icon Name="settings" /> Options</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (_missing)
+    {
+        <EmptyState Icon="warning" Title="Not found" Text="This budget does not exist (any more).">
+            <a class="btn" href="@AreaNav.Budgets">Back to the budgets</a>
+        </EmptyState>
+    }
+    else
+    {
+        @if (ReadOnlyReason is not null)
+        {
+            <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+        }
+        <FormError Message="@Error" />
+
+        <div class="grid grid-4 mb-2">
+            <div class="tile"><p class="tile-label">Income</p><p class="tile-value">@_totalIncome</p><p class="tile-note">all periods</p></div>
+            <div class="tile"><p class="tile-label">Expenses</p><p class="tile-value">@_totalExpenses</p><p class="tile-note">all periods</p></div>
+            <div class="tile"><p class="tile-label">Transfers</p><p class="tile-value">@_totalTransfer</p><p class="tile-note">into assets and off liabilities</p></div>
+            <div class="tile"><p class="tile-label">Remaining to budget</p><p class="tile-value">@_totalRemaining</p><p class="tile-note">income less expenses and transfers</p></div>
+        </div>
+
+        <div class="bk-toolbar">
+            <div class="field">
+                <label for="bg-view">Accounts</label>
+                <select id="bg-view" class="input" value="@_view" @onchange="e => { _view = e.Value?.ToString() ?? string.Empty; _rowPage = 0; Load(); }">
+                    <option value="ie">Income and expenses</option>
+                    <option value="all">All accounts</option>
+                    <option value="set">Only accounts with amounts</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="bg-filter">Filter</label>
+                <input id="bg-filter" class="input" placeholder="Account name..." value="@_filter" @onchange="e => { _filter = e.Value?.ToString() ?? string.Empty; _rowPage = 0; Load(); }" />
+            </div>
+            <button type="button" class="btn" disabled="@(!CanEdit || _selected.Count == 0)" @onclick="OpenEstimate">Estimate from history</button>
+            <button type="button" class="btn" disabled="@(!CanEdit || _selected.Count == 0)" @onclick="OpenBulk">All periods...</button>
+            <span class="muted">@Bk.Int(_selected.Count) account(s) ticked</span>
+            <span class="spacer"></span>
+            @if (_numPeriods > Columns)
+            {
+                <button type="button" class="btn btn-sm" disabled="@(_colStart == 0)" @onclick="() => MoveColumns(-Columns)">&lsaquo; Earlier periods</button>
+                <button type="button" class="btn btn-sm" disabled="@(_colStart + Columns >= _numPeriods)" @onclick="() => MoveColumns(Columns)">Later periods &rsaquo;</button>
+            }
+        </div>
+        <p class="muted small mt-0">Click a cell (or press Enter on it) to type an amount; Enter saves, Escape cancels, an empty amount clears the cell. Grey figures are rolled up from sub-accounts; a dot marks a note.</p>
+
+        <div class="bk-grid-wrap">
+            <table class="bk-grid">
+                <caption class="sr-only">Budget amounts per account and period</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" class="bk-first">
+                            <label class="checkbox"><input type="checkbox" checked="@(_rows.Count > 0 && _rows.All(r => _selected.Contains(r.Id)))" @onchange="e => TickVisible(e.Value is true)" aria-label="Tick all shown accounts" /> Account</label>
+                        </th>
+                        @foreach (var p in _periods)
+                        {
+                            <th scope="col" class="@(p.Current ? "bk-current" : null)">@Bk.Int(p.Index + 1)<small>@Money.Date(p.Start)</small></th>
+                        }
+                        <th scope="col">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_rows.Count == 0)
+                    {
+                        <tr><td class="bk-first bk-pad" colspan="@(_periods.Count + 2)">No account matches.</td></tr>
+                    }
+                    @foreach (var row in _rows)
+                    {
+                        <tr @key="row.Id" class="@(row.HasChildren ? "bk-parent" : null)">
+                            <th scope="row" class="bk-first" title="@row.FullName">
+                                <label class="checkbox" style="padding-left:@(Bk.Int(Math.Max(0, row.Depth - 1) * 14))px">
+                                    <input type="checkbox" checked="@_selected.Contains(row.Id)" @onchange="e => Tick(row.Id, e.Value is true)" aria-label="@("Tick " + row.FullName)" /> @row.Name
+                                </label>
+                            </th>
+                            @for (int c = 0; c < row.Cells.Count; c++)
+                            {
+                                var cell = row.Cells[c];
+                                int period = _colStart + c;
+                                <td class="num">
+                                    @if (_activeAccount == row.Id && _activePeriod == period && _editing)
+                                    {
+                                        <input @ref="_editBox" class="bk-cell-input" aria-label="@($"Amount of {row.FullName} in period {Bk.Int(period + 1)}")" value="@_editText"
+                                               @onchange="e => Commit(e.Value?.ToString())" @onkeydown="EditKey" @onblur="() => _editing = false" />
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="bk-cell @(cell.Explicit ? "" : "rollup") @(cell.Note ? "noted" : "") @(_activeAccount == row.Id && _activePeriod == period ? "active" : "")"
+                                                aria-label="@($"{row.FullName}, period {Bk.Int(period + 1)}: {(cell.Text.Length > 0 ? cell.Text : "empty")}")" @onclick="() => Activate(row.Id, period)">@cell.Text</button>
+                                    }
+                                </td>
+                            }
+                            <td class="num bk-pad">@row.Total</td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td class="bk-first">Remaining to budget</td>
+                        @foreach (var p in _periods)
+                        {
+                            <td class="num bk-pad">@p.Remaining</td>
+                        }
+                        <td class="num bk-pad">@_totalRemaining</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <div class="bk-pager">
+            <span>Accounts @Bk.Int(Math.Min(_rowCount, _rowPage * RowsPerPage + 1)) to @Bk.Int(Math.Min(_rowCount, (_rowPage + 1) * RowsPerPage)) of @Bk.Int(_rowCount); periods @Bk.Int(_colStart + 1) to @Bk.Int(Math.Min(_numPeriods, _colStart + Columns)) of @Bk.Int(_numPeriods)</span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-sm" disabled="@(_rowPage == 0)" @onclick="() => { _rowPage--; Load(); }">Previous accounts</button>
+            <button type="button" class="btn btn-sm" disabled="@((_rowPage + 1) * RowsPerPage >= _rowCount)" @onclick="() => { _rowPage++; Load(); }">Next accounts</button>
+        </div>
+
+        @if (_activeAccount is not null && _activeInfo is not null)
+        {
+            <section class="card mt-2" aria-label="Selected cell">
+                <div class="bk-toolbar mb-0">
+                    <div>
+                        <strong>@_activeInfo.Account</strong>
+                        <div class="muted small">Period @Bk.Int(_activePeriod + 1): @Money.Date(_activeInfo.Start) to @Money.Date(_activeInfo.End). Actual so far: @_activeInfo.Actual. @(_activeInfo.Explicit ? "Amount entered here." : "Rolled up from sub-accounts or empty.")</div>
+                    </div>
+                    <div class="field bk-wide">
+                        <label for="bg-note">Note</label>
+                        <input id="bg-note" class="input" maxlength="300" @bind="_noteText" disabled="@(!CanEdit)" />
+                    </div>
+                    <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="SaveNote">Save note</button>
+                    <button type="button" class="btn" disabled="@(!CanEdit || !_activeInfo.Explicit)" @onclick="() => Commit(string.Empty)">Clear amount</button>
+                </div>
+            </section>
+        }
+    }
+</RequireBook>
+
+<Modal Visible="_estimate" Title="Estimate from history" Size="sm" OnClose="() => _estimate = false">
+    <ChildContent>
+        <form class="form" id="bg-estimate" @onsubmit="Estimate" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <p class="muted mt-0">Fills the @Bk.Int(_selected.Count) ticked account(s) from what really happened, starting at the date below. Existing amounts of these accounts are replaced.</p>
+            <FormField Label="History starts" For="bg-est-start" Required>
+                <DateInput Id="bg-est-start" @bind-Value="_estStart" />
+            </FormField>
+            <label class="checkbox"><input type="checkbox" @bind="_estAverage" /> Use the average of the whole history for every period</label>
+            <FormField Label="Significant figures" For="bg-est-sig" Hint="Amounts are rounded to this many leading digits (digits before the decimal point are kept).">
+                <input id="bg-est-sig" type="number" min="1" max="12" class="input bk-narrow" @bind="_sigFigs" />
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _estimate = false">Cancel</button>
+        <button type="submit" form="bg-estimate" class="btn btn-primary">Estimate</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_bulk" Title="Change all periods" Size="sm" OnClose="() => _bulk = false">
+    <ChildContent>
+        <form class="form" id="bg-bulk" @onsubmit="Bulk" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <p class="muted mt-0">Applies to every period of the @Bk.Int(_selected.Count) ticked account(s).</p>
+            <FormField Label="Action" For="bg-bulk-action">
+                <select id="bg-bulk-action" class="input" @bind="_bulkAction">
+                    <option value="Replace">Set every period to the amount</option>
+                    <option value="Add">Add the amount to every period</option>
+                    <option value="Multiply">Multiply every period by the factor</option>
+                    <option value="Unset">Clear every period</option>
+                </select>
+            </FormField>
+            @if (_bulkAction != BudgetBulkAction.Unset)
+            {
+                <FormField Label="@(_bulkAction == BudgetBulkAction.Multiply ? "Factor" : "Amount")" For="bg-bulk-value" Required
+                           Hint="@(_bulkAction == BudgetBulkAction.Multiply ? null : "Used exactly as typed.")">
+                    <input id="bg-bulk-value" class="input bk-narrow" inputmode="decimal" @bind="_bulkText" />
+                </FormField>
+            }
+            @if (_bulkAction == BudgetBulkAction.Multiply)
+            {
+                <FormField Label="Significant figures" For="bg-bulk-sig" Hint="The results are rounded to this many leading digits (digits before the decimal point are kept).">
+                    <input id="bg-bulk-sig" type="number" min="1" max="12" class="input bk-narrow" @bind="_bulkSigFigs" />
+                </FormField>
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _bulk = false">Cancel</button>
+        <button type="submit" form="bg-bulk" class="btn btn-primary">Apply</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_options" Title="Budget options" Size="md" OnClose="() => _options = false">
+    <ChildContent>
+        <form class="form" id="bg-options" @onsubmit="SaveOptions" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Name" For="bg-o-name" Required>
+                <input id="bg-o-name" class="input" maxlength="120" @bind="_oName" />
+            </FormField>
+            <FormField Label="Description" For="bg-o-desc">
+                <input id="bg-o-desc" class="input" maxlength="300" @bind="_oDescription" />
+            </FormField>
+            <div class="form-grid">
+                <FormField Label="Period" For="bg-o-period">
+                    <select id="bg-o-period" class="input" @bind="_oPeriod">
+                        <option value="Day">Day</option>
+                        <option value="Week">Week</option>
+                        <option value="Month">Month</option>
+                        <option value="EndOfMonth">Month (ending on the last day)</option>
+                        <option value="NthWeekday">Month (same n-th weekday)</option>
+                        <option value="LastWeekday">Month (last such weekday)</option>
+                        <option value="Year">Year</option>
+                    </select>
+                </FormField>
+                <FormField Label="Every" For="bg-o-mult">
+                    <input id="bg-o-mult" type="number" min="1" max="60" class="input bk-narrow" @bind="_oMultiplier" />
+                </FormField>
+                <FormField Label="First period starts" For="bg-o-start" Required>
+                    <DateInput Id="bg-o-start" @bind-Value="_oStart" />
+                </FormField>
+                <FormField Label="Number of periods" For="bg-o-count" Required Hint="Fewer periods drop the amounts of the removed ones.">
+                    <input id="bg-o-count" type="number" min="1" max="@Budget.MaxPeriods" class="input bk-narrow" @bind="_oCount" />
+                </FormField>
+            </div>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _options = false">Cancel</button>
+        <button type="submit" form="bg-options" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+@code {
+    private const int RowsPerPage = 40, Columns = 12;
+
+    [Parameter] public Guid Id { get; set; }
+
+    private sealed record CellVm(string Text, bool Explicit, bool Note);
+    private sealed record RowVm(Guid Id, string Name, string FullName, int Depth, bool HasChildren, List<CellVm> Cells, string Total);
+    private sealed record PeriodVm(int Index, DateOnly Start, bool Current, string Remaining);
+    private sealed record ActiveVm(string Account, DateOnly Start, DateOnly End, string Actual, bool Explicit);
+
+    private bool _missing;
+    private string _name = "", _subtitle = "", _view = "ie", _filter = "";
+    private int _numPeriods, _rowPage, _colStart, _rowCount;
+    private bool _positioned;
+    private List<RowVm> _rows = new();
+    private List<PeriodVm> _periods = new();
+    private string _totalIncome = "", _totalExpenses = "", _totalTransfer = "", _totalRemaining = "";
+    private readonly HashSet<Guid> _selected = new();
+
+    private Guid? _activeAccount;
+    private int _activePeriod;
+    private bool _editing, _focus;
+    private string _editText = "", _noteText = "";
+    private ActiveVm? _activeInfo;
+    private ElementReference _editBox;
+
+    private bool _estimate, _bulk, _options, _estAverage;
+    private DateOnly? _estStart, _oStart;
+    private int _sigFigs = 2, _bulkSigFigs = 2, _oMultiplier = 1, _oCount = 12;
+    /// <summary>Significant figures that never round a typed amount (an explicit "set to"/"add" is stored as typed).</summary>
+    private const int ExactSigFigs = 12;
+    private BudgetBulkAction _bulkAction = BudgetBulkAction.Replace;
+    private string _bulkText = "", _oName = "", _oDescription = "";
+    private PeriodType _oPeriod = PeriodType.Month;
+    private string? _dialogError;
+
+    protected override void OnBookChanged() => Load();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus) return;
+        _focus = false;
+        try { await _editBox.FocusAsync(); } catch (Exception) { /* the cell was re-rendered away; nothing to focus */ }
+    }
+
+    private static Budget Find(Book book, Guid id) =>
+        new BudgetService(book).Find(id) ?? throw new AccountingException(ErrorCode.NotFound, "The budget no longer exists.");
+
+    private static bool InView(Account a, string view, Budget budget, HashSet<Guid> withAmounts) => view switch
+    {
+        "all" => true,
+        "set" => withAmounts.Contains(a.Id),
+        _ => a.Type is AccountType.Income or AccountType.Expense,
+    };
+
+    private void Load()
+    {
+        if (!HasBook) return;
+        _missing = false;
+        Error = Peek(book =>
+        {
+            var service = new BudgetService(book);
+            var budget = service.Find(Id);
+            if (budget is null) { _missing = true; return; }
+            var currency = book.DefaultCurrency;
+            _name = budget.Name;
+            _numPeriods = budget.NumPeriods;
+            _subtitle = $"{(budget.Description.Length > 0 ? budget.Description + " - " : "")}{Bk.Int(budget.NumPeriods)} period(s), {budget.Recurrence.ToCompactString()}, "
+                + $"{Money.Date(budget.GetPeriodStart(0))} to {Money.Date(budget.GetPeriodEnd(budget.NumPeriods - 1))}";
+            var today = book.Clock.Today();
+            int? current = budget.FindPeriod(today);
+            if (!_positioned)
+            {
+                _positioned = true;
+                if (current is { } cp) _colStart = cp / Columns * Columns;
+            }
+            if (_colStart >= _numPeriods) _colStart = Math.Max(0, (_numPeriods - 1) / Columns * Columns);
+            int last = Math.Min(_numPeriods, _colStart + Columns);
+
+            // accounts in tree order; an account with amounts in a sub-account keeps its parents visible
+            var withAmounts = budget.AccountIds.ToHashSet();
+            foreach (var id in withAmounts.ToList())
+                for (var a = book.FindAccount(id)?.Parent; a is not null && a.Type != AccountType.Root; a = a.Parent) withAmounts.Add(a.Id);
+            var ordered = new List<Account>();
+            void Walk(Account parent)
+            {
+                foreach (var child in parent.Children.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (child.Hidden && !withAmounts.Contains(child.Id)) continue;
+                    if (InView(child, _view, budget, withAmounts)) ordered.Add(child);
+                    Walk(child);
+                }
+            }
+            Walk(book.Root);
+            if (_filter.Trim().Length > 0) ordered = ordered.Where(a => a.FullName.Contains(_filter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            _rowCount = ordered.Count;
+            if (_rowPage * RowsPerPage >= Math.Max(1, _rowCount)) _rowPage = 0;
+
+            _rows = ordered.Skip(_rowPage * RowsPerPage).Take(RowsPerPage).Select(a =>
+            {
+                var cells = new List<CellVm>(last - _colStart);
+                for (int p = _colStart; p < last; p++)
+                {
+                    bool isSet = budget.IsValueSet(a.Id, p);
+                    var value = service.GetDisplayValue(budget, a, p);
+                    cells.Add(new CellVm(isSet || !value.IsZero ? Money.Format(value, a.Commodity) : "", isSet, !string.IsNullOrEmpty(budget.GetNote(a.Id, p))));
+                }
+                return new RowVm(a.Id, a.Name, a.FullName, a.Depth, a.Children.Count > 0, cells, Money.Format(a.ToDisplaySign(service.GetAccountTotal(budget, a)), a.Commodity));
+            }).ToList();
+
+            _periods = new();
+            for (int p = _colStart; p < last; p++)
+                _periods.Add(new PeriodVm(p, budget.GetPeriodStart(p), p == current, Money.Format(service.GetTotals(budget, p).Remaining, currency)));
+            var all = service.GetTotals(budget);
+            _totalIncome = Money.Format(all.Income, currency, true);
+            _totalExpenses = Money.Format(all.Expenses, currency, true);
+            _totalTransfer = Money.Format(all.Transfer, currency, true);
+            _totalRemaining = Money.Format(all.Remaining, currency, true);
+
+            _activeInfo = null;
+            if (_activeAccount is { } active && book.FindAccount(active) is { } account && _activePeriod < budget.NumPeriods)
+                _activeInfo = new ActiveVm(account.FullName, budget.GetPeriodStart(_activePeriod), budget.GetPeriodEnd(_activePeriod),
+                    Money.Format(account.ToDisplaySign(service.GetActual(budget, account, _activePeriod)), account.Commodity, true), budget.IsValueSet(account.Id, _activePeriod));
+            else _activeAccount = null;
+        });
+    }
+
+    private void MoveColumns(int by)
+    {
+        _colStart = Math.Clamp(_colStart + by, 0, Math.Max(0, _numPeriods - 1));
+        _editing = false;
+        Load();
+    }
+
+    private void Tick(Guid id, bool on)
+    {
+        if (on) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    private void TickVisible(bool on)
+    {
+        foreach (var r in _rows) Tick(r.Id, on);
+    }
+
+    private void Activate(Guid account, int period)
+    {
+        _activeAccount = account;
+        _activePeriod = period;
+        string? error = Peek(book =>
+        {
+            var budget = Find(book, Id);
+            var a = book.GetAccount(account);
+            _editText = budget.GetValueOrNull(account, period) is { } v ? Bk.Plain(a.ToDisplaySign(v)) : "";
+            _noteText = budget.GetNote(account, period) ?? "";
+        });
+        if (error is not null) { Error = error; return; }
+        _editing = CanEdit;
+        _focus = _editing;
+        Load();
+    }
+
+    private void EditKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") _editing = false;
+    }
+
+    private void Commit(string? text)
+    {
+        if (_activeAccount is not { } account) return;
+        int period = _activePeriod;
+        text = (text ?? "").Trim();
+        Rational? value = null;
+        if (text.Length > 0)
+        {
+            if (!Bk.TryRational(text, out var parsed)) { Error = $"'{text}' is not a number."; _editText = text; return; }
+            value = parsed;
+        }
+        _editing = false;
+        Try(book =>
+        {
+            var service = new BudgetService(book);
+            service.SetDisplayValue(Find(book, Id), book.GetAccount(account), period, value);
+        });
+    }
+
+    private void SaveNote()
+    {
+        if (_activeAccount is not { } account) return;
+        int period = _activePeriod;
+        string note = _noteText.Trim();
+        Try(book => new BudgetService(book).SetNote(Find(book, Id), book.GetAccount(account), period, note.Length == 0 ? null : note), "Note saved.");
+    }
+
+    private void OpenEstimate()
+    {
+        _dialogError = null;
+        _estStart ??= ReadOr<DateOnly?>(null, book => Find(book, Id).GetPeriodStart(0).AddYears(-1));
+        _estimate = true;
+    }
+
+    private void Estimate()
+    {
+        if (_estStart is not { } start) { _dialogError = "Enter the start of the history."; return; }
+        if (_sigFigs < 1 || _sigFigs > 12) { _dialogError = "Significant figures must be 1 to 12."; return; }
+        var ids = _selected.ToList();
+        _dialogError = Exec(book =>
+        {
+            var accounts = ids.Select(book.FindAccount).Where(a => a is not null).Select(a => a!).ToList();
+            new BudgetService(book).EstimateFromHistory(Find(book, Id), accounts, start, _estAverage, _sigFigs);
+        });
+        if (_dialogError is null) { _estimate = false; Toasts.Success($"{Bk.Int(ids.Count)} account(s) estimated from history."); }
+    }
+
+    private void OpenBulk()
+    {
+        _dialogError = null;
+        _bulk = true;
+    }
+
+    private void Bulk()
+    {
+        Rational? value = null;
+        if (_bulkAction != BudgetBulkAction.Unset)
+        {
+            if (!Bk.TryRational(_bulkText, out var parsed)) { _dialogError = "Enter a number."; return; }
+            value = parsed;
+        }
+        // rounding is for the results of a multiplication; an amount typed for "set to" or "add" is not rounded
+        int sigFigs = _bulkAction == BudgetBulkAction.Multiply ? _bulkSigFigs : ExactSigFigs;
+        if (sigFigs < 1 || sigFigs > 12) { _dialogError = "Significant figures must be 1 to 12."; return; }
+        var ids = _selected.ToList();
+        _dialogError = Exec(book =>
+        {
+            var accounts = ids.Select(book.FindAccount).Where(a => a is not null).Select(a => a!).ToList();
+            new BudgetService(book).ApplyToAllPeriods(Find(book, Id), accounts, _bulkAction, value, sigFigs);
+        });
+        if (_dialogError is null) { _bulk = false; Toasts.Success("All periods changed."); }
+    }
+
+    private void OpenOptions()
+    {
+        _dialogError = Peek(book =>
+        {
+            var b = Find(book, Id);
+            (_oName, _oDescription, _oPeriod, _oMultiplier, _oStart, _oCount) = (b.Name, b.Description, b.Recurrence.Period, b.Recurrence.Multiplier, b.Recurrence.Start, b.NumPeriods);
+        });
+        _options = true;
+    }
+
+    private void SaveOptions()
+    {
+        if (string.IsNullOrWhiteSpace(_oName)) { _dialogError = "Enter a name."; return; }
+        if (_oStart is not { } start) { _dialogError = "Enter the start date."; return; }
+        if (_oCount < 1 || _oCount > Budget.MaxPeriods || _oMultiplier < 1 || _oMultiplier > 60) { _dialogError = $"Periods must be 1 to {Bk.Int(Budget.MaxPeriods)} and the multiplier 1 to 60."; return; }
+        _dialogError = Exec(book =>
+        {
+            var service = new BudgetService(book);
+            var b = Find(book, Id);
+            b.Name = _oName.Trim();
+            b.Description = _oDescription.Trim();
+            var recurrence = Recurrence.Create(_oMultiplier, _oPeriod, start);
+            if (b.Recurrence != recurrence) b.Recurrence = recurrence;
+            if (b.NumPeriods != _oCount) b.NumPeriods = _oCount;
+            service.Update(b);
+        });
+        if (_dialogError is null) { _options = false; Toasts.Success("Budget options saved."); }
+    }
+}

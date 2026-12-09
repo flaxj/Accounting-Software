@@ -1,0 +1,189 @@
+@* Editor of one report option, chosen by the option's kind. Writes straight into the ReportOptions (which holds
+   only ids and values, never book objects) and raises OnChanged so the owner can run the report again. *@
+@inherits BookComponentBase
+
+@if (Def.Kind == OptionKind.Flag)
+{
+    <label class="checkbox option-flag" title="@Def.Help">
+        <input type="checkbox" id="@Id" checked="@Options.Flag(Def.Key)" disabled="@Disabled" @onchange="e => Set(e.Value is true)" />
+        @Def.Label
+    </label>
+}
+else
+{
+    <FormField Label="@Def.Label" For="@Id" Error="@_error" Hint="@Def.Help">
+        @switch (Def.Kind)
+        {
+            case OptionKind.Text:
+                <input id="@Id" class="input" value="@Options.Text(Def.Key)" disabled="@Disabled" maxlength="400" @onchange="e => Set(e.Value?.ToString() ?? string.Empty)" />
+                break;
+            case OptionKind.Integer:
+                <input id="@Id" class="input" type="number" step="1" min="@Def.Min" max="@Def.Max" disabled="@Disabled"
+                       value="@Options.Integer(Def.Key).ToString(CultureInfo.InvariantCulture)" @onchange="SetInteger" />
+                break;
+            case OptionKind.Number:
+                <input id="@Id" class="input input-amount" inputmode="decimal" disabled="@Disabled"
+                       value="@NumberText" @onchange="SetNumber" />
+                break;
+            case OptionKind.Date:
+                var date = Options.DateValue(Def.Key);
+                <div class="row" style="flex-wrap: nowrap">
+                    <select id="@Id" class="input input-select" disabled="@Disabled" @onchange="SetDateMode">
+                        <option value="abs" selected="@(date.Absolute is not null)">Fixed date</option>
+                        @foreach (var r in Enum.GetValues<RelativeDate>())
+                        {
+                            <option value="@r" selected="@(date.Relative == r)">@Ui.Humanize(r.ToString())</option>
+                        }
+                    </select>
+                    @if (date.Absolute is { } fixedDate)
+                    {
+                        <DateInput Value="fixedDate" ValueChanged="SetFixedDate" Disabled="Disabled" AriaLabel="@(Def.Label + " (date)")" />
+                    }
+                    else
+                    {
+                        <span class="muted small nowrap">@Money.Date(Resolved())</span>
+                    }
+                </div>
+                break;
+            case OptionKind.Choice:
+                var current = Options[Def.Key]?.ToString();
+                <select id="@Id" class="input input-select" disabled="@Disabled" @onchange="SetChoice">
+                    @foreach (var name in Enum.GetNames(Def.EnumType!))
+                    {
+                        <option value="@name" selected="@(name == current)">@Ui.Humanize(name)</option>
+                    }
+                </select>
+                break;
+            case OptionKind.Account:
+                <AccountPicker Id="@Id" Value="@(Options[Def.Key] as Guid?)" ValueChanged="v => Set(v)" Types="Def.AccountTypes" Disabled="Disabled" AllowPlaceholder />
+                break;
+            case OptionKind.Accounts:
+                <AccountsPicker Value="@((Options[Def.Key] as IEnumerable<Guid>)?.ToList())" ValueChanged="v => Set(v)" Types="Def.AccountTypes" Label="@Def.Label" />
+                break;
+            case OptionKind.Commodity:
+                <CommodityPicker Id="@Id" Value="@(Options[Def.Key] as string)" ValueChanged="v => Set(string.IsNullOrEmpty(v) ? null : v)" Kind="CommodityKind.All" AllowEmpty Disabled="Disabled" />
+                break;
+            case OptionKind.Entity:
+                var selected = Options.Entity(Def.Key);
+                <select id="@Id" class="input input-select" disabled="@Disabled" @onchange="SetEntity">
+                    <option value="" selected="@(selected is null)">@(Def.EntityKind == SchedulingModule.BudgetDiscriminator ? "(default budget)" : "(choose)")</option>
+                    @foreach (var e in _entities)
+                    {
+                        <option value="@e.Id" selected="@(e.Id == selected)">@e.Label</option>
+                    }
+                </select>
+                break;
+        }
+    </FormField>
+}
+
+@code {
+    private sealed record EntityItem(Guid Id, string Label);
+
+    [Parameter, EditorRequired] public ReportOptions Options { get; set; } = default!;
+    [Parameter, EditorRequired] public OptionDefinition Def { get; set; } = default!;
+    /// <summary>Raised after the option value changed.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+    /// <summary>Prefix that keeps control ids unique when the same option is shown twice on a page.</summary>
+    [Parameter] public string IdPrefix { get; set; } = "opt";
+    [Parameter] public bool Disabled { get; set; }
+
+    private string? _error;
+    private List<EntityItem> _entities = new();
+
+    private string Id => IdPrefix + "-" + Def.Key;
+
+    private string NumberText => Options.Number(Def.Key).TryToDecimal(8, out var d) ? d.ToString(CultureInfo.InvariantCulture) : Options.Number(Def.Key).ToString();
+
+    protected override void OnBookChanged()
+    {
+        if (Def is null || Def.Kind != OptionKind.Entity) return;
+        _entities = ReadOr(new List<EntityItem>(), LoadEntities);
+    }
+
+    private List<EntityItem> LoadEntities(Book book)
+    {
+        switch (Def.EntityKind)
+        {
+            case SchedulingModule.BudgetDiscriminator:
+                return new BudgetService(book).All.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase).Select(b => new EntityItem(b.Id, b.Name)).ToList();
+            case BusinessReports.OwnerEntityKind:
+            {
+                var biz = book.Business();
+                IEnumerable<IOwner> owners = Enum.TryParse<OwnerType>(Def.Label, out var type)
+                    ? type switch
+                    {
+                        OwnerType.Customer => biz.Customers,
+                        OwnerType.Vendor => biz.Vendors,
+                        OwnerType.Employee => biz.Employees,
+                        OwnerType.Job => biz.Jobs,
+                        _ => Enumerable.Empty<IOwner>(),
+                    }
+                    : biz.Customers.Cast<IOwner>().Concat(biz.Vendors).Concat(biz.Employees).Concat(biz.Jobs);
+                return owners.OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(o => new EntityItem(o.Id, (o.Number + " " + o.Name).Trim() + (o.Active ? "" : " (inactive)"))).ToList();
+            }
+            case BusinessModule.InvoiceDiscriminator:
+            {
+                var biz = book.Business();
+                return biz.Invoices.OrderByDescending(i => i.DatePosted ?? i.DateOpened ?? DateOnly.MinValue).ThenBy(i => i.Number, StringComparer.Ordinal)
+                    .Select(i => new EntityItem(i.Id, i.Number
+                        + (i.Owner is { } o && biz.FindOwner(o) is { } owner ? " - " + owner.Name : "")
+                        + (i.DatePosted is { } d ? " (" + Money.Date(d) + ")" : " (not posted)"))).ToList();
+            }
+            default:
+                return book.FindEntityCollection(Def.EntityKind ?? "")?.Items.Select(e => new EntityItem(e.Id, e.Id.ToString("D"))).ToList() ?? new List<EntityItem>();
+        }
+    }
+
+    private DateOnly Resolved() => ReadOr(DateOnly.FromDateTime(DateTime.Today), book => Options.Date(book, Def.Key));
+
+    private async Task Set(object? value)
+    {
+        try
+        {
+            Options.Set(Def.Key, value);
+            _error = null;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _error = Errors.Friendly(ex);
+            return;
+        }
+        await OnChanged.InvokeAsync();
+    }
+
+    private Task SetInteger(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n))
+        {
+            _error = "Enter a whole number.";
+            return Task.CompletedTask;
+        }
+        return Set(n);
+    }
+
+    private Task SetNumber(ChangeEventArgs e)
+    {
+        if (!Ui.TryNumber(e.Value?.ToString(), out var value))
+        {
+            _error = "Enter a number, for example 1250.50.";
+            return Task.CompletedTask;
+        }
+        return Set(value);
+    }
+
+    private Task SetDateMode(ChangeEventArgs e)
+    {
+        string mode = e.Value?.ToString() ?? "";
+        if (mode == "abs") return Set((ReportDate)Resolved());
+        return Enum.TryParse<RelativeDate>(mode, out var relative) ? Set((ReportDate)relative) : Task.CompletedTask;
+    }
+
+    private Task SetFixedDate(DateOnly? value) => value is { } d ? Set((ReportDate)d) : Task.CompletedTask;
+
+    private Task SetChoice(ChangeEventArgs e) =>
+        Enum.TryParse(Def.EnumType!, e.Value?.ToString(), out var value) && value is not null ? Set(value) : Task.CompletedTask;
+
+    private Task SetEntity(ChangeEventArgs e) => Set(Guid.TryParse(e.Value?.ToString(), out var id) ? id : (Guid?)null);
+}

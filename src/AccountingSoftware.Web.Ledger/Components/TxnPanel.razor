@@ -1,0 +1,477 @@
+@* Everything about one transaction: details, splits, status, document references and history, plus every
+   life-cycle action of the kernel (edit, duplicate, reverse, void/unvoid, delete, approve, read-only flag,
+   reconcile state) with the read-only / closed-period override flow. Used inside a Modal and as a page. *@
+@inherits BookComponentBase
+
+@if (_mode == "new")
+{
+    <TxnEditor RegisterAccountId="RegisterAccountId" OnSaved="CreatedNew" OnCancel="OnClose" />
+}
+else if (_info is null)
+{
+    <EmptyState Icon="empty" Title="Transaction not found" Text="It may have been deleted." />
+}
+else if (_mode == "edit")
+{
+    <TxnEditor TransactionId="_info.Id" RegisterAccountId="RegisterAccountId" OnSaved="_ => SetMode(null)" OnCancel="() => SetMode(null)" />
+}
+else
+{
+    var t = _info;
+    <div class="stack">
+        <FormError Message="@Error" />
+        <div class="lg-actions" aria-label="Transaction status">
+            @if (t.Voided) {<Badge Text="Voided" Kind="danger" />}
+            @if (t.ReadOnlyReason is not null) {<Badge Text="Read-only" Kind="warning" Icon="lock" />}
+            @if (t.ApprovedBy is not null) {<Badge Text="Approved" Kind="success" Icon="check" />} else {<Badge Text="Not approved" Kind="neutral" />}
+            @if (t.Closing) {<Badge Text="Closing entry" Kind="info" />}
+            @if (t.Future) {<Badge Text="Future" Kind="info" />}
+            @if (!t.Balanced) {<Badge Text="Unbalanced" Kind="danger" Icon="warning" />}
+            @if (t.BusinessType is not null) {<Badge Text="@("Business: " + t.BusinessType)" Kind="info" Title="Created by the Business module; change it through its document." />}
+        </div>
+        @if (t.ReadOnlyReason is not null)
+        {
+            <div class="alert alert-warning" role="status"><Icon Name="lock" /> <span>Read-only: @t.ReadOnlyReason</span></div>
+        }
+        @if (t.Voided)
+        {
+            <div class="alert alert-warning" role="status"><Icon Name="warning" /> <span>Voided by @t.VoidedBy on @t.VoidedAt: @t.VoidReason</span></div>
+        }
+
+        <dl class="kv">
+            <dt>Date</dt><dd>@Money.Date(t.Date)</dd>
+            <dt>Number</dt><dd>@(t.Num.Length > 0 ? t.Num : "-")</dd>
+            <dt>Description</dt><dd>@t.Description</dd>
+            <dt>Notes</dt><dd>@(t.Notes.Length > 0 ? t.Notes : "-")</dd>
+            <dt>Currency</dt><dd>@t.Currency.Mnemonic</dd>
+            <dt>Entered</dt><dd>@t.EnteredBy, @t.EnteredAt @if (t.Original is not null) {<span class="muted"> (originally @t.Original)</span>}</dd>
+            <dt>Last modified</dt><dd>@t.ModifiedBy, @t.ModifiedAt</dd>
+            <dt>Approval</dt><dd>@(t.ApprovedBy is null ? "Not approved" : $"{t.ApprovedBy}, {t.ApprovedAt}")</dd>
+            @if (t.ReversedBy is not null)
+            {
+                <dt>Reversed by</dt><dd><a href="@($"/ledger/transactions/{t.ReversedBy}")">@t.ReversedByText</a></dd>
+            }
+            @if (t.ReversalOf is not null)
+            {
+                <dt>Reversal of</dt><dd><a href="@($"/ledger/transactions/{t.ReversalOf}")">@t.ReversalOfText</a></dd>
+            }
+        </dl>
+
+        <div class="table-wrap">
+            <div class="table-scroll">
+                <table class="table table-dense" aria-label="Splits">
+                    <thead>
+                        <tr><th scope="col">Account</th><th scope="col">Memo</th><th scope="col">Action</th><th scope="col"><abbr title="Reconcile state">R</abbr></th>
+                            <th scope="col" class="num">Debit</th><th scope="col" class="num">Credit</th><th scope="col" class="num">Quantity</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var l in t.Lines)
+                        {
+                            <tr>
+                                <td>@if (l.AccountId is { } aid) {<a href="@($"/ledger/register/{aid}")">@l.Account</a>} else {<span class="neg">@l.Account</span>}</td>
+                                <td>@l.Memo</td>
+                                <td>@l.Action</td>
+                                <td>
+                                    @if (CanEdit && l.State is ReconcileState.NotReconciled or ReconcileState.Cleared or ReconcileState.Reconciled)
+                                    {
+                                        <button type="button" class="lg-rbtn" title="@(LedgerMaps.StateTitle(l.State) + " - click to change")"
+                                                aria-label="@($"Reconcile state of {l.Account}: {LedgerMaps.StateTitle(l.State)}. Change")" @onclick="() => ToggleReconcile(l)">@LedgerMaps.StateText(l.State)</button>
+                                    }
+                                    else
+                                    {
+                                        <span class="mono" title="@LedgerMaps.StateTitle(l.State)">@LedgerMaps.StateText(l.State)</span>
+                                    }
+                                </td>
+                                <td class="num">@if (l.Value.IsPositive) {<MoneyText Value="l.Value" Commodity="t.Currency" />}</td>
+                                <td class="num">@if (l.Value.IsNegative) {<MoneyText Value="l.Value.Abs()" Commodity="t.Currency" />}</td>
+                                <td class="num">
+                                    @if (l.Commodity is { } lc && !lc.Equiv(t.Currency))
+                                    {
+                                        <MoneyText Value="@((l.Debit ?? Rational.Zero) - (l.Credit ?? Rational.Zero))" Commodity="lc" ShowCommodity />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div>
+            <strong>Document references</strong>
+            @if (t.Documents.Count == 0)
+            {
+                <span class="muted"> - none</span>
+            }
+            else
+            {
+                <ul>
+                    @foreach (var doc in t.Documents)
+                    {
+                        <li>
+                            @if (doc.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || doc.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <a href="@doc" target="_blank" rel="noopener noreferrer">@doc</a>
+                            }
+                            else
+                            {
+                                <span class="mono">@doc</span>
+                            }
+                            @if (CanEdit)
+                            {
+                                <button type="button" class="link" @onclick="() => RemoveDocument(doc)" aria-label="@("Remove reference " + doc)">remove</button>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+            @if (CanEdit)
+            {
+                <EnterArea Class="lg-numbox" OnEnter="AddDocument">
+                    <input class="input" @bind="_newDoc" maxlength="300" placeholder="File path, URL or reference number" aria-label="New document reference" autocomplete="off" />
+                    <button type="button" class="btn" @onclick="AddDocument">Add reference</button>
+                </EnterArea>
+            }
+        </div>
+
+        @if (t.ReadOnlyReason is not null && !Host.IsReadOnly)
+        {
+            <div class="lg-sub">
+                <label class="checkbox"><input type="checkbox" @bind="_override" disabled="@(!User.CanApprove)" /> Override the read-only protection / closed period for the next action (recorded in the transaction journal)</label>
+                @if (!User.CanApprove)
+                {
+                    <span class="muted small">Only an approver or administrator can override. Signed in as @User.DisplayName (@User.RoleLabel).</span>
+                }
+                else if (_override)
+                {
+                    <div class="lg-mini"><label for="@(_id)-why">Reason for the override</label><input id="@(_id)-why" class="input" @bind="_overrideReason" maxlength="200" /></div>
+                }
+            </div>
+        }
+
+        <div class="lg-actions no-print" role="toolbar" aria-label="Transaction actions">
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || t.Voided)" @onclick="@(() => SetMode("edit"))"><Icon Name="edit" /> Edit</button>
+            <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="@(() => SetMode("duplicate"))">Duplicate</button>
+            <button type="button" class="btn" disabled="@(!CanEdit || t.Voided || t.ReversedBy is not null)" @onclick="@(() => SetMode("reverse"))">Reverse</button>
+            @if (t.Voided)
+            {
+                <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="Unvoid">Unvoid</button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="@(() => SetMode("void"))">Void</button>
+            }
+            @if (t.ApprovedBy is null)
+            {
+                <button type="button" class="btn" disabled="@(!CanApprove)" title="@(!User.CanApprove ? "Only an approver or administrator can approve" : OwnEntry ? "You entered this transaction; another approver must approve it" : null)" @onclick="Approve"><Icon Name="check" /> Approve</button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@(!CanApprove)" @onclick="ClearApproval">Clear approval</button>
+            }
+            @if (t.ManualReadOnly)
+            {
+                <button type="button" class="btn" disabled="@(!CanApprove || t.Voided)" @onclick="ClearReadOnly">Clear read-only</button>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@(!CanApprove)" @onclick="@(() => SetMode("readonly"))"><Icon Name="lock" /> Mark read-only</button>
+            }
+            <button type="button" class="btn btn-danger" disabled="@(!CanEdit)" @onclick="@(() => SetMode("delete"))"><Icon Name="trash" /> Delete</button>
+            <button type="button" class="btn btn-ghost" @onclick="@(() => SetMode(_mode == "history" ? null : "history"))" aria-expanded="@(_mode == "history" ? "true" : "false")"><Icon Name="trail" /> History</button>
+        </div>
+
+        @switch (_mode)
+        {
+            case "duplicate":
+                <div class="lg-sub">
+                    <strong>Duplicate transaction</strong>
+                    <EnterArea Class="form-row" OnEnter="Duplicate">
+                        <div class="lg-mini"><label for="@(_id)-ddate">Date of the copy</label><DateInput Id="@(_id + "-ddate")" @bind-Value="_date" Required /></div>
+                        <div class="lg-mini"><label for="@(_id)-dnum">Number</label><input id="@(_id)-dnum" class="input" @bind="_num" maxlength="30" /></div>
+                        <label class="checkbox"><input type="checkbox" @bind="_copyDocs" /> Copy document references</label>
+                    </EnterArea>
+                    <div class="lg-actions"><button type="button" class="btn btn-primary" @onclick="Duplicate">Create copy</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "reverse":
+                <div class="lg-sub">
+                    <strong>Add reversing transaction</strong>
+                    <EnterArea Class="form-row" OnEnter="Reverse">
+                        <div class="lg-mini"><label for="@(_id)-rdate">Date of the reversal</label><DateInput Id="@(_id + "-rdate")" @bind-Value="_date" Required /></div>
+                    </EnterArea>
+                    <div class="lg-actions"><button type="button" class="btn btn-primary" @onclick="Reverse">Create reversal</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "void":
+                <div class="lg-sub">
+                    <strong>Void transaction</strong>
+                    <span class="muted">The transaction stays in the book with zero amounts and becomes read-only.</span>
+                    <EnterArea OnEnter="DoVoid">
+                        <div class="lg-mini"><label for="@(_id)-vreason">Reason (required)</label><input id="@(_id)-vreason" class="input" @bind="_reason" maxlength="200" /></div>
+                    </EnterArea>
+                    <div class="lg-actions"><button type="button" class="btn btn-danger" @onclick="DoVoid">Void</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "readonly":
+                <div class="lg-sub">
+                    <strong>Mark read-only</strong>
+                    <EnterArea OnEnter="SetReadOnly">
+                        <div class="lg-mini"><label for="@(_id)-roreason">Reason (required)</label><input id="@(_id)-roreason" class="input" @bind="_reason" maxlength="200" /></div>
+                    </EnterArea>
+                    <div class="lg-actions"><button type="button" class="btn btn-primary" @onclick="SetReadOnly">Mark read-only</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "delete":
+                <div class="lg-sub" role="alertdialog" aria-label="Delete transaction">
+                    <strong><Icon Name="warning" /> Delete this transaction permanently?</strong>
+                    <span class="muted">Consider voiding instead: a voided transaction stays visible in the audit trail of the register.</span>
+                    <div class="lg-actions"><button type="button" class="btn btn-danger" @onclick="Delete">Delete</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "unreconcile":
+                <div class="lg-sub" role="alertdialog" aria-label="Unreconcile split">
+                    <pre class="lg-pre"><Icon Name="warning" /> @_confirmText</pre>
+                    <div class="lg-actions"><button type="button" class="btn btn-danger" @onclick="ConfirmUnreconcile">Mark as not reconciled</button><button type="button" class="btn" @onclick="() => SetMode(null)">Cancel</button></div>
+                </div>
+                break;
+            case "history":
+                <div class="table-wrap">
+                    <div class="table-scroll">
+                        <table class="table table-dense" aria-label="Transaction history">
+                            <thead><tr><th scope="col">#</th><th scope="col">Time</th><th scope="col">User</th><th scope="col">Record</th><th scope="col">Operation</th><th scope="col">Posted</th><th scope="col">Description</th><th scope="col" class="num">Splits</th><th scope="col">Flags</th></tr></thead>
+                            <tbody>
+                                @foreach (var h in t.History)
+                                {
+                                    <tr>
+                                        <td class="mono">@h.Sequence.ToString(CultureInfo.InvariantCulture)</td><td class="nowrap">@h.Time</td><td>@h.User</td><td>@h.Kind</td><td>@h.Operation</td>
+                                        <td class="nowrap">@Money.Date(h.Posted)</td><td>@h.Description</td><td class="num">@h.Splits.ToString(CultureInfo.InvariantCulture)</td>
+                                        <td>@if (h.Override) {<Badge Text="Override" Kind="warning" />}</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <a href="@($"/ledger/trail?txn={t.Id}")">Open in the transaction journal</a>
+                break;
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public Guid? TransactionId { get; set; }
+    [Parameter] public Guid? RegisterAccountId { get; set; }
+    /// <summary>"new", "edit", "duplicate", "reverse", "void", "delete" or null (details).</summary>
+    [Parameter] public string? InitialAction { get; set; }
+    /// <summary>The panel should be closed (after a deletion or a cancelled new transaction).</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>Another transaction should be shown (a copy or a reversal was created).</summary>
+    [Parameter] public EventCallback<Guid> OnNavigate { get; set; }
+
+    private sealed record HistoryVm(long Sequence, string Time, string User, string Kind, string Operation, DateOnly? Posted, string Description, int Splits, bool Override);
+
+    private sealed class Info
+    {
+        public Guid Id; public DateOnly Date; public string Num = "", Description = "", Notes = ""; public Commodity Currency = null!;
+        public string EnteredBy = "", EnteredAt = "", ModifiedBy = "", ModifiedAt = ""; public string? Original;
+        public string? ApprovedBy, ApprovedAt, ReadOnlyReason, VoidReason, VoidedBy, VoidedAt, BusinessType;
+        public bool Voided, Closing, Future, Balanced, ManualReadOnly, Locked;
+        public Guid? ReversedBy, ReversalOf; public string ReversedByText = "", ReversalOfText = "";
+        public List<LineVm> Lines = new(); public List<string> Documents = new(); public List<HistoryVm> History = new();
+        public string SuggestedNum = "";
+    }
+
+    private readonly string _id = "tp" + Guid.NewGuid().ToString("N")[..8];
+    private Info? _info;
+    private string? _mode;
+    private (Guid?, string?) _key = (Guid.Empty, null);
+    private bool _override;
+    private string _overrideReason = "";
+    private DateOnly? _date;
+    private string _num = "", _reason = "", _newDoc = "";
+    private bool _copyDocs;
+    private string? _confirmText;
+    private Guid? _confirmSplit;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private bool CanApprove => !Host.IsReadOnly && User.CanApprove;
+    private bool UseOverride => _override && User.CanApprove;
+    /// <summary>The signed-in user entered the transaction shown: the approval is refused (four-eyes rule).</summary>
+    private bool OwnEntry => _info is not null && string.Equals(_info.EnteredBy, User.Name, StringComparison.OrdinalIgnoreCase);
+
+    protected override void OnParametersSet()
+    {
+        var key = (TransactionId, InitialAction);
+        if (key == _key) return;
+        _key = key;
+        _override = false; _overrideReason = "";
+        Load();
+        SetMode(InitialAction is "details" ? null : InitialAction);
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        _info = TransactionId is { } id ? ReadOr<Info?>(null, book =>
+        {
+            var t = book.FindTransaction(id);
+            if (t is null) return null;
+            bool locked = PeriodLock.IsLocked(book, t.PostedDate);
+            var info = new Info
+            {
+                Id = t.Id, Date = t.PostedDate, Num = t.Num, Description = t.Description, Notes = t.Notes ?? "", Currency = t.Currency,
+                EnteredBy = t.EnteredBy, EnteredAt = Money.DateTime(t.EnteredAt), ModifiedBy = t.ModifiedBy, ModifiedAt = Money.DateTime(t.ModifiedAt),
+                Original = t.OriginalEnteredAt is { } oe ? $"{t.OriginalEnteredBy} {Money.DateTime(oe)}".Trim() : null,
+                ApprovedBy = t.ApprovedBy, ApprovedAt = t.ApprovedAt is { } aa ? Money.DateTime(aa) : null,
+                ReadOnlyReason = t.EffectiveReadOnlyReason ?? (locked ? $"The accounting period is closed through {Money.Date(PeriodLock.GetLockDate(book))}." : null),
+                ManualReadOnly = t.ReadOnlyReason is not null, Locked = locked,
+                Voided = t.IsVoided, VoidReason = t.VoidReason, VoidedBy = t.VoidedBy, VoidedAt = t.VoidedAt is { } va ? Money.DateTime(va) : null,
+                Closing = t.IsClosing, Future = t.PostedDate > book.Clock.Today(), Balanced = t.IsBalanced,
+                BusinessType = t.Slots.Contains(WellKnownSlots.BusinessTransactionType) ? t.Slots.GetRawJson(WellKnownSlots.BusinessTransactionType)?.Trim('"') : null,
+                ReversedBy = t.ReversedBy is { } rb && book.FindTransaction(rb) is not null ? rb : null,
+                ReversalOf = t.ReversalOf is { } ro && book.FindTransaction(ro) is not null ? ro : null,
+                Lines = t.Splits.Select(LedgerMaps.Line).ToList(),
+                Documents = t.DocumentReferences.ToList(),
+                SuggestedNum = new RegisterService(book).SuggestDuplicateNumber(t, RegisterAccountId is { } ra ? book.FindAccount(ra) : null),
+            };
+            if (info.ReversedBy is { } r1) info.ReversedByText = book.FindTransaction(r1)!.ToString();
+            if (info.ReversalOf is { } r2) info.ReversalOfText = book.FindTransaction(r2)!.ToString();
+            info.History = book.Journal.ForTransaction(id).Select(e => new HistoryVm(e.Sequence, LedgerMaps.Time(e.Timestamp), e.User,
+                e.Kind.ToString(), e.Operation?.ToString() ?? "", e.PostedDate, e.Description ?? "", e.Splits.Count, e.OverrodeReadOnly)).ToList();
+            return info;
+        }) : null;
+    }
+
+    private void SetMode(string? mode)
+    {
+        _mode = mode;
+        Error = null;
+        _reason = "";
+        if (_info is null) return;
+        if (mode == "duplicate") { _date = ReadOr(_info.Date, b => b.Clock.Today()); _num = _info.SuggestedNum; _copyDocs = false; }
+        if (mode == "reverse") _date = _info.Date;
+    }
+
+    private Task CreatedNew(Guid id) => OnNavigate.HasDelegate ? OnNavigate.InvokeAsync(id) : OnClose.InvokeAsync();
+
+    /// <summary>Runs an action on the transaction as the signed-in user, lifting the period lock when the override is ticked.</summary>
+    private bool Act(Action<Book, Transaction> work, string message)
+    {
+        if (_info is null) return false;
+        if (UseOverride && string.IsNullOrWhiteSpace(_overrideReason)) { Error = "Enter the reason for the override."; return false; }
+        var id = _info.Id;
+        bool over = UseOverride; string reason = _overrideReason;
+        bool ok = Try(book =>
+        {
+            var t = book.FindTransaction(id) ?? throw new AccountingException(ErrorCode.NotFound, "The transaction no longer exists.");
+            LedgerMaps.WithOverride(book, t.PostedDate, over, reason, () => work(book, t));
+        }, message);
+        if (ok) { _override = false; _overrideReason = ""; }
+        return ok;
+    }
+
+    private void Approve() => Act((book, t) => LedgerMaps.Approve(book, t), "Transaction approved.");
+    private void ClearApproval() => Act((_, t) => t.ClearApproval(), "Approval cleared.");
+    private void ClearReadOnly() => Act((_, t) => t.ClearReadOnly(), "Read-only flag cleared.");
+    private void Unvoid() => Act((_, t) => t.Unvoid(UseOverride), "Transaction restored.");
+
+    private void SetReadOnly()
+    {
+        if (string.IsNullOrWhiteSpace(_reason)) { Error = "Enter a reason."; return; }
+        string reason = _reason.Trim();
+        if (Act((_, t) => t.SetReadOnly(reason), "Transaction marked read-only.")) SetMode(null);
+    }
+
+    private void DoVoid()
+    {
+        if (string.IsNullOrWhiteSpace(_reason)) { Error = "Enter the reason for voiding."; return; }
+        string reason = _reason.Trim();
+        if (Act((_, t) => t.Void(reason), "Transaction voided.")) SetMode(null);
+    }
+
+    private async Task Delete()
+    {
+        bool over = UseOverride;
+        if (Act((_, t) => t.Delete(over), "Transaction deleted.")) await OnClose.InvokeAsync();
+    }
+
+    private async Task Reverse()
+    {
+        if (_date is not { } date) { Error = "Enter the date of the reversal."; return; }
+        Guid created = Guid.Empty;
+        if (!Act((book, t) =>
+            {
+                // the reversal is a new transaction at the given date: lift the lock for that date too when overriding
+                LedgerMaps.WithOverride(book, date, UseOverride, _overrideReason, () => created = t.Reverse(date).Id);
+            }, "Reversing transaction created.")) return;
+        SetMode(null);
+        if (OnNavigate.HasDelegate) await OnNavigate.InvokeAsync(created);
+    }
+
+    private async Task Duplicate()
+    {
+        if (_date is not { } date) { Error = "Enter the date of the copy."; return; }
+        Guid created = Guid.Empty;
+        string num = _num.Trim(); bool docs = _copyDocs; var ra = RegisterAccountId;
+        if (!Act((book, t) => created = new RegisterService(book).Duplicate(t, date, num, ra is { } id ? book.FindAccount(id) : null, docs).Id,
+                "Transaction duplicated.")) return;
+        SetMode(null);
+        if (OnNavigate.HasDelegate) await OnNavigate.InvokeAsync(created);
+    }
+
+    /// <summary>
+    /// Document references are metadata: the kernel's metadata edit keeps the approval and the last-modified stamp,
+    /// works on read-only transactions and is exempt from the period lock, so no override is involved.
+    /// </summary>
+    private bool EditDocuments(Action<Transaction> change, string message)
+    {
+        if (_info is null) return false;
+        var id = _info.Id;
+        return Try(book =>
+        {
+            var t = book.FindTransaction(id) ?? throw new AccountingException(ErrorCode.NotFound, "The transaction no longer exists.");
+            t.EditMetadata("document", change);
+        }, message);
+    }
+
+    private void AddDocument()
+    {
+        string doc = _newDoc.Trim();
+        if (doc.Length == 0) return;
+        if (_info is not null && _info.Documents.Contains(doc)) { Error = "This document reference is already attached."; return; }
+        if (EditDocuments(x => x.AddDocumentReference(doc), "Document reference added.")) _newDoc = "";
+    }
+
+    private void RemoveDocument(string doc) => EditDocuments(x => x.RemoveDocumentReference(doc), "Document reference removed.");
+
+    private void ToggleReconcile(LineVm line)
+    {
+        if (_info is null) return;
+        var next = line.State == ReconcileState.NotReconciled ? ReconcileState.Cleared : ReconcileState.NotReconciled;
+        if (line.State == ReconcileState.Reconciled)
+        {
+            var id = _info.Id;
+            _confirmText = ReadOr<string?>(null, book => book.FindTransaction(id) is { } t && book.FindSplit(line.SplitId) is { } s
+                ? new RegisterService(book).CheckEdit(t, s, RegisterField.Reconcile, next).Message : null) ?? "Mark the reconciled split as not reconciled?";
+            _confirmSplit = line.SplitId;
+            _mode = "unreconcile";
+            return;
+        }
+        SetState(line.SplitId, next);
+    }
+
+    private void ConfirmUnreconcile()
+    {
+        if (_confirmSplit is { } id) SetState(id, ReconcileState.NotReconciled);
+        SetMode(null);
+    }
+
+    private void SetState(Guid splitId, ReconcileState state) =>
+        Try(book =>
+        {
+            var s = book.FindSplit(splitId) ?? throw new AccountingException(ErrorCode.NotFound, "The split no longer exists.");
+            s.SetReconcileState(state);                                // no date: only a real reconciliation stamps one
+        });
+}

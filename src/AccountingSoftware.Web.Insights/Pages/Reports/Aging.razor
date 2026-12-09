@@ -1,0 +1,74 @@
+@page "/insights/reports/aging"
+@page "/insights/reports/aging/{Kind}"
+@inject BookHost Host
+
+<PageTitle>@Title</PageTitle>
+<PageHeader Title="@Title" Subtitle="Open balances by age: current, 0-30, 31-60, 61-90 and over 90 days."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb(Title) })">
+    <ReportSwitch Items="Items" Active="@ReportId" AriaLabel="Aging reports" />
+</PageHeader>
+
+<RequireBook>
+    <ReportWorkspace @key="ReportId" ReportId="@ReportId" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is AgingReport d)
+            {
+                // receivable or payable accounts may be in different currencies: one set of figures per currency
+                var groups = Totals(d);
+                @foreach (var g in groups)
+                {
+                    var total = g.Buckets;
+                    Rational overdue = total.Days0To30 + total.Days31To60 + total.Days61To90 + total.Days91Plus;
+                    string suffix = groups.Count > 1 ? " (" + g.Currency.Mnemonic + ")" : "";
+                    <div class="grid grid-4">
+                        <StatTile Label="@((d.Receivable ? "Total receivable" : "Total payable") + suffix)" Amount="total.Total" Commodity="g.Currency" Note="@("At " + Money.Date(d.ReportDate))" />
+                        <StatTile Label="@("Not yet due" + suffix)" Amount="total.Current" Commodity="g.Currency" />
+                        <StatTile Label="@("Overdue" + suffix)" Amount="overdue" Commodity="g.Currency" Note="@("Over 90 days: " + Money.Format(total.Days91Plus, g.Currency))" />
+                        <StatTile Label="@(d.Receivable ? "Customers" : "Vendors")" Text="@g.Owners.ToString(CultureInfo.InvariantCulture)"
+                                  Note="@(d.Unprocessed.Count > 0 ? d.Unprocessed.Count + " entries are not linked to a document." : null)" />
+                    </div>
+                    @if (!total.Total.IsZero)
+                    {
+                        <div class="card">
+                            <BarChart Categories="@(new[] { "Pre-payment", "Current", "0-30", "31-60", "61-90", "91+" })" Height="200" AriaLabel="@("Open balance by age" + suffix)"
+                                      Series="@(new[] { new ChartSeriesModel("Open balance" + suffix, new[] { total.PrePayment, total.Current, total.Days0To30, total.Days31To60, total.Days61To90, total.Days91Plus }.Select(Money.ToChartValue).ToList()) })" />
+                        </div>
+                    }
+                }
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "date", "byDueDate", "sort", "descending", "showZeroBalances", "includeInactive" };
+
+    private static readonly ReportSwitch.Item[] Items =
+    {
+        new("receivable-aging", "Receivables", Ui.Reports + "/aging/receivable"),
+        new("payable-aging", "Payables", Ui.Reports + "/aging/payable"),
+    };
+
+    private sealed record CurrencyTotal(Commodity Currency, AgingBuckets Buckets, int Owners);
+
+    [Parameter] public string? Kind { get; set; }
+
+    private AgingReport? _totalsOf;
+    private List<CurrencyTotal> _totals = new();
+
+    /// <summary>The account totals added up per currency (read inside the book gate, once per report run).</summary>
+    private List<CurrencyTotal> Totals(AgingReport d)
+    {
+        if (ReferenceEquals(_totalsOf, d)) return _totals;
+        _totalsOf = d;
+        return _totals = Host.ReadOrDefault(book => d.AccountTotals
+            .GroupBy(a => a.Account.Commodity ?? book.DefaultCurrency)
+            .Select(g => new CurrencyTotal(g.Key, g.Aggregate(AgingBuckets.Empty, (sum, a) => sum.Add(a.Buckets)),
+                d.Rows.Count(r => ReferenceEquals(r.Account.Commodity ?? book.DefaultCurrency, g.Key))))
+            .ToList(), new List<CurrencyTotal>());
+    }
+
+    private bool Payable => string.Equals(Kind, "payable", StringComparison.OrdinalIgnoreCase);
+    private string ReportId => Payable ? "payable-aging" : "receivable-aging";
+    private string Title => Payable ? "Payable aging" : "Receivable aging";
+}

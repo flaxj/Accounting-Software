@@ -1,0 +1,105 @@
+@page "/banking"
+@page "/banking/overview"
+@inherits BankingPage
+
+<PageTitle>Banking</PageTitle>
+
+<PageHeader Title="Banking" Subtitle="Reconciliation, statement import and export, scheduled transactions, budgets and loans"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Banking") })" />
+
+<RequireBook>
+    <div class="grid grid-4 mb-4">
+        <div class="tile">
+            <p class="tile-label">Accounts to reconcile</p>
+            <p class="tile-value">@Bk.Int(_vm.ToReconcile)</p>
+            <p class="tile-note">@(_vm.Postponed > 0 ? $"{Bk.Int(_vm.Postponed)} postponed statement(s)" : "bank, cash and card accounts with open items")</p>
+        </div>
+        <div class="tile">
+            <p class="tile-label">Scheduled transactions due</p>
+            <p class="tile-value">@Bk.Int(_vm.SxDue)</p>
+            <p class="tile-note">@Bk.Int(_vm.SxCount) scheduled, @Bk.Int(_vm.SxReminders) reminder(s)</p>
+        </div>
+        <div class="tile">
+            <p class="tile-label">Budgets</p>
+            <p class="tile-value">@Bk.Int(_vm.Budgets)</p>
+            <p class="tile-note">@(_vm.DefaultBudget is null ? "no default budget" : "default: " + _vm.DefaultBudget)</p>
+        </div>
+        <div class="tile">
+            <p class="tile-label">Loans</p>
+            <p class="tile-value">@Bk.Int(_vm.Loans)</p>
+            <p class="tile-note">@Bk.Int(_vm.Presets) saved CSV preset(s)</p>
+        </div>
+    </div>
+
+    <div class="grid grid-3">
+        <section class="card">
+            <h2><Icon Name="reconcile" /> Reconcile</h2>
+            <p class="muted">Tick off the statement lines of an account against its register until the difference is zero.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Reconcile">Choose an account</a>
+            </div>
+        </section>
+        <section class="card">
+            <h2><Icon Name="import" /> Import and export</h2>
+            <p class="muted">Read QIF, OFX/QFX and CSV statements through the matcher, or write the account tree and transactions as CSV.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Import">Import statement</a>
+                <a class="btn" href="@AreaNav.ImportPrices">Import prices</a>
+                <a class="btn" href="@AreaNav.ImportAccounts">Import accounts</a>
+                <a class="btn" href="@AreaNav.ImportMappings">Learned mappings</a>
+                <a class="btn" href="@AreaNav.Export">Export CSV</a>
+            </div>
+        </section>
+        <section class="card">
+            <h2><Icon Name="schedule" /> Scheduled transactions</h2>
+            <p class="muted">Recurring entries with formulas, the upcoming calendar and the since-last-run review.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Scheduled">List</a>
+                <a class="btn" href="@AreaNav.SinceLastRun">Since last run</a>
+                <a class="btn" href="@AreaNav.Calendar">Calendar</a>
+            </div>
+        </section>
+        <section class="card">
+            <h2><Icon Name="budget" /> Budgets</h2>
+            <p class="muted">Plan amounts per account and period, estimate them from history and compare with actuals.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Budgets">Budgets</a>
+            </div>
+        </section>
+        <section class="card">
+            <h2><Icon Name="home" /> Loans</h2>
+            <p class="muted">Set up a loan or mortgage, review the repayment schedule and create its scheduled payments.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Loans">Loans and mortgages</a>
+            </div>
+        </section>
+        <section class="card">
+            <h2><Icon Name="calculator" /> Financial calculator</h2>
+            <p class="muted">Solve for periods, rate, present value, payment or future value and print the amortization schedule.</p>
+            <div class="quick-links">
+                <a class="btn" href="@AreaNav.Calculator">Open calculator</a>
+            </div>
+        </section>
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Vm(int ToReconcile, int Postponed, int SxCount, int SxDue, int SxReminders, int Budgets, string? DefaultBudget, int Loans, int Presets);
+
+    private Vm _vm = new(0, 0, 0, 0, 0, 0, null, 0, 0);
+
+    protected override void OnBookChanged() => _vm = ReadOr(_vm, book =>
+    {
+        var today = book.Clock.Today();
+        var candidates = book.Accounts.Where(a => a.Type is AccountType.Bank or AccountType.Cash or AccountType.Credit && !a.Placeholder).ToList();
+        int open = candidates.Count(a => a.Splits.Any(s => s.ReconcileState is ReconcileState.NotReconciled or ReconcileState.Cleared && s.Transaction.PostedDate <= today));
+        int postponed = candidates.Count(a => StatementInfoStore.Read(a).HasPostponed);
+        var sx = new ScheduledTransactionService(book);
+        var model = sx.GenerateInstances();
+        int due = model.AllInstances.Count(i => i.State is SxInstanceState.ToCreate or SxInstanceState.Postponed);
+        int reminders = model.AllInstances.Count(i => i.State == SxInstanceState.Reminder);
+        var budgets = new BudgetService(book);
+        return new Vm(open, postponed, sx.All.Count, due, reminders, budgets.All.Count, budgets.GetDefault()?.Name,
+            new LoanAssistant(book).Loans.Count, CsvPresets.List(book, CsvPresetKind.Transactions).Count(p => !p.IsBuiltIn));
+    });
+}

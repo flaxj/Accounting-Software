@@ -1,0 +1,36 @@
+@* A column of a <DataTable>. Give Value for plain text (also used for sorting) or Template for custom cells. *@
+@typeparam TItem
+@implements IDisposable
+
+@code {
+    [CascadingParameter] private DataTable<TItem>? Table { get; set; }
+
+    /// <summary>Column heading.</summary>
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    /// <summary>The cell value; shown as text unless Template is given, and used for sorting unless SortBy is given.</summary>
+    [Parameter] public Func<TItem, object?>? Value { get; set; }
+    /// <summary>Custom cell content.</summary>
+    [Parameter] public RenderFragment<TItem>? Template { get; set; }
+    /// <summary>Sort key when it differs from Value (e.g. a Rational behind a formatted amount).</summary>
+    [Parameter] public Func<TItem, object?>? SortBy { get; set; }
+    /// <summary>Turn sorting off for this column.</summary>
+    [Parameter] public bool Sortable { get; set; } = true;
+    /// <summary>Right-aligned, tabular figures.</summary>
+    [Parameter] public bool Numeric { get; set; }
+    /// <summary>left | right | center (default: right for numeric columns).</summary>
+    [Parameter] public string? Align { get; set; }
+    /// <summary>CSS width, e.g. "8rem".</summary>
+    [Parameter] public string? Width { get; set; }
+    [Parameter] public string? Class { get; set; }
+    /// <summary>Content of the footer cell (totals).</summary>
+    [Parameter] public RenderFragment? Footer { get; set; }
+    /// <summary>Sort the table by this column initially: "asc" or "desc".</summary>
+    [Parameter] public string? InitialSort { get; set; }
+
+    internal Func<TItem, object?>? SortKey => SortBy ?? Value;
+    internal bool CanSort => Sortable && SortKey is not null;
+    internal string CellClass => $"{(Numeric ? "num" : "")} {(Align is not null ? "align-" + Align : "")} {Class}".Trim();
+
+    protected override void OnInitialized() => Table?.AddColumn(this);
+    public void Dispose() => Table?.RemoveColumn(this);
+}

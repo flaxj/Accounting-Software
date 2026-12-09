@@ -1,0 +1,15 @@
+@page "/audit/misstatements"
+@page "/audit/engagements/{Id:guid}/misstatements"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="misstatements" OnSelect="@((Guid id) => SelectEngagement(id, "misstatements"))"
+                 Title="Misstatement register" Subtitle="Summary of identified misstatements compared with materiality.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            <section class="card au-section">
+                <MisstatementRegister />
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>

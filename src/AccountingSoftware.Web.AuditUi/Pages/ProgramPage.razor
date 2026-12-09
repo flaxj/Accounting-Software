@@ -1,0 +1,26 @@
+@page "/audit/program"
+@page "/audit/engagements/{Id:guid}/program"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="program" OnSelect="@((Guid id) => SelectEngagement(id, "program"))"
+                 Title="Audit program" Subtitle="The planned procedures per account area with their nature, timing and extent, and who performed and reviewed them.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            var e = c.E;
+            <div class="grid grid-4 au-section">
+                <div class="tile"><div class="tile-label">Procedures</div><div class="tile-value">@e.Program.Count</div><div class="tile-note">@(e.Plan is null ? "plan not generated yet (step 6)" : "plan generated")</div></div>
+                <div class="tile"><div class="tile-label">Still planned</div><div class="tile-value">@e.Program.Count(p => p.Status == ProcedureStatus.Planned)</div><div class="tile-note">to perform</div></div>
+                <div class="tile"><div class="tile-label">Performed, awaiting review</div><div class="tile-value">@e.Program.Count(p => p.Status == ProcedureStatus.Performed && p.ReviewedBy is null)</div><div class="tile-note">review by someone other than the performer</div></div>
+                <div class="tile"><div class="tile-label">Not performed</div><div class="tile-value">@e.Program.Count(p => p.Status == ProcedureStatus.NotPerformed)</div><div class="tile-note">each with a reason</div></div>
+            </div>
+            <section class="card card-flush au-section">
+                <ProgramTable />
+            </section>
+            <section class="card au-section">
+                <div class="card-header"><strong>Risk assessment behind the program</strong></div>
+                <RiskTable ShowLikelihood ShowOutOfScope />
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>

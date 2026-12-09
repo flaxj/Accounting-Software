@@ -1,0 +1,78 @@
+@* Frame of every page that shows one engagement: title, engagement selector, the engagement's own navigation,
+   the read-only notice and the last error. It cascades the AuditContext to the parts inside. *@
+<PageTitle>@Title - Financial Audit</PageTitle>
+<AuditStyles />
+<PageHeader Title="@Title" Subtitle="@Subtitle" Breadcrumbs="@Crumbs()">
+    <Actions>@Actions</Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (Ctx is null)
+    {
+        <EmptyState Icon="shield" Title="No audit engagement yet" Text="Create an engagement to start the financial audit of this book.">
+            <a class="btn btn-primary" href="/audit/engagements">Go to engagements</a>
+            <a class="btn" href="/audit/about">About this audit process</a>
+        </EmptyState>
+    }
+    else
+    {
+        var e = Ctx.E;
+        <div class="au-head">
+            <label class="sr-only" for="au-engagement">Engagement</label>
+            <select id="au-engagement" class="input input-select" style="width:auto" value="@e.Id.ToString("D")" @onchange="Select">
+                @foreach (var s in Engagements)
+                {
+                    <option value="@s.Id.ToString("D")">@s.Client, @Money.Date(s.From) to @Money.Date(s.To)</option>
+                }
+            </select>
+            <Badge Kind="@(e.IsLocked ? "success" : "info")" Text="@(e.IsLocked ? "Report issued (locked)" : "In progress")" Icon="@(e.IsLocked ? "lock" : null)" />
+            <span class="muted small">Lead auditor: @Ctx.UserLabel(e.LeadAuditor)</span>
+            <span class="muted small">You: @Ctx.UserName (@(Ctx.IsLead ? "lead auditor" : e.Team.FirstOrDefault(t => t.User == Ctx.UserName) is { } m ? L.Of(m.Role) : "not on the team"))</span>
+        </div>
+        <nav class="au-subnav no-print" aria-label="Engagement">
+            @foreach (var (key, title) in Tabs)
+            {
+                <a href="@Ctx.Href(key)" class="@(key == Sub ? "active" : "")" aria-current="@(key == Sub ? "page" : null)">@title</a>
+            }
+        </nav>
+        @if (Ctx.ReadOnlyReason is { } reason)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="@(e.IsLocked ? "lock" : "info")" /> @reason</div>
+        }
+        <FormError Message="@Ctx.Error" />
+        <CascadingValue Value="Ctx">
+            @ChildContent
+        </CascadingValue>
+    }
+</RequireBook>
+
+@code {
+    [Parameter] public AuditContext? Ctx { get; set; }
+    [Parameter] public IReadOnlyList<EngagementSummary> Engagements { get; set; } = Array.Empty<EngagementSummary>();
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? Subtitle { get; set; }
+    /// <summary>The sub-route of this page ("" = workspace).</summary>
+    [Parameter] public string Sub { get; set; } = "";
+    [Parameter] public EventCallback<Guid> OnSelect { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
+    [Parameter] public Crumb? ExtraCrumb { get; set; }
+
+    private static readonly (string Key, string Title)[] Tabs =
+    {
+        ("", "Workspace"), ("program", "Audit program"), ("findings", "Findings"), ("misstatements", "Misstatements"),
+        ("registers", "Contraventions and registers"), ("report", "Report"), ("trail", "Audit trail"), ("settings", "Engagement settings"),
+    };
+
+    private IReadOnlyList<Crumb> Crumbs()
+    {
+        var list = new List<Crumb> { new("Financial Audit", "/audit/engagements") };
+        if (Ctx is not null) list.Add(new Crumb(Ctx.E.ClientName, Ctx.Href()));
+        if (ExtraCrumb is not null) list.Add(ExtraCrumb);
+        list.Add(new Crumb(Title));
+        return list;
+    }
+
+    private Task Select(ChangeEventArgs args) =>
+        Guid.TryParse(args.Value?.ToString(), out var id) ? OnSelect.InvokeAsync(id) : Task.CompletedTask;
+}

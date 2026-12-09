@@ -1,0 +1,469 @@
+# Chart-of-accounts templates (locale "en").
+#
+# Format
+#   @template <id> | <title> | <flags>      flags: start-selected, exclude-from-select-all
+#   @short <one-line description>
+#   @long  <longer description>
+#   <two spaces per level><Account name> [Type] (P) -- description
+#
+# [Type] is optional: a child inherits its parent's type. (P) marks a placeholder account.
+# Types: Bank, Cash, Asset, Credit, Liability, Stock, Mutual, Income, Expense, Equity, Receivable, Payable.
+
+@template common | Common Accounts | start-selected
+@short Most users will want this set of accounts.
+@long The basic accounts most personal books need: checking, savings, cash, a credit card, income and the usual household expenses.
+Assets [Asset] (P)
+  Current Assets (P)
+    Checking Account [Bank]
+    Savings Account [Bank]
+    Cash in Wallet [Cash]
+Liabilities [Liability] (P)
+  Credit Card [Credit]
+Income [Income] (P)
+  Bonus
+  Gifts Received
+  Interest Income (P)
+    Checking Interest
+    Other Interest
+    Savings Interest
+  Other Income
+  Salary
+Expenses [Expense] (P)
+  Adjustment
+  Auto (P)
+    Fees
+    Fuel
+    Parking
+    Repair and Maintenance
+  Bank Service Charge
+  Books
+  Cable
+  Charity
+  Clothes
+  Computer
+  Dining
+  Education
+  Entertainment (P)
+    Music/Movies
+    Recreation
+    Travel
+  Gifts
+  Groceries
+  Hobbies
+  Insurance (P)
+    Auto Insurance
+    Health Insurance
+    Life Insurance
+  Laundry/Dry Cleaning
+  Medical Expenses
+  Miscellaneous
+  Online Services
+  Phone
+  Public Transportation
+  Subscriptions
+  Supplies
+  Taxes (P)
+    Federal
+    Medicare
+    Other Tax
+    Social Security
+    State/Province
+  Utilities (P)
+    Electric
+    Garbage collection
+    Gas
+    Water
+Equity [Equity] (P)
+  Opening Balances
+
+@template checkbook | A Simple Checkbook |
+@short A minimal set of accounts for tracking one checking account.
+@long For users who only want to balance a checkbook: one checking account, one income and one expense account.
+Assets [Asset] (P)
+  Current Assets (P)
+    Checking Account [Bank]
+Income [Income]
+Expenses [Expense]
+Equity [Equity] (P)
+  Opening Balances
+
+@template business | Business Accounts | exclude-from-select-all
+@short Accounts for a small business.
+@long A chart of accounts for a small business: receivables and payables, sales, payroll, taxes and the usual operating expenses, plus retained earnings.
+Assets [Asset] (P)
+  Current Assets (P)
+    Checking Account [Bank]
+    Savings Account [Bank]
+    Petty Cash [Cash]
+  Accounts Receivable [Receivable]
+Liabilities [Liability] (P)
+  Credit Card [Credit]
+  Accounts Payable [Payable]
+Income [Income] (P)
+  Interest Income
+  Other Income
+  Reimbursed Expenses
+  Sales
+Expenses [Expense] (P)
+  Adjustment
+  Auto (P)
+    Fees
+    Fuel
+    Parking
+    Repair and Maintenance
+  Bank Service Charge
+  Books
+  Cash Discounts
+  Charity
+  Depreciation
+  Dining
+  Dues and Subscriptions
+  Education
+  Equipment Rental
+  Insurance (P)
+    Disability Insurance
+    Liability Insurance
+    Workers Comp
+  Licenses and Permits
+  Miscellaneous
+  Office Supplies
+  Outside Services
+  Payroll Expenses
+  Postage and Delivery
+  Printing and Reproduction
+  Professional Fees (P)
+    Accounting
+    Legal Fees
+  Rent
+  Repairs (P)
+    Building Repairs
+    Computer Repairs
+    Equipment Repairs
+    Janitorial Expenses
+  Taxes (P)
+    Emp-FICA
+    FICA
+    FUTA
+    Federal
+    Local
+    Other Tax
+    Property
+    State/Province
+  Travel and Entertainment (P)
+    Entertainment
+    Meals
+    Travel
+  Utilities (P)
+    Cable
+    Cell Phone
+    Electric
+    Garbage collection
+    Gas
+    Internet
+    Phone
+    Water
+Equity [Equity] (P)
+  Opening Balances
+  Retained Earnings
+
+@template full | Full Chart | exclude-from-select-all
+@short Every personal account in one chart.
+@long The union of all personal templates: banking, investments, retirement, loans, fixed assets and a detailed expense tree. Remove what is not needed afterwards.
+Assets [Asset] (P)
+  Current Assets (P)
+    Checking Account [Bank]
+    Savings Account [Bank]
+    Cash in Wallet [Cash]
+    Bank CD [Bank]
+    Money Market [Bank]
+  Fixed Assets (P)
+    House
+    Other Asset
+    Vehicle
+  Investments (P)
+    Brokerage Account [Bank] (P)
+      Bond [Stock]
+      Stock [Stock]
+      Market Index [Mutual]
+      Mutual Fund [Mutual]
+    Retirement [Bank] (P)
+      Bond [Stock]
+      Stock [Stock]
+      Market Index [Mutual]
+      Mutual Fund [Mutual]
+    Spouse Retirement [Bank] (P)
+      Bond [Stock]
+      Stock [Stock]
+      Market Index [Mutual]
+      Mutual Fund [Mutual]
+    Currency Trading [Asset]
+Liabilities [Liability] (P)
+  Credit Card [Credit] (P)
+  Line of Credit [Credit]
+  Loans (P)
+    Vehicle Loan
+    Education Loan
+    Mortgage Loan
+    Other Loan
+Income [Income] (P)
+  Bonus
+  Dividend Income
+  Gifts Received
+  Interest Income (P)
+    Bond Interest
+    CD Interest
+    Checking Interest
+    Money Market Interest
+    Other Interest
+    Savings Interest
+  Other Income
+  Salary
+  Salary (Spouse)
+Expenses [Expense] (P)
+  Adjustment
+  Auto (P)
+    Fees
+    Fuel
+    Parking
+    Repair and Maintenance
+  Bank Service Charge
+  Books
+  Cable
+  Charity
+  Childcare
+  Clothes
+  Commissions
+  Computer
+  Dining
+  Education
+  Entertainment (P)
+    Music/Movies
+    Recreation
+    Travel
+  Gifts
+  Groceries
+  Hobbies
+  Home Repair
+  Insurance (P)
+    Auto Insurance
+    Health Insurance
+    Home Insurance
+    Life Insurance
+    Rental Insurance
+  Interest (P)
+    Vehicle Loan Interest
+    Education Loan Interest
+    Mortgage Interest
+    Other Interest
+  Laundry/Dry Cleaning
+  Medical Expenses
+  Miscellaneous
+  Online Services
+  Phone
+  Public Transportation
+  Rent
+  Subscriptions
+  Supplies
+  Taxes (P)
+    Federal
+    Medicare
+    Other Tax
+    Property Tax
+    Social Security
+    State/Province
+  Taxes (Spouse) (P)
+    Federal
+    Medicare
+    Other Tax
+    Social Security
+    State/Province
+  Utilities (P)
+    Electric
+    Garbage collection
+    Gas
+    Water
+Equity [Equity] (P)
+  Opening Balances
+
+@template brokerage | Investment Accounts |
+@short Accounts for stocks, bonds and funds held at a broker.
+@long A brokerage account with sub-accounts for bonds, stocks, index and mutual funds, plus dividend and bond-interest income and commissions.
+Assets [Asset] (P)
+  Investments (P)
+    Brokerage Account [Bank] (P)
+      Bond [Asset]
+      Stock [Asset]
+      Market Index [Asset]
+      Mutual Fund [Asset]
+Income [Income] (P)
+  Dividend Income
+  Interest Income (P)
+    Bond Interest
+Expenses [Expense] (P)
+  Commissions
+
+@template retiremt | Retirement Accounts |
+@short Accounts for retirement savings (401(k), IRA, pension plans).
+@long A retirement account with sub-accounts for the securities held in it.
+Assets [Asset] (P)
+  Investments (P)
+    Retirement [Bank] (P)
+      Bond [Stock]
+      Stock [Stock]
+      Market Index [Mutual]
+      Mutual Fund [Mutual]
+
+@template spouseretire | Spouse Retirement Accounts |
+@short Retirement accounts for a spouse or partner.
+@long A second retirement account with sub-accounts for the securities held in it.
+Assets [Asset] (P)
+  Investments (P)
+    Spouse Retirement [Bank] (P)
+      Bond [Stock]
+      Stock [Stock]
+      Market Index [Mutual]
+      Mutual Fund [Mutual]
+
+@template cdmoneymkt | CD and Money Market |
+@short Certificates of deposit and money-market accounts.
+@long Bank CD and money-market accounts with matching interest income accounts.
+Assets [Asset] (P)
+  Current Assets (P)
+    Bank CD [Bank]
+    Money Market [Bank]
+Income [Income] (P)
+  Interest Income (P)
+    CD Interest
+    Money Market Interest
+
+@template fixedassets | Fixed Assets |
+@short House, vehicle and other long-lived assets.
+@long Accounts for tracking the value of a house, a vehicle and other fixed assets.
+Assets [Asset] (P)
+  Fixed Assets (P)
+    House
+    Other Asset
+    Vehicle
+
+@template carloan | Car Loan |
+@short A vehicle loan and its interest.
+@long A liability account for a car loan and an expense account for the interest paid on it.
+Liabilities [Liability] (P)
+  Loans (P)
+    Vehicle Loan
+Expenses [Expense] (P)
+  Interest (P)
+    Vehicle Loan Interest
+
+@template eduloan | Education Loan |
+@short A student loan and its interest.
+@long A liability account for an education loan and an expense account for the interest paid on it.
+Liabilities [Liability] (P)
+  Loans (P)
+    Education Loan
+Expenses [Expense] (P)
+  Interest (P)
+    Education Loan Interest
+
+@template homeloan | Home Mortgage Loan |
+@short A mortgage and its interest.
+@long A liability account for a home mortgage and an expense account for the mortgage interest.
+Liabilities [Liability] (P)
+  Loans (P)
+    Mortgage Loan
+Expenses [Expense] (P)
+  Interest (P)
+    Mortgage Interest
+
+@template otherloan | Other Loans |
+@short Any other loan and its interest.
+@long A liability account for another loan and an expense account for the interest paid on it.
+Liabilities [Liability] (P)
+  Loans (P)
+    Other Loan
+Expenses [Expense] (P)
+  Interest (P)
+    Other Interest
+
+@template homeown | Homeowner Expenses |
+@short Expenses of owning a home.
+@long Home repair, home insurance and property tax.
+Expenses [Expense] (P)
+  Home Repair
+  Insurance
+    Home Insurance
+  Taxes (P)
+    Property Tax
+
+@template renter | Renter Expenses |
+@short Expenses of renting a home.
+@long Rent and rental insurance.
+Expenses [Expense] (P)
+  Insurance (P)
+    Rental Insurance
+  Rent
+
+@template childcare | Childcare Expenses |
+@short Childcare costs.
+@long An expense account for childcare.
+Expenses [Expense] (P)
+  Childcare
+
+@template spouseinc | Spouse Income |
+@short Income and payroll taxes of a spouse or partner.
+@long A salary account for a spouse and the payroll taxes withheld from it.
+Income [Income] (P)
+  Salary (Spouse)
+Expenses [Expense] (P)
+  Taxes (Spouse) (P)
+    Federal
+    Medicare
+    Other Tax
+    Social Security
+    State/Province
+
+@template nonprofit | Non-profit Organisation | exclude-from-select-all
+@short Accounts for a club, charity or association.
+@long Bank and cash accounts, membership dues, donations and grants as income, programme and administration expenses, and a general fund.
+Assets [Asset] (P)
+  Current Assets (P)
+    Checking Account [Bank]
+    Savings Account [Bank]
+    Petty Cash [Cash]
+  Accounts Receivable [Receivable]
+Liabilities [Liability] (P)
+  Accounts Payable [Payable]
+Income [Income] (P)
+  Donations
+  Fundraising
+  Grants
+  Interest Income
+  Membership Dues
+  Other Income
+Expenses [Expense] (P)
+  Administration (P)
+    Bank Service Charge
+    Insurance
+    Office Supplies
+    Postage and Delivery
+    Professional Fees
+    Rent
+  Events
+  Fundraising Costs
+  Miscellaneous
+  Programme Costs
+Equity [Equity] (P)
+  General Fund
+  Opening Balances
+
+@template vat | Sales Tax / VAT | exclude-from-select-all
+@short Liability and asset accounts for collected and paid sales tax or VAT.
+@long Adds accounts for tax collected on sales and tax paid on purchases, for businesses that have to file sales tax or VAT returns.
+Assets [Asset] (P)
+  Current Assets (P)
+    VAT Receivable (P)
+      Input VAT
+Liabilities [Liability] (P)
+  VAT Payable (P)
+    Output VAT
+    VAT Settlement

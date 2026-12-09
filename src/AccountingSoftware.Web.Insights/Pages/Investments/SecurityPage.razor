@@ -1,0 +1,174 @@
+@page "/insights/investments/security/{AccountId:guid}"
+@inherits BookComponentBase
+
+<PageTitle>@(_view?.Symbol ?? "Security")</PageTitle>
+<PageHeader Title="@(_view is null ? "Security" : _view.Symbol + " - " + _view.SecurityName)" Subtitle="@_view?.Account"
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb(_view?.Symbol ?? "Security") })">
+    <Actions>
+        @if (_view is not null)
+        {
+            <a class="btn btn-primary" href="@Trade(_view.IsShort ? "BuyToCoverShort" : "Buy")"><Icon Name="plus" /> @(_view.IsShort ? "Cover" : "Buy")</a>
+            <a class="btn" href="@Trade(_view.IsShort ? "ShortSell" : "Sell")">@(_view.IsShort ? "Short sell" : "Sell")</a>
+            <a class="btn" href="@Trade("Dividend")">Dividend</a>
+            <a class="btn" href="@Trade("StockSplit")">Split</a>
+            <a class="btn" href="@Trade("ReturnOfCapital")">Return of capital</a>
+            <a class="btn" href="@(Ui.Invest + "/lots/" + AccountId.ToString("D"))"><Icon Name="folder" /> Lots</a>
+            <a class="btn" href="@Ui.LedgerOf(AccountId)"><Icon Name="ledger" /> Ledger</a>
+        }
+    </Actions>
+    <ChildContent><InvestNav /></ChildContent>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    @if (_view is null)
+    {
+        <EmptyState Icon="invest" Title="Security account not found" Text="The account does not exist or does not hold a security.">
+            <a class="btn btn-primary" href="@Ui.Invest">Back to the portfolio</a>
+        </EmptyState>
+    }
+    else
+    {
+        var v = _view;
+        <div class="stack">
+            <div class="grid grid-4">
+                <StatTile Label="Shares held" Text="@Ui.Shares(v.Units)" Note="@(v.OpenLots + " open lots, policy " + v.Policy)" />
+                <StatTile Label="Price" Text="@(Ui.Price(v.Price) + " " + v.Currency.Mnemonic + v.PriceMarker)" Note="@(v.PriceDate is { } d ? "Latest stored price " + Money.Date(d) : "No stored price")" />
+                <StatTile Label="Market value" Amount="v.Value" Commodity="v.Currency" />
+                <StatTile Label="Cost basis" Amount="v.Basis" Commodity="v.Currency" Note="Average cost, fees included." />
+                <StatTile Label="Unrealized gain" Amount="v.Unrealized" Commodity="v.Currency" />
+                <StatTile Label="Realized gain" Amount="v.Realized" Commodity="v.Currency" />
+                <StatTile Label="Income" Amount="v.Income" Commodity="v.Currency" Note="Dividends and interest." />
+                <StatTile Label="Total return" Amount="v.TotalReturn" Commodity="v.Currency" Note="@("Rate of return " + Ui.Percent(v.RateOfReturn))" />
+            </div>
+
+            <Tabs @bind-Active="_tab" AriaLabel="Security details">
+                <Tab Id="sec-lots" Title="Lots" Badge="@v.Lots.Count.ToString(CultureInfo.InvariantCulture)">
+                    <div class="card card-flush mt-2">
+                        <DataTable TItem="LotRow" Items="v.Lots" PageSize="25" Caption="Lots of the account" Key="@(l => l.Id)" EmptyText="No lots yet. Enter a purchase or scrub the account in the lot viewer.">
+                            <Column TItem="LotRow" Title="Lot" Value="@(l => l.Title)" />
+                            <Column TItem="LotRow" Title="Opened" Value="@(l => Money.Date(l.Opened))" InitialSort="asc" />
+                            <Column TItem="LotRow" Title="Closed" Value="@(l => Money.Date(l.Closed))" />
+                            <Column TItem="LotRow" Title="Bought" Numeric SortBy="@(l => l.OpenedAmount)"><Template Context="l">@Ui.Shares(l.OpenedAmount)</Template></Column>
+                            <Column TItem="LotRow" Title="Held" Numeric SortBy="@(l => l.Balance)"><Template Context="l">@Ui.Shares(l.Balance)</Template></Column>
+                            <Column TItem="LotRow" Title="Remaining basis" Numeric SortBy="@(l => l.Basis)"><Template Context="l"><MoneyText Value="l.Basis" Commodity="V.Currency" /></Template></Column>
+                            <Column TItem="LotRow" Title="Realized gain" Numeric SortBy="@(l => l.Gain)"><Template Context="l"><MoneyText Value="l.Gain" Commodity="V.Currency" BlankZero /></Template></Column>
+                            <Column TItem="LotRow" Title="Status" Value="@(l => l.Closed is null ? "Open" : "Closed")">
+                                <Template Context="l">@if (l.IsClosed) { <Badge Kind="neutral" Text="Closed" /> } else { <Badge Kind="success" Text="Open" /> }</Template>
+                            </Column>
+                        </DataTable>
+                        @if (v.Unassigned > 0)
+                        {
+                            <div class="alert alert-warning" role="status" style="margin: var(--sp-2)"><Icon Name="warning" /><span>@v.Unassigned entries are not assigned to a lot. <a href="@(Ui.Invest + "/lots/" + AccountId.ToString("D"))">Open the lot viewer</a> to assign them.</span></div>
+                        }
+                    </div>
+                </Tab>
+                <Tab Id="sec-txns" Title="Transactions" Badge="@v.Entries.Count.ToString(CultureInfo.InvariantCulture)">
+                    <div class="card card-flush mt-2">
+                        <DataTable TItem="EntryRow" Items="v.Entries" PageSize="50" Caption="Transactions of the account" SearchText="@(e => e.Description + " " + e.Kind + " " + e.Lot)" Key="@(e => e.SplitId)"
+                                   OnRowClick="@(e => _transactionId = e.TransactionId)" SearchPlaceholder="Filter transactions...">
+                            <Column TItem="EntryRow" Title="Date" Value="@(e => Money.Date(e.Date))" SortBy="@(e => e.Order)" InitialSort="desc" />
+                            <Column TItem="EntryRow" Title="Description" Value="@(e => e.Description)" />
+                            <Column TItem="EntryRow" Title="Kind" Value="@(e => e.Kind)" />
+                            <Column TItem="EntryRow" Title="Shares" Numeric SortBy="@(e => e.Amount)"><Template Context="e"><span class="@Ui.Css(e.Amount)">@(e.Amount.IsZero ? "" : Ui.Shares(e.Amount))</span></Template></Column>
+                            <Column TItem="EntryRow" Title="Price" Numeric SortBy="@(e => e.Price)"><Template Context="e">@(e.Amount.IsZero || e.IsSplit ? "" : Ui.Price(e.Price))</Template></Column>
+                            <Column TItem="EntryRow" Title="Value" Numeric SortBy="@(e => e.Value)"><Template Context="e"><MoneyText Value="e.Value" Commodity="V.Currency" BlankZero /></Template></Column>
+                            <Column TItem="EntryRow" Title="Share balance" Numeric SortBy="@(e => e.Balance)"><Template Context="e">@Ui.Shares(e.Balance)</Template></Column>
+                            <Column TItem="EntryRow" Title="Lot" Value="@(e => e.Lot)" />
+                        </DataTable>
+                    </div>
+                </Tab>
+                <Tab Id="sec-prices" Title="Price history" Badge="@v.Prices.Count.ToString(CultureInfo.InvariantCulture)">
+                    <div class="stack mt-2">
+                        @if (v.Prices.Count >= 2)
+                        {
+                            <div class="card">
+                                <LineChart Categories="@v.Prices.Select(p => Money.Date(p.Date)).ToList()" Title="@("Price of " + v.Symbol + " in " + v.Currency.Mnemonic)" AriaLabel="Price history"
+                                           Series="@(new[] { new ChartSeriesModel(v.Symbol, v.Prices.Select(p => p.Value.ToDouble()).ToList()) })" ValueFormat="@(x => x.ToString("#,0.00##", CultureInfo.InvariantCulture))" />
+                            </div>
+                        }
+                        <div class="card card-flush">
+                            <div class="card-header"><h2>Stored prices</h2><a class="btn btn-sm" href="@(Ui.Invest + "/prices?commodity=" + Uri.EscapeDataString(v.CommodityName))">Edit prices</a></div>
+                            <DataTable TItem="PriceRow" Items="v.Prices" PageSize="25" Caption="Stored prices" EmptyText="No prices are stored for this security.">
+                                <Column TItem="PriceRow" Title="Date" Value="@(p => Money.Date(p.Date))" InitialSort="desc" />
+                                <Column TItem="PriceRow" Title="Price" Numeric SortBy="@(p => p.Value)"><Template Context="p">@Ui.Price(p.Value)</Template></Column>
+                                <Column TItem="PriceRow" Title="Source" Value="@(p => p.Source)" />
+                                <Column TItem="PriceRow" Title="Type" Value="@(p => p.Type)" />
+                            </DataTable>
+                        </div>
+                    </div>
+                </Tab>
+            </Tabs>
+        </div>
+        <TransactionDetail TransactionId="_transactionId" OnClose="() => _transactionId = null" />
+    }
+</RequireBook>
+
+@code {
+    private sealed record LotRow(Guid Id, string Title, DateOnly? Opened, DateOnly? Closed, Rational OpenedAmount, Rational Balance, Rational Basis, Rational Gain, bool IsClosed);
+    private sealed record EntryRow(Guid SplitId, Guid TransactionId, DateOnly Date, int Order, string Description, string Kind, Rational Amount, Rational Price, Rational Value, Rational Balance, string Lot, bool IsSplit);
+    private sealed record PriceRow(DateOnly Date, Rational Value, string Source, string Type);
+    private sealed record View(string Account, string Symbol, string SecurityName, string CommodityName, Commodity Currency, Rational Units, bool IsShort, Rational Price, string PriceMarker,
+        DateOnly? PriceDate, Rational Value, Rational Basis, Rational Unrealized, Rational Realized, Rational Income, Rational TotalReturn, Rational? RateOfReturn, string Policy, int OpenLots,
+        int Unassigned, List<LotRow> Lots, List<EntryRow> Entries, List<PriceRow> Prices);
+
+    [Parameter] public Guid AccountId { get; set; }
+
+    // The shared DataTable builds its header, cells and footer from the Column parameters of the previous render
+    // (the columns receive their new parameters only after the table's markup is built). Column content therefore
+    // must not capture a local of the page's render: it reads the current view through this property instead.
+    private View V => _view!;
+
+    private View? _view;
+    private string? _tab;
+    private Guid? _transactionId;
+    private Guid _loadedFor;
+
+    private string Trade(string kind) => Ui.Invest + "/trade?account=" + AccountId.ToString("D") + "&kind=" + kind;
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedFor != AccountId) Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        _loadedFor = AccountId;
+        _view = null;
+        if (!Host.IsOpen || AccountId == Guid.Empty) return;
+        TryRun(() => _view = Read<View?>(book =>
+        {
+            var account = book.FindAccount(AccountId);
+            if (account is null || account.Commodity is null || account.Commodity.IsCurrency) return null;
+            var lots = new LotService(book);
+            var trades = new StockTransactions(book, lots);
+            var currency = trades.GetTransactionCurrency(account);
+            var adv = new PortfolioService(book).AdvancedPortfolio(new AdvancedPortfolioOptions { Accounts = new[] { account }, Currency = currency, IncludeZeroShares = true });
+            var row = adv.Rows.FirstOrDefault();
+            var lotInfos = lots.DescribeLots(account, includeClosed: true);
+            var lotTitles = lotInfos.ToDictionary(l => l.Lot.Id, l => l.Lot.Title);
+            int order = 0;
+            var entries = account.Splits.Select(s =>
+            {
+                string? kind = s.Transaction.Slots.GetRawJson(InvestmentSlots.StockTransactionKind)?.Trim('"');
+                string label = lots.Gains.IsGainsSplit(s) ? "Realized gain"
+                    : lots.Gains.IsManualGainsSplit(s) ? "Entered gain"
+                    : Enum.TryParse<StockTransactionKind>(kind, out var k) ? StockTransactions.DisplayName(k)
+                    : s.IsStockSplit ? "Stock split" : s.Action;
+                return new EntryRow(s.Id, s.Transaction.Id, s.Transaction.PostedDate, order++, s.Transaction.Description, label, s.Amount, s.SharePrice, s.Value, s.RunningBalance,
+                    s.LotId is { } lotId && lotTitles.TryGetValue(lotId, out var title) ? title : "", s.IsStockSplit);
+            }).ToList();
+            var prices = book.Prices.GetPrices(account.Commodity, currency).OrderBy(p => p.Time)
+                .Select(p => new PriceRow(p.Date, p.Value, Ui.Humanize(p.Source.ToString()), p.Type ?? "")).ToList();
+            return new View(account.FullName, account.Commodity.Mnemonic, account.Commodity.FullName, account.Commodity.UniqueName, currency, account.Balance, account.Balance.IsNegative,
+                row?.Price ?? Rational.Zero, row is null ? "" : PortfolioPage.Marker(row.PriceOrigin), prices.Count > 0 ? prices[^1].Date : null,
+                row?.Value ?? Rational.Zero, row?.Basis ?? Rational.Zero, row?.UnrealizedGain ?? Rational.Zero, row?.RealizedGain ?? Rational.Zero, row?.Income ?? Rational.Zero,
+                row?.TotalReturn ?? Rational.Zero, row?.RateOfReturn, LotPolicies.Resolve(LotPolicies.Get(account)).DisplayName, lotInfos.Count(l => !l.IsClosed),
+                lots.GetUnassignedSplits(account).Count,
+                lotInfos.Select(l => new LotRow(l.Lot.Id, l.Lot.Title, l.OpenedOn, l.ClosedOn, l.OpenedAmount, l.Balance, l.RemainingBasis, l.RealizedGain, l.IsClosed)).ToList(),
+                entries, prices);
+        }));
+    }
+}

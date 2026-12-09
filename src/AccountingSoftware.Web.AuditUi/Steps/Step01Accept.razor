@@ -1,0 +1,176 @@
+@inherits StepBase
+@* Phase I, step 1: accept client and perform initial planning. *@
+
+<section class="card au-section">
+    <div class="card-header"><strong>Client acceptance checklist</strong></div>
+    <ChecklistEditor Items="E.Acceptance.Checklist" Prefix="acc" Caption="Client acceptance checklist" Disabled="@(!Editable)"
+                     OnAnswer="@((key, answer, comment) => { ClearMessages(); return Ctx.Act((a, e) => a.AnswerAcceptance(e, key, answer, comment)); })" />
+</section>
+
+<div class="grid grid-2">
+    <section class="card au-section">
+        <div class="card-header"><strong>Engagement letter</strong>
+            <Badge Kind="@(E.Acceptance.EngagementLetterSigned ? "success" : "warning")" Text="@(E.Acceptance.EngagementLetterSigned ? "Signed" : "Not recorded")" /></div>
+        @if (E.Acceptance.EngagementLetterSigned)
+        {
+            <p>Signed on @Money.Date(E.Acceptance.EngagementLetterDate), reference @(E.Acceptance.EngagementLetterReference.Length > 0 ? E.Acceptance.EngagementLetterReference : "(none)").</p>
+        }
+        @if (Editable)
+        {
+            <form class="form" @onsubmit="RecordLetter" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_letterError" />
+                <div class="form-grid">
+                    <FormField Label="Signed on" For="s1-letter-date" Required Error="@_letterDateError"><DateInput Id="s1-letter-date" @bind-Value="_letterDate" Required /></FormField>
+                    <FormField Label="Reference" For="s1-letter-ref"><input id="s1-letter-ref" class="input" @bind="_letterRef" maxlength="80" /></FormField>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn">Record engagement letter</button></div>
+            </form>
+        }
+    </section>
+
+    <section class="card au-section">
+        <div class="card-header"><strong>Client acceptance</strong>
+            <Badge Kind="@(E.Acceptance.Accepted ? "success" : "neutral")" Text="@(E.Acceptance.Accepted ? "Client accepted" : "Not yet accepted")" /></div>
+        @if (E.Acceptance.Accepted)
+        {
+            <p>Accepted by @Ctx.UserLabel(E.Acceptance.AcceptedBy), @L.Time(E.Acceptance.AcceptedAt).</p>
+        }
+        else
+        {
+            <p class="muted">The client can be accepted once the checklist is answered, the engagement letter is signed and the independence declaration has been made.</p>
+        }
+        @if (Editable && !E.Acceptance.Accepted)
+        {
+            <FormError Message="@_acceptError" />
+            <button type="button" class="btn btn-primary" @onclick="Accept"><Icon Name="check" /> Accept client</button>
+        }
+    </section>
+</div>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Independence</strong>
+        <Badge Kind="@(E.Independence.Impaired ? "danger" : "success")" Text="@(E.Independence.Impaired ? "Independence impaired" : "No unsafeguarded threat")" />
+        <Badge Kind="@(E.Independence.Declared ? "success" : "warning")" Text="@(E.Independence.Declared ? "Declared" : "Not declared")" /></div>
+    <p class="muted small">Record threats to independence (fee dependence, non-audit services, familiarity ...) and the safeguards applied. A significant threat without a safeguard impairs
+        independence: only a disclaimer of opinion can then be issued.</p>
+    <div class="table-wrap">
+        <table class="table table-dense">
+            <caption class="sr-only">Threats to independence</caption>
+            <thead><tr><th scope="col">Threat</th><th scope="col">Description</th><th scope="col">Significant</th><th scope="col" style="width:40%">Safeguard</th></tr></thead>
+            <tbody>
+                @if (E.Independence.Threats.Count == 0) { <tr><td colspan="4" class="table-empty muted">No threats recorded.</td></tr> }
+                @foreach (var t in E.Independence.Threats)
+                {
+                    <tr class="@(t.Significant && string.IsNullOrWhiteSpace(t.Safeguard) ? "au-flag" : "")">
+                        <td>@L.Of(t.Type)</td><td>@t.Description</td><td>@(t.Significant ? "yes" : "no")</td>
+                        <td>
+                            @if (Ctx.CanEdit)
+                            {
+                                <input class="input au-wide" aria-label="@("Safeguard for " + t.Description)" value="@t.Safeguard" placeholder="No safeguard"
+                                       @onchange="@(args => { ClearMessages(); _threatError = Do((a, e) => a.SetSafeguard(e, t.Id, args.Value?.ToString()?.Trim() ?? string.Empty), "Safeguard saved."); })" />
+                            }
+                            else { @t.Safeguard }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Ctx.CanEdit)
+    {
+        <form class="form mt-2" @onsubmit="AddThreat" @onsubmit:preventDefault novalidate>
+            <fieldset class="fieldset">
+                <legend>Add a threat</legend>
+                <FormError Message="@_threatError" />
+                <div class="form-grid">
+                    <FormField Label="Kind of threat" For="s1-threat-type">
+                        <select id="s1-threat-type" class="input input-select" @bind="_threatType">
+                            @foreach (var t in Enum.GetValues<IndependenceThreatType>()) { <option value="@t">@L.Of(t)</option> }
+                        </select>
+                    </FormField>
+                    <FormField Label="Description" For="s1-threat-desc" Required Error="@_threatDescError"><input id="s1-threat-desc" class="input" @bind="_threatDesc" /></FormField>
+                    <FormField Label="Safeguard" For="s1-threat-safe"><input id="s1-threat-safe" class="input" @bind="_threatSafeguard" /></FormField>
+                </div>
+                <label class="checkbox"><input type="checkbox" @bind="_threatSignificant" /> Significant threat</label>
+                <div class="form-actions"><button type="submit" class="btn"><Icon Name="plus" /> Add threat</button></div>
+            </fieldset>
+        </form>
+    }
+
+    <h3 class="au-h3 mt-4">Independence declaration</h3>
+    @if (E.Independence.Declared)
+    {
+        <blockquote class="au-note"><pre class="au-pre">@E.Independence.Statement</pre>
+            <div class="au-note-by">Declared by @Ctx.UserLabel(E.Independence.DeclaredBy), @L.Time(E.Independence.DeclaredAt)</div></blockquote>
+        @if (E.Independence.DeclaredBy != E.LeadAuditor)
+        {
+            <div class="alert alert-warning" role="status">The lead auditor has changed since the declaration: @Ctx.UserLabel(E.LeadAuditor) must declare again before the report can be issued.</div>
+        }
+    }
+    @if (Ctx.CanEdit)
+    {
+        @if (Ctx.IsLead)
+        {
+            <form class="form" @onsubmit="Declare" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_declareError" />
+                <FormField Label="Statement" For="s1-statement"
+                           Hint="@(E.Independence.Impaired ? "Independence is impaired: the standard statement cannot be made. Record safeguards above, or write a statement that discloses the threats." : "Leave empty for the standard declaration that there were no contraventions of the independence requirements.")">
+                    <textarea id="s1-statement" class="input" rows="2" @bind="_statement"></textarea>
+                </FormField>
+                <div class="form-actions"><button type="submit" class="btn btn-primary">@(E.Independence.Declared ? "Declare again" : "Make the independence declaration")</button></div>
+            </form>
+        }
+        else
+        {
+            <p class="muted"><Icon Name="lock" /> Only the lead auditor (@Ctx.UserLabel(E.LeadAuditor)) makes the independence declaration. Switch user in the top bar to declare.</p>
+        }
+    }
+</section>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.AcceptClientAndPerformInitialPlanning;
+
+    private DateOnly? _letterDate;
+    private string _letterRef = "", _threatDesc = "", _threatSafeguard = "", _statement = "";
+    private IndependenceThreatType _threatType = IndependenceThreatType.NonAuditServices;
+    private bool _threatSignificant = true;
+    private string? _letterError, _letterDateError, _acceptError, _threatError, _threatDescError, _declareError;
+
+    // The message of a refused action describes the engagement as it was then: any further action in this panel
+    // drops the messages of the earlier ones, so that "the checklist is not answered" does not stay next to the
+    // accept button after the checklist was answered.
+    private void ClearMessages() => _letterError = _acceptError = _threatError = _declareError = null;
+
+    private void Accept()
+    {
+        ClearMessages();
+        _acceptError = Do((a, e) => a.AcceptClient(e), "Client accepted.");
+    }
+
+    private void RecordLetter()
+    {
+        ClearMessages();
+        _letterDateError = _letterDate is null ? "Enter the date the letter was signed." : null;
+        if (_letterDateError is not null) return;
+        var (date, reference) = (_letterDate!.Value, _letterRef.Trim());
+        _letterError = Do((a, e) => a.RecordEngagementLetter(e, date, reference), "Engagement letter recorded.");
+    }
+
+    private void AddThreat()
+    {
+        ClearMessages();
+        _threatDescError = string.IsNullOrWhiteSpace(_threatDesc) ? "Describe the threat." : null;
+        if (_threatDescError is not null) return;
+        var (type, desc, safe, significant) = (_threatType, _threatDesc.Trim(), _threatSafeguard.Trim(), _threatSignificant);
+        _threatError = Do((a, e) => a.AddIndependenceThreat(e, type, desc, safe, significant), "Threat recorded.");
+        if (_threatError is null) { _threatDesc = _threatSafeguard = ""; }
+    }
+
+    private void Declare()
+    {
+        ClearMessages();
+        string? statement = string.IsNullOrWhiteSpace(_statement) ? null : _statement.Trim();
+        _declareError = Do((a, e) => a.DeclareIndependence(e, statement), "Independence declared.");
+        if (_declareError is null) _statement = "";
+    }
+}

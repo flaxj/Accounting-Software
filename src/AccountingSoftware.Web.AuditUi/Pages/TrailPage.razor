@@ -1,0 +1,42 @@
+@page "/audit/trail"
+@page "/audit/engagements/{Id:guid}/trail"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="trail" OnSelect="@((Guid id) => SelectEngagement(id, "trail"))"
+                 Title="Engagement audit trail" Subtitle="Every change made to the engagement: who, when and what.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            <section class="card card-flush au-section">
+                <DataTable TItem="AuditTrailEntry" Items="c.E.Trail" PageSize="50" Caption="Engagement audit trail" Key="t => t.Sequence" EmptyText="No entries yet."
+                           SearchText="@(t => t.User + " " + t.Action + " " + t.Detail + (t.Step is { } s ? " step " + (int)s : ""))" SearchPlaceholder="Filter by user, action or detail...">
+                    <Toolbar>
+                        <DownloadButton Label="Download (CSV)" FileName="audit-trail.csv" ContentType="text/csv" Text="@(() => Csv(c))" />
+                    </Toolbar>
+                    <ChildContent>
+                        <Column TItem="AuditTrailEntry" Title="#" Numeric SortBy="t => t.Sequence" InitialSort="desc"><Template Context="t">@t.Sequence</Template></Column>
+                        <Column TItem="AuditTrailEntry" Title="When" SortBy="t => t.At"><Template Context="t">@Money.DateTime(t.At)</Template></Column>
+                        <Column TItem="AuditTrailEntry" Title="User" Value="t => c.UserLabel(t.User)" />
+                        <Column TItem="AuditTrailEntry" Title="Step" SortBy="@(t => t.Step is { } s ? (int)s : 0)">
+                            <Template Context="t">@if (t.Step is { } s) { <a href="@c.StepHref(s)" title="@L.Step(s)">@((int)s)</a> }</Template>
+                        </Column>
+                        <Column TItem="AuditTrailEntry" Title="Action" Value="t => t.Action" />
+                        <Column TItem="AuditTrailEntry" Title="Detail" Value="t => t.Detail" />
+                    </ChildContent>
+                </DataTable>
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>
+
+@code {
+    private static string Csv(AuditContext c)
+    {
+        static string Q(string v) => "\"" + (v.Length > 0 && "=+-@".Contains(v[0]) ? "'" : "") + v.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        var sb = new System.Text.StringBuilder("Sequence,At,User,Step,Action,Detail\r\n");
+        foreach (var t in c.E.Trail)
+            sb.Append(t.Sequence.ToString(CultureInfo.InvariantCulture)).Append(',').Append(t.At.ToString("yyyy-MM-ddTHH:mm:ssK", CultureInfo.InvariantCulture)).Append(',')
+              .Append(Q(t.User)).Append(',').Append(t.Step is { } s ? ((int)s).ToString(CultureInfo.InvariantCulture) : "").Append(',').Append(Q(t.Action)).Append(',').Append(Q(t.Detail)).Append("\r\n");
+        return sb.ToString();
+    }
+}

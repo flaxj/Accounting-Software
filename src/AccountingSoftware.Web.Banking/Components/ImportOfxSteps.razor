@@ -1,0 +1,328 @@
+@* OFX/QFX import: lists the statements of the file, lets the user choose (or create) the book account of every
+   statement that is not known yet, then runs the matcher review. Transfers between two accounts of the same file
+   are reviewed in a second pass so the matcher can pair their second leg with the transaction just added. *@
+@inherits BankingPage
+
+@if (_session is not null)
+{
+    <ImportReview Session="_session" Heading="@(_pass == 2 ? "Review, second pass: transfers between the imported accounts" : "Review: " + File.Name)"
+                  OnDone="PassDone" OnCancel="BackToAccounts" />
+}
+else
+{
+    <FormError Message="@Error" />
+    <h2>Statements in @File.Name</h2>
+    @if (_organization is not null)
+    {
+        <p class="muted mt-0">Financial institution: @_organization</p>
+    }
+    @if (_statements.Count == 0)
+    {
+        <EmptyState Icon="warning" Title="No statements found" Text="The file contains no bank or credit-card statement that can be imported." />
+    }
+    else
+    {
+        <div class="table-wrap">
+            <div class="table-scroll">
+                <table class="table">
+                    <caption class="sr-only">Statements of the file and the accounts they are imported into</caption>
+                    <thead>
+                        <tr><th scope="col">Statement</th><th scope="col">Bank account id</th><th scope="col">Currency</th><th scope="col" class="num">Transactions</th>
+                            <th scope="col">Period</th><th scope="col" class="num">Ledger balance</th><th scope="col">Account in the book</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var st in _statements)
+                        {
+                            <tr @key="st.Index">
+                                <td>@st.Kind</td>
+                                <td class="mono">@st.OnlineId</td>
+                                <td>@st.Currency</td>
+                                <td class="num">@Bk.Int(st.Count)</td>
+                                <td>@st.Period</td>
+                                <td class="num">@st.Balance</td>
+                                <td>
+                                    <div class="bk-inline">
+                                        <span class="bk-wide">
+                                            <AccountPicker AriaLabel="@("Account for statement " + st.OnlineId)" Value="st.AccountId" ValueChanged="id => Assign(st.Index, id)" Disabled="@(!CanEdit)" />
+                                        </span>
+                                        @if (st.Auto)
+                                        {
+                                            <Badge Kind="success" Text="remembered" Title="Found by the bank account id of an earlier import" />
+                                        }
+                                        else if (st.AccountId is null)
+                                        {
+                                            <Badge Kind="warning" Text="not assigned" />
+                                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenCreate(st)"><Icon Name="plus" /> New account</button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <p class="muted">The chosen account is remembered with the bank's account id, so the next file of this account is assigned automatically.</p>
+    }
+    @if (_warnings.Count > 0)
+    {
+        <div class="alert alert-warning" role="status">
+            <Icon Name="warning" />
+            <ul class="bk-list">
+                @foreach (string w in _warnings)
+                {
+                    <li>@w</li>
+                }
+            </ul>
+        </div>
+    }
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" disabled="@(!_statements.Any(s => s.AccountId is not null))" @onclick="Continue">Continue to review</button>
+        <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Choose another file</button>
+    </div>
+}
+
+<Modal Visible="_createFor is not null" Title="New account for the statement" Size="md" OnClose="() => _createFor = null">
+    <ChildContent>
+        <form class="form" id="ofx-create" @onsubmit="Create" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Account name" For="ofx-name" Required Error="@_nameError">
+                <input id="ofx-name" class="input" maxlength="120" @bind="_newName" />
+            </FormField>
+            <div class="form-grid">
+                <FormField Label="Type" For="ofx-type" Required>
+                    <select id="ofx-type" class="input" @bind="_newType">
+                        <option value="Bank">Bank</option>
+                        <option value="Credit">Credit card</option>
+                        <option value="Cash">Cash</option>
+                        <option value="Asset">Asset</option>
+                        <option value="Liability">Liability</option>
+                    </select>
+                </FormField>
+                <FormField Label="Parent account" For="ofx-parent" Hint="Leave empty for a top-level account.">
+                    <AccountPicker Id="ofx-parent" @bind-Value="_newParent" AllowPlaceholder />
+                </FormField>
+            </div>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _createFor = null">Cancel</button>
+        <button type="submit" form="ofx-create" class="btn btn-primary">Create and assign</button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter, EditorRequired] public UploadedFile File { get; set; } = default!;
+    [Parameter] public ImportSettings MatcherSettings { get; set; } = ImportSettings.Default;
+    [Parameter] public EventCallback<ImportOutcome> OnDone { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private sealed record StatementVm(int Index, string Kind, string OnlineId, string Currency, int Count, string Period, string Balance, Guid? AccountId, bool Auto,
+        string DefaultName, AccountType? DefaultType);
+
+    private UploadedFile? _loaded;
+    private OfxDocument? _document;
+    private OfxImportBatch? _batch;
+    private object? _token;
+    private int _prepareWarnings;
+    private string? _organization;
+    private List<StatementVm> _statements = new();
+    private List<string> _warnings = new();
+
+    private ImportSession? _session;
+    private int _pass;
+    private ImportOutcome? _first;
+
+    private StatementVm? _createFor;
+    private string _newName = "";
+    private AccountType _newType = AccountType.Bank;
+    private Guid? _newParent;
+    private string? _nameError, _dialogError;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, File)) return;
+        _loaded = File;
+        _session = null;
+        _pass = 0;
+        Prepare();
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (_loaded is null) return;
+        if (!IsCurrentBook(_token))
+        {
+            // another book: resolve the statements again against it
+            _session = null;
+            if (HasBook) Prepare();
+            return;
+        }
+        if (_session is null) LoadView();
+    }
+
+    private void Prepare()
+    {
+        _batch = null;
+        _statements = new();
+        _warnings = new();
+        try
+        {
+            _document = OfxParser.Parse(File.Content);
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            Error = "The file could not be read as OFX: " + Errors.Friendly(ex);
+            return;
+        }
+        var document = _document;
+        _organization = document.Organization;
+        Error = Peek(book =>
+        {
+            _batch = new OfxImporter(book).Prepare(document);
+            _prepareWarnings = _batch.Warnings.Count;
+        });
+        _token = BookToken();
+        LoadView();
+    }
+
+    private void LoadView()
+    {
+        var batch = _batch;
+        if (batch is null) return;
+        string? error = Peek(_ =>
+        {
+            _statements = batch.Statements.Select((s, i) =>
+            {
+                var st = s.Statement;
+                var commodity = s.Account?.Commodity ?? s.DefaultCommodity;
+                string period = st.StartDate is { } a && st.EndDate is { } b ? $"{Money.Date(DateOnly.FromDateTime(a.DateTime))} to {Money.Date(DateOnly.FromDateTime(b.DateTime))}" : "";
+                string balance = s.EndingBalance is { } eb
+                    ? Money.Format(s.Account?.ToDisplaySign(eb) ?? eb, commodity) + (s.EndingBalanceDate is { } d ? " on " + Money.Date(d) : "")
+                    : "";
+                return new StatementVm(i, st.Kind == OfxStatementKind.CreditCard ? "Credit card" : "Bank " + st.AccountType.ToLowerInvariant(), st.OnlineAccountId ?? "(none)",
+                    st.Currency ?? "", st.Transactions.Count, period, balance, s.Account?.Id, s.AccountMatchedAutomatically, s.DefaultAccountName, s.DefaultAccountType);
+            }).ToList();
+            _warnings = batch.Warnings.ToList();
+        });
+        if (error is not null) Error = error;
+    }
+
+    private void Assign(int index, Guid? accountId)
+    {
+        var batch = _batch;
+        if (batch is null || accountId is not { } id) { LoadView(); return; }
+        Try(book => new OfxImporter(book).AssignAccount(batch.Statements[index], book.GetAccount(id)));
+        LoadView();
+    }
+
+    private void OpenCreate(StatementVm st)
+    {
+        _createFor = st;
+        _newName = st.DefaultName;
+        _newType = st.DefaultType ?? AccountType.Bank;
+        _newParent = null;
+        _nameError = _dialogError = null;
+    }
+
+    private void Create()
+    {
+        var batch = _batch;
+        if (batch is null || _createFor is null) return;
+        _nameError = string.IsNullOrWhiteSpace(_newName) ? "Enter a name for the account." : null;
+        if (_nameError is not null) return;
+        int index = _createFor.Index;
+        string name = _newName.Trim();
+        var type = _newType;
+        Guid? parent = _newParent;
+        _dialogError = Exec(book => new OfxImporter(book).CreateAccount(batch.Statements[index], parent is { } p ? book.GetAccount(p) : null, name, type));
+        if (_dialogError is not null) return;
+        _createFor = null;
+        Toasts.Success($"Account '{name}' created.");
+        LoadView();
+    }
+
+    private void Continue()
+    {
+        var batch = _batch;
+        if (batch is null) return;
+        ImportSession? session = null;
+        Error = Peek(book =>
+        {
+            // CreateDrafts appends: start from a clean batch when the user comes back to this step
+            batch.Drafts.Clear();
+            batch.HeldBackDrafts.Clear();
+            if (batch.Warnings.Count > _prepareWarnings) batch.Warnings.RemoveRange(_prepareWarnings, batch.Warnings.Count - _prepareWarnings);
+            new OfxImporter(book).CreateDrafts(batch);
+            session = new ImportSession(book, MatcherSettings);
+            session.AddDrafts(batch.Drafts);
+        });
+        if (Error is not null || session is null) return;
+        _first = null;
+        _pass = 1;
+        _session = session;
+        LoadView();
+    }
+
+    private void BackToAccounts()
+    {
+        _session = null;
+        _pass = 0;
+        LoadView();
+    }
+
+    private async Task PassDone(ImportOutcome outcome)
+    {
+        var batch = _batch;
+        if (batch is null) { await OnDone.InvokeAsync(outcome); return; }
+        if (_pass == 1)
+        {
+            _first = outcome;
+            ImportSession? second = null;
+            int held = 0;
+            string? error = Peek(book =>
+            {
+                held = batch.HeldBackDrafts.Count;
+                if (held == 0) return;
+                second = new ImportSession(book, MatcherSettings);
+                second.AddDrafts(batch.HeldBackDrafts);
+            });
+            if (error is null && second is not null && held > 0)
+            {
+                _pass = 2;
+                _session = second;
+                return;
+            }
+        }
+        await OnDone.InvokeAsync(Combine(batch, _pass == 2 ? _first : null, outcome));
+    }
+
+    private ImportOutcome Combine(OfxImportBatch batch, ImportOutcome? first, ImportOutcome last)
+    {
+        var lines = new List<string>();
+        var warnings = new List<string>();
+        var links = new List<ImportLink>();
+        if (first is not null)
+        {
+            lines.AddRange(first.Lines.Select(l => "First pass: " + l));
+            lines.AddRange(last.Lines.Select(l => "Second pass (transfers): " + l));
+            warnings.AddRange(first.Warnings);
+        }
+        else lines.AddRange(last.Lines);
+        warnings.AddRange(last.Warnings);
+        Peek(_ =>
+        {
+            if (batch.SkippedTransactions > 0) lines.Add($"{Bk.Int(batch.SkippedTransactions)} statement line(s) were skipped because they had no amount or account.");
+            warnings.AddRange(batch.Warnings);
+            foreach (var s in batch.Statements.Where(s => s.Account is not null))
+            {
+                var account = s.Account!;
+                if (s.EndingBalance is { } eb)
+                    lines.Add($"{account.FullName}: the statement shows a ledger balance of {Money.Format(account.ToDisplaySign(eb), account.Commodity)}"
+                        + (s.EndingBalanceDate is { } d ? $" on {Money.Date(d)}." : "."));
+                links.Add(new ImportLink("Reconcile " + account.FullName, $"{AreaNav.Reconcile}/{account.Id}"));
+            }
+        });
+        return new ImportOutcome("OFX import finished", lines, warnings.Distinct().ToList(), links);
+    }
+}

@@ -1,0 +1,504 @@
+@page "/ledger/find"
+@inherits BookComponentBase
+
+<PageTitle>Find transactions</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Find transactions" Subtitle="@(_scopeName is null ? "Search the whole book" : "Search within the register of " + _scopeName)"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Find transactions") })" />
+
+<RequireBook>
+    <div class="stack">
+        <div class="card">
+            <FormError Message="@_error" />
+            @if (_scopeName is not null)
+            {
+                <p class="mt-0">Results are limited to <a href="@($"/ledger/register/{Account}")">@_scopeName</a>. <a href="/ledger/find">Search the whole book instead</a></p>
+            }
+            <div class="lg-toolbar mb-2">
+                <label class="lg-inline">Match
+                    <select class="input" value="@(_matchAll ? "true" : "false")" @onchange="@(e => _matchAll = e.Value?.ToString() == "true")" aria-label="Match all or any criteria">
+                        <option value="true">all criteria</option>
+                        <option value="false">any criterion</option>
+                    </select>
+                </label>
+                <label class="checkbox"><input type="checkbox" @bind="_includeVoided" /> Include voided transactions</label>
+                <label class="lg-inline">Limit <input type="number" class="input" style="width:6rem" min="0" step="1" @bind="_max" aria-label="Maximum number of splits (0 = no limit)" /></label>
+            </div>
+            <div class="lg-toolbar mb-2" role="group" aria-label="Transaction filters">
+                <span class="muted">Transactions must also be</span>
+                <label class="lg-inline">Approval
+                    <select class="input" @bind="_approval" aria-label="Approval">
+                        <option value="">approved or not</option>
+                        <option value="yes">approved</option>
+                        <option value="no">not approved</option>
+                    </select>
+                </label>
+                <label class="lg-inline">Documents
+                    <select class="input" @bind="_documents" aria-label="Document references">
+                        <option value="">with or without</option>
+                        <option value="yes">with document references</option>
+                        <option value="no">without document references</option>
+                    </select>
+                </label>
+                <label class="lg-inline">Entered by
+                    <select class="input" @bind="_enteredBy" aria-label="Entered by user">
+                        <option value="">anyone</option>
+                        @foreach (var u in _enteredByUsers)
+                        {
+                            <option value="@u">@u</option>
+                        }
+                    </select>
+                </label>
+                <span class="muted small">With one of these set, an empty text criterion is ignored.</span>
+            </div>
+
+            <div role="group" aria-label="Search criteria">
+                @for (int i = 0; i < _criteria.Count; i++)
+                {
+                    var c = _criteria[i];
+                    string n = (i + 1).ToString(CultureInfo.InvariantCulture);
+                    <div class="lg-crit" @key="c.Key">
+                        <select class="input" value="@c.Field.ToString()" @onchange="e => FieldChanged(c, e)" aria-label="@($"Criterion {n} field")">
+                            @foreach (var f in Enum.GetValues<FindField>())
+                            {
+                                <option value="@f.ToString()">@FieldName(f)</option>
+                            }
+                        </select>
+                        @switch (KindOf(c.Field))
+                        {
+                            case Kind.Text:
+                                <select class="input" @bind="c.Match" aria-label="@($"Criterion {n} comparison")">
+                                    <option value="@TextMatch.Contains">contains</option>
+                                    <option value="@TextMatch.DoesNotContain">does not contain</option>
+                                    <option value="@TextMatch.Equals">equals</option>
+                                    <option value="@TextMatch.MatchesRegex">matches regex</option>
+                                    <option value="@TextMatch.DoesNotMatchRegex">does not match regex</option>
+                                </select>
+                                <EnterArea Class="lg-crit-value" OnEnter="() => Search(SearchMode.NewSearch)">
+                                    <input class="input" @bind="c.Text" maxlength="200" aria-label="@($"Criterion {n} text")" autocomplete="off" />
+                                </EnterArea>
+                                <label class="checkbox"><input type="checkbox" @bind="c.CaseSensitive" /> Match case</label>
+                                break;
+                            case Kind.Date:
+                                <select class="input" @bind="c.DateMode" aria-label="@($"Criterion {n} comparison")">
+                                    <option value="between">is between</option>
+                                    <option value="@CompareOp.LessThan">is before</option>
+                                    <option value="@CompareOp.LessOrEqual">is before or on</option>
+                                    <option value="@CompareOp.Equal">is on</option>
+                                    <option value="@CompareOp.NotEqual">is not on</option>
+                                    <option value="@CompareOp.GreaterThan">is after</option>
+                                    <option value="@CompareOp.GreaterOrEqual">is on or after</option>
+                                </select>
+                                <div class="lg-crit-value">
+                                    <DateInput @bind-Value="c.Date" AriaLabel="@($"Criterion {n} date")" />
+                                    @if (c.DateMode == "between")
+                                    {
+                                        <span>and</span>
+                                        <DateInput @bind-Value="c.Date2" AriaLabel="@($"Criterion {n} end date")" />
+                                    }
+                                </div>
+                                <span></span>
+                                break;
+                            case Kind.Number:
+                                <select class="input" @bind="c.Op" aria-label="@($"Criterion {n} comparison")">
+                                    <option value="@CompareOp.LessThan">less than</option>
+                                    <option value="@CompareOp.LessOrEqual">less than or equal to</option>
+                                    <option value="@CompareOp.Equal">equal to</option>
+                                    <option value="@CompareOp.NotEqual">not equal to</option>
+                                    <option value="@CompareOp.GreaterThan">greater than</option>
+                                    <option value="@CompareOp.GreaterOrEqual">greater than or equal to</option>
+                                </select>
+                                <EnterArea Class="lg-crit-value" OnEnter="() => Search(SearchMode.NewSearch)">
+                                    <AmountInput @bind-Value="c.Number" Fraction="1000000" AllowNegative="false" AriaLabel="@($"Criterion {n} amount")" ErrorChanged="@(e => _bad.Set(c.Key.ToString(), e))" />
+                                </EnterArea>
+                                <select class="input" @bind="c.Sign" aria-label="@($"Criterion {n} debit or credit")">
+                                    <option value="@SignMatch.Any">debit or credit</option>
+                                    <option value="@SignMatch.Debit">debit only</option>
+                                    <option value="@SignMatch.Credit">credit only</option>
+                                </select>
+                                break;
+                            case Kind.Reconcile:
+                                <span class="muted" style="align-self:center">is one of</span>
+                                <div class="lg-crit-value">
+                                    <label class="checkbox"><input type="checkbox" @bind="c.N" /> Not reconciled</label>
+                                    <label class="checkbox"><input type="checkbox" @bind="c.C" /> Cleared</label>
+                                    <label class="checkbox"><input type="checkbox" @bind="c.Y" /> Reconciled</label>
+                                    <label class="checkbox"><input type="checkbox" @bind="c.F" /> Frozen</label>
+                                    <label class="checkbox"><input type="checkbox" @bind="c.V" /> Voided</label>
+                                </div>
+                                <span></span>
+                                break;
+                            case Kind.Flag:
+                                <select class="input" value="@(c.Flag ? "true" : "false")" @onchange="@(e => c.Flag = e.Value?.ToString() == "true")" aria-label="@($"Criterion {n} value")">
+                                    <option value="true">@(c.Field == FindField.Balanced ? "is balanced" : "is a closing entry")</option>
+                                    <option value="false">@(c.Field == FindField.Balanced ? "is not balanced" : "is not a closing entry")</option>
+                                </select>
+                                <span></span>
+                                <span></span>
+                                break;
+                            case Kind.Account:
+                                if (c.Field == FindField.Account)
+                                {
+                                    <select class="input" value="@(c.Flag ? "true" : "false")" @onchange="@(e => c.Flag = e.Value?.ToString() == "true")" aria-label="@($"Criterion {n} comparison")">
+                                        <option value="true">matches any of</option>
+                                        <option value="false">matches none of</option>
+                                    </select>
+                                }
+                                else
+                                {
+                                    <span class="muted" style="align-self:center">transaction touches all of</span>
+                                }
+                                <div>
+                                    <AccountPicker Value="null" ValueChanged="id => AddAccount(c, id)" AllowPlaceholder Placeholder="Add an account..." AriaLabel="@($"Criterion {n} add account")" />
+                                    <div class="lg-actions mt-2">
+                                        @foreach (var a in c.Accounts)
+                                        {
+                                            <Badge Kind="neutral">@a.Name <button type="button" class="link" aria-label="@("Remove " + a.Name)" @onclick="() => c.Accounts.Remove(a)">remove</button></Badge>
+                                        }
+                                    </div>
+                                </div>
+                                if (c.Field == FindField.Account)
+                                {
+                                    <label class="checkbox"><input type="checkbox" @bind="c.CaseSensitive" /> Include sub-accounts</label>
+                                }
+                                else
+                                {
+                                    <span></span>
+                                }
+                                break;
+                        }
+                        <button type="button" class="btn btn-icon btn-ghost" title="Remove criterion" aria-label="@($"Remove criterion {n}")" @onclick="() => RemoveCriterion(c)"><Icon Name="trash" Size="14" /></button>
+                    </div>
+                }
+            </div>
+
+            <div class="lg-actions mt-2">
+                <button type="button" class="btn" @onclick="AddCriterion"><Icon Name="plus" Size="12" /> Add criterion</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-primary" @onclick="() => Search(SearchMode.NewSearch)"><Icon Name="search" /> New search</button>
+                <button type="button" class="btn" disabled="@(_steps.Count == 0)" @onclick="() => Search(SearchMode.RefineCurrent)" title="Keep only current results that also match">Refine current search</button>
+                <button type="button" class="btn" disabled="@(_steps.Count == 0)" @onclick="() => Search(SearchMode.AddToCurrent)" title="Add matches to the current results">Add results to current search</button>
+                <button type="button" class="btn" disabled="@(_steps.Count == 0)" @onclick="() => Search(SearchMode.DeleteFromCurrent)" title="Remove matches from the current results">Delete results from current search</button>
+                <button type="button" class="btn btn-ghost" @onclick="ClearAll">Clear</button>
+            </div>
+        </div>
+
+        @if (_steps.Count > 0)
+        {
+            <div class="lg-actions">
+                <strong>@_splitCount.ToString(CultureInfo.InvariantCulture) splits in @_rows.Count.ToString(CultureInfo.InvariantCulture) transactions</strong>
+                <span class="muted small">@string.Join("  >  ", _steps.Select(s => s.Summary))</span>
+                <span class="spacer"></span>
+                <label class="checkbox no-print"><input type="checkbox" @bind="_showSplits" /> Show splits</label>
+            </div>
+            <RegisterTable Rows="_rows" Style="@(_showSplits ? RegisterStyle.Journal : RegisterStyle.AutoLedger)" ShowTransfer="false" Caption="Search results"
+                           SelectedId="_selected" OnSelect="r => _selected = r.TxnId" OnOpen="Open" ResetKey="_resetKey" EmptyText="No transaction matches the search." />
+        }
+    </div>
+
+    <Modal Visible="_panelOpen" Title="Transaction" Size="xl" OnClose="ClosePanel" CloseOnBackdrop="false">
+        <TxnPanel TransactionId="_panelTxn" RegisterAccountId="Account" OnClose="ClosePanel" OnNavigate="Navigate" />
+    </Modal>
+</RequireBook>
+
+@code {
+    /// <summary>Optional register account: results stay inside that register.</summary>
+    [SupplyParameterFromQuery(Name = "account")] public Guid? Account { get; set; }
+    /// <summary>Preset search on arrival: "no" lists the transactions that are not approved (voided ones excluded), "yes" the approved ones.</summary>
+    [SupplyParameterFromQuery(Name = "approval")] public string? Approval { get; set; }
+
+    private enum Kind { Text, Date, Number, Reconcile, Flag, Account }
+
+    private sealed record AccountRef(Guid Id, string Name);
+
+    private sealed class Criterion
+    {
+        public Guid Key { get; } = Guid.NewGuid();
+        public FindField Field { get; set; } = FindField.Description;
+        public TextMatch Match { get; set; } = TextMatch.Contains;
+        public bool CaseSensitive { get; set; }          // also "include sub-accounts" for the account criterion
+        public string Text { get; set; } = "";
+        public string DateMode { get; set; } = "between";
+        public DateOnly? Date { get; set; }
+        public DateOnly? Date2 { get; set; }
+        public CompareOp Op { get; set; } = CompareOp.Equal;
+        public Rational? Number { get; set; }
+        public SignMatch Sign { get; set; } = SignMatch.Any;
+        public bool N { get; set; } = true;
+        public bool C { get; set; } = true;
+        public bool Y { get; set; }
+        public bool F { get; set; }
+        public bool V { get; set; }
+        public bool Flag { get; set; } = true;
+        public List<AccountRef> Accounts { get; set; } = new();
+
+        public Criterion Clone()
+        {
+            var copy = (Criterion)MemberwiseClone();
+            copy.Accounts = Accounts.ToList();
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// Transaction-level filters that the query facade's criteria do not offer (approval, document references,
+    /// entering user); they are applied locally on the kernel query of the step.
+    /// </summary>
+    private sealed record Extras(string Approval, string Documents, string EnteredBy)
+    {
+        public bool Any => Approval.Length > 0 || Documents.Length > 0 || EnteredBy.Length > 0;
+
+        public bool Matches(AccountingSoftware.Core.Transaction t) =>
+            (Approval.Length == 0 || (t.ApprovedBy is not null) == (Approval == "yes"))
+            && (Documents.Length == 0 || (t.DocumentReferences.Count > 0) == (Documents == "yes"))
+            && (EnteredBy.Length == 0 || string.Equals(t.EnteredBy, EnteredBy, StringComparison.Ordinal));
+
+        public IEnumerable<string> Describe()
+        {
+            if (Approval.Length > 0) yield return Approval == "yes" ? "approved" : "not approved";
+            if (Documents.Length > 0) yield return Documents == "yes" ? "with document references" : "without document references";
+            if (EnteredBy.Length > 0) yield return "entered by " + EnteredBy;
+        }
+    }
+
+    private sealed record Step(List<Criterion> Criteria, bool MatchAll, SearchMode Mode, bool IncludeVoided, int Max, Extras Extras, string Summary);
+
+    private readonly List<Criterion> _criteria = new() { new Criterion() };
+    private readonly List<Step> _steps = new();
+    private bool _matchAll = true;
+    private bool _includeVoided = true;
+    private int _max;
+    private string? _error;
+    private string? _scopeName;
+    private Guid? _scopeFor = Guid.Empty;
+    private string? _presetHandled;
+    private string _approval = "", _documents = "", _enteredBy = "";
+    private IReadOnlyList<string> _enteredByUsers = Array.Empty<string>();
+    private readonly InvalidInputs _bad = new();
+    private IReadOnlyList<RowVm> _rows = Array.Empty<RowVm>();
+    private int _splitCount;
+    private bool _showSplits = true;
+    private Guid? _selected;
+    private int _resetKey;
+    private bool _panelOpen;
+    private Guid? _panelTxn;
+
+    private static Kind KindOf(FindField f) => f switch
+    {
+        FindField.Description or FindField.Notes or FindField.Memo or FindField.DescriptionNotesOrMemo or FindField.Number or FindField.Action => Kind.Text,
+        FindField.DatePosted or FindField.DateReconciled => Kind.Date,
+        FindField.Value or FindField.Shares or FindField.SharePrice => Kind.Number,
+        FindField.Reconcile => Kind.Reconcile,
+        FindField.ClosingEntries or FindField.Balanced => Kind.Flag,
+        _ => Kind.Account,
+    };
+
+    private string FieldName(FindField f) => f switch
+    {
+        FindField.DescriptionNotesOrMemo => "Description, notes or memo",
+        FindField.Number => _numberLabel,
+        FindField.Action => _actionLabel,
+        FindField.DatePosted => "Date posted",
+        FindField.DateReconciled => "Date reconciled",
+        FindField.Value => "Value (amount)",
+        FindField.Shares => "Shares (quantity)",
+        FindField.SharePrice => "Share price",
+        FindField.Reconcile => "Reconcile state",
+        FindField.ClosingEntries => "Closing entries",
+        FindField.Balanced => "Balanced",
+        FindField.Account => "Account",
+        FindField.AllAccounts => "All accounts",
+        _ => f.ToString(),
+    };
+
+    private string _numberLabel = "Number", _actionLabel = "Action";
+
+    protected override void OnBookChanged()
+    {
+        LoadScope();
+        if (_steps.Count > 0) Run();
+    }
+
+    /// <summary>The page is re-used when only the query string changes (register scope, preset): follow it.</summary>
+    protected override void OnParametersSet()
+    {
+        if (_scopeFor != Account)
+        {
+            LoadScope();
+            if (_steps.Count > 0) Run();
+        }
+        if (Approval is "yes" or "no")
+        {
+            if (_presetHandled != Approval && Host.IsOpen)
+            {
+                _presetHandled = Approval;
+                _criteria.Clear(); _criteria.Add(new Criterion()); _bad.Clear();
+                _approval = Approval; _documents = ""; _enteredBy = "";
+                _matchAll = true; _includeVoided = false;
+                Search(SearchMode.NewSearch);
+            }
+        }
+        else _presetHandled = null;
+    }
+
+    private void LoadScope()
+    {
+        var id = Account;
+        _scopeFor = id;
+        (_scopeName, _numberLabel, _actionLabel, _enteredByUsers) = ReadOr<(string?, string, string, IReadOnlyList<string>)>((null, "Number", "Action", Array.Empty<string>()), book =>
+        {
+            var labels = new TransactionSearch(book).NumberLabels;
+            var users = book.Transactions.Select(t => t.EnteredBy).Where(u => !string.IsNullOrEmpty(u)).Distinct(StringComparer.Ordinal)
+                .OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList();
+            return (id is { } a ? book.FindAccount(a)?.FullName : null, labels.Number, labels.Action, users);
+        });
+        if (_enteredBy.Length > 0 && !_enteredByUsers.Contains(_enteredBy)) _enteredBy = "";
+    }
+
+    private void FieldChanged(Criterion c, ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<FindField>(e.Value?.ToString(), out var field)) return;
+        if (KindOf(field) != KindOf(c.Field)) { c.CaseSensitive = false; c.Flag = true; _bad.RemovePrefix(c.Key.ToString()); }
+        c.Field = field;
+    }
+
+    private void AddCriterion() => _criteria.Add(new Criterion());
+
+    private void RemoveCriterion(Criterion c)
+    {
+        _criteria.Remove(c);
+        _bad.RemovePrefix(c.Key.ToString());
+        if (_criteria.Count == 0) _criteria.Add(new Criterion());
+    }
+
+    private void AddAccount(Criterion c, Guid? id)
+    {
+        if (id is not { } accountId || c.Accounts.Any(a => a.Id == accountId)) return;
+        string? name = ReadOr<string?>(null, book => book.FindAccount(accountId)?.FullName);
+        if (name is not null) c.Accounts.Add(new AccountRef(accountId, name));
+    }
+
+    private void ClearAll()
+    {
+        _criteria.Clear(); _criteria.Add(new Criterion()); _bad.Clear();
+        _approval = ""; _documents = ""; _enteredBy = "";
+        _steps.Clear(); _rows = Array.Empty<RowVm>(); _splitCount = 0; _error = null; _selected = null;
+    }
+
+    private Extras CurrentExtras => new(_approval, _documents, _enteredBy);
+
+    /// <summary>A text criterion that was left empty; it is skipped when a transaction filter is set.</summary>
+    private static bool IsBlank(Criterion c) => KindOf(c.Field) == Kind.Text && c.Text.Length == 0 && c.Match != TextMatch.Equals;
+
+    private string? Validate()
+    {
+        if (_bad.Any) return InvalidInputs.Message;
+        bool extras = CurrentExtras.Any;
+        foreach (var c in _criteria)
+        {
+            if (extras && IsBlank(c)) continue;
+            switch (KindOf(c.Field))
+            {
+                case Kind.Text when c.Text.Length == 0 && c.Match != TextMatch.Equals: return $"Enter the text to look for in {FieldName(c.Field)}.";
+                case Kind.Date when c.DateMode == "between" && c.Date is null && c.Date2 is null: return "Enter at least one date of the range.";
+                case Kind.Date when c.DateMode != "between" && c.Date is null: return "Enter the date.";
+                case Kind.Date when c.DateMode == "between" && c.Date is { } a && c.Date2 is { } b && a > b: return "The start date is after the end date.";
+                case Kind.Number when c.Number is null: return $"Enter the amount to compare {FieldName(c.Field)} with.";
+                case Kind.Reconcile when !(c.N || c.C || c.Y || c.F || c.V): return "Tick at least one reconcile state.";
+                case Kind.Account when c.Accounts.Count == 0: return "Add at least one account.";
+            }
+        }
+        return null;
+    }
+
+    private static FindCriterion Build(Book book, Criterion c)
+    {
+        switch (KindOf(c.Field))
+        {
+            case Kind.Text: return FindCriterion.Text(c.Field, c.Text, c.Match, c.CaseSensitive);
+            case Kind.Date:
+                return c.DateMode == "between" ? FindCriterion.DateBetween(c.Field, c.Date, c.Date2)
+                    : FindCriterion.Date(c.Field, Enum.Parse<CompareOp>(c.DateMode), c.Date!.Value);
+            case Kind.Number: return FindCriterion.Number(c.Field, c.Op, c.Number!.Value, c.Sign);
+            case Kind.Reconcile:
+                var flags = (c.N ? ReconcileFlags.NotReconciled : 0) | (c.C ? ReconcileFlags.Cleared : 0) | (c.Y ? ReconcileFlags.Reconciled : 0)
+                    | (c.F ? ReconcileFlags.Frozen : 0) | (c.V ? ReconcileFlags.Voided : 0);
+                return FindCriterion.Reconcile(flags);
+            case Kind.Flag: return c.Field == FindField.Balanced ? FindCriterion.Balanced(c.Flag) : FindCriterion.ClosingEntries(c.Flag);
+            default:
+                var accounts = c.Accounts.Select(a => book.FindAccount(a.Id)).Where(a => a is not null).Select(a => a!).ToList();
+                if (accounts.Count == 0) throw new AccountingException(ErrorCode.NotFound, "The accounts of the account criterion no longer exist.");
+                return c.Field == FindField.AllAccounts ? FindCriterion.AllAccounts(accounts) : FindCriterion.Account(accounts, c.Flag, c.CaseSensitive);
+        }
+    }
+
+    private void Search(SearchMode mode)
+    {
+        _error = Validate();
+        if (_error is not null) return;
+        var extras = CurrentExtras;
+        var step = new Step(_criteria.Where(c => !(extras.Any && IsBlank(c))).Select(c => c.Clone()).ToList(), _matchAll, mode, _includeVoided, Math.Max(0, _max), extras, "");
+        var backup = _steps.ToList();
+        if (mode == SearchMode.NewSearch) _steps.Clear();
+        _steps.Add(step);
+        if (!Run()) { _steps.Clear(); _steps.AddRange(backup); if (backup.Count > 0) { var keep = _error; Run(); _error = keep; } return; }
+        _resetKey++;
+        _selected = null;
+    }
+
+    /// <summary>Replays the search steps inside one read: every step refines, extends or reduces the previous result.</summary>
+    private bool Run()
+    {
+        var scope = Account;
+        try
+        {
+            var (rows, count, summaries) = Read(book =>
+            {
+                var find = new TransactionSearch(book);
+                var scopeAccount = scope is { } sid ? book.FindAccount(sid) : null;
+                SplitQuery? current = null;
+                IReadOnlyList<Split>? found = null;
+                var texts = new List<string>();
+                foreach (var s in _steps)
+                {
+                    var criteria = s.Criteria.Select(c => Build(book, c)).ToArray();
+                    var request = new FindRequest { Criteria = criteria, MatchAll = s.MatchAll, IncludeVoided = s.IncludeVoided };
+                    // same combination as TransactionSearch.Find, with the local transaction filters added to the step's own query
+                    var stepQuery = find.BuildQuery(request);
+                    var extras = s.Extras;
+                    if (extras.Any) stepQuery = stepQuery.Where(x => extras.Matches(x.Transaction));
+                    var combined = (current is null ? SearchMode.NewSearch : s.Mode) switch
+                    {
+                        SearchMode.NewSearch => stepQuery,
+                        SearchMode.RefineCurrent => current!.And(stepQuery),
+                        SearchMode.AddToCurrent => current!.Or(stepQuery),
+                        _ => current!.And(stepQuery.Not()),
+                    };
+                    if (scopeAccount is not null) combined = find.RegisterQuery(scopeAccount).And(combined);
+                    found = (s.Max > 0 ? combined.Take(s.Max) : combined).Run(book);
+                    current = combined;
+                    string prefix = texts.Count == 0 ? "" : s.Mode switch { SearchMode.RefineCurrent => "refined by ", SearchMode.AddToCurrent => "plus ", SearchMode.DeleteFromCurrent => "minus ", _ => "" };
+                    string text = string.Join(s.MatchAll ? " and " : " or ", criteria.Select(c => c.Description));
+                    string extraText = string.Join(" and ", extras.Describe());
+                    texts.Add(prefix + (text.Length > 0 && extraText.Length > 0 ? $"({text}) and {extraText}" : text.Length > 0 ? text : extraText.Length > 0 ? extraText : "all transactions"));
+                }
+                var splits = found ?? Array.Empty<Split>();
+                var view = new RegisterService(book).LoadSearchLedger(splits);
+                return (LedgerMaps.Rows(view), splits.Count, texts);
+            });
+            _rows = rows; _splitCount = count;
+            for (int i = 0; i < _steps.Count; i++) _steps[i] = _steps[i] with { Summary = summaries[i] };
+            _error = null;
+            return true;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex) || ex is ArgumentException)
+        {
+            _error = Errors.Friendly(ex);
+            return false;
+        }
+    }
+
+    private void Open(RowVm row) { _selected = row.TxnId; _panelTxn = row.TxnId; _panelOpen = true; }
+    private void ClosePanel() { _panelOpen = false; _panelTxn = null; }
+    private void Navigate(Guid id) { _panelTxn = id; _panelOpen = true; }
+}

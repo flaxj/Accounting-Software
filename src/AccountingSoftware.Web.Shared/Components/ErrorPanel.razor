@@ -1,0 +1,31 @@
+@* ErrorBoundary with a friendly panel: an exception in the content does not take the circuit down. The layout wraps
+   every page in one; wrap risky parts of a page in their own to keep the rest of the page alive. *@
+@inherits ErrorBoundary
+
+@if (CurrentException is null)
+{
+    @ChildContent
+}
+else
+{
+    <div class="error-panel" role="alert">
+        <Icon Name="warning" Size="28" />
+        <div>
+            <h2>@Title</h2>
+            <p>@Errors.Friendly(CurrentException)</p>
+            <p class="muted">Your book is unchanged by this error. You can try again or go back to the home page.</p>
+            <div class="error-panel-actions">
+                <button type="button" class="btn btn-primary" @onclick="Recover">Try again</button>
+                <a class="btn" href="/">Home</a>
+            </div>
+            <details>
+                <summary>Technical details</summary>
+                <pre>@CurrentException.GetType().Name: @CurrentException.Message</pre>
+            </details>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string Title { get; set; } = "This page ran into a problem";
+}

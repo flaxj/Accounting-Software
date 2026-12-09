@@ -1,0 +1,688 @@
+@inherits StepBase
+@* Phase III, step 11: perform tests of details of balances (and tests of key items). *@
+
+<FormError Message="@_error" />
+<section class="card card-flush au-section">
+    <Tabs @bind-Active="_tab" AriaLabel="Tests of details of balances">
+        <Tab Id="bank" Title="Cash and bank" Badge="@Count(E.BankReconciliations.Count)">
+            <div class="au-pad">
+                <h3 class="au-h3">Re-performance of the bank reconciliation</h3>
+                <p class="muted small">Enter the balance of the bank statement at the statement date. The book balance is adjusted for the items outstanding at that date (recorded but not yet cleared by the bank) and compared with the statement.</p>
+                @if (Editable)
+                {
+                    <form class="form" @onsubmit="Reperform" @onsubmit:preventDefault novalidate>
+                        <div class="form-grid">
+                            <FormField Label="Bank account" For="s11-bank" Required Error="@_bankError"><AccountPicker Id="s11-bank" @bind-Value="_bankAccount" Types="BankTypes" /></FormField>
+                            <FormField Label="Statement date" For="s11-bank-date" Required><DateInput Id="s11-bank-date" @bind-Value="_bankDate" /></FormField>
+                            <FormField Label="Statement balance" For="s11-bank-bal" Required Hint="@BankHint"><AmountInput Id="s11-bank-bal" @bind-Value="_bankBalance" Fraction="Ctx.V.Fraction" /></FormField>
+                            <FormField Label="Statement reference" For="s11-bank-ref"><input id="s11-bank-ref" class="input" @bind="_bankRef" /></FormField>
+                        </div>
+                        <div class="form-actions"><button type="submit" class="btn btn-primary">Re-perform the reconciliation</button></div>
+                    </form>
+                }
+                @if (E.BankReconciliations.Count > 0)
+                {
+                    <p class="muted small mt-2">Balances read as on the statement: money in the bank is positive, an overdraft negative; for a credit (card) account the amount owed is positive.</p>
+                    <div class="table-wrap">
+                        <table class="table table-dense">
+                            <caption class="sr-only">Bank reconciliations re-performed</caption>
+                            <thead><tr><th scope="col">Account</th><th scope="col">Statement date</th><th scope="col">Reference</th><th scope="col" class="num">Statement</th><th scope="col" class="num">Book</th>
+                                <th scope="col" class="num">Outstanding items</th><th scope="col" class="num">Difference</th><th scope="col">Performed by</th></tr></thead>
+                            <tbody>
+                                @foreach (var b in E.BankReconciliations)
+                                {
+                                    <tr class="@(b.Difference.IsZero ? "" : "au-flag")">
+                                        <th scope="row"><button type="button" class="link" @onclick="() => ShowAccount(b.AccountId)">@Ctx.AccountName(b.AccountId)</button></th>
+                                        <td>@Money.Date(b.StatementDate)</td><td>@b.StatementReference</td>
+                                        <td class="num money">@Ctx.M(Ctx.Nat(b.AccountId, b.StatementBalance))</td><td class="num money">@Ctx.M(Ctx.Nat(b.AccountId, b.BookBalance))</td>
+                                        <td class="num money">@Ctx.M(Ctx.Nat(b.AccountId, b.OutstandingItems)) <span class="muted small">(@b.OutstandingSplitIds.Count)</span></td>
+                                        <td class="num money"><span class="@(b.Difference.IsZero ? "au-ok" : "au-bad")">@Ctx.M(Ctx.Nat(b.AccountId, b.Difference))</span></td>
+                                        <td>@Ctx.UserLabel(b.PerformedBy), @Money.DateTime(b.PerformedAt)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                @Results(AuditTest.BankReconciliationReperformance)
+            </div>
+        </Tab>
+
+        <Tab Id="confirmations" Title="Confirmations" Badge="@Count(E.Confirmations.Count(c => c.Status == ConfirmationStatus.Sent || (c.Status == ConfirmationStatus.Received && !c.Resolved) || c.Status == ConfirmationStatus.NoReply))">
+            <div class="au-pad">
+                <p class="muted small">External confirmation: third parties confirm balances directly to the auditor. Every request must end as a reply that agrees or is reconciled, as alternative procedures, or as a limitation of scope.</p>
+                @if (Editable)
+                {
+                    <div class="au-inline au-section no-print">
+                        <button type="button" class="btn" @onclick="@(() => Run((a, e) => a.SelectBankConfirmations(e), "Bank confirmations selected."))">Select bank confirmations (every bank account)</button>
+                        <button type="button" class="btn" @onclick="@(() => OpenDlg("recv"))">Select receivable confirmations...</button>
+                        <button type="button" class="btn" @onclick="@(() => OpenDlg("conf-add"))"><Icon Name="plus" /> Add a confirmation request...</button>
+                    </div>
+                }
+                @foreach (var sel in E.ConfirmationSelections)
+                {
+                    <p class="small">@L.Area(sel.Area): @sel.SelectedCount of @sel.PopulationCount balance(s) selected (population @Ctx.M(sel.PopulationValue));
+                        @(sel.Method is { } m ? $"{L.Of(m)} selection, seed {sel.Seed}" : "every balance selected")@(sel.Interval is { } iv ? $", interval {Ctx.M(iv)}" : "").</p>
+                }
+                <DataTable TItem="ConfirmationRequest" Items="E.Confirmations" PageSize="25" Caption="Confirmations log" Key="c => c.Id" EmptyText="No confirmation requests yet."
+                           SearchText="@(c => c.PartyName + " " + L.Of(c.Status))" RowClass="@(c => ConfirmationOpen(c) ? "au-flag" : null)">
+                    <Column TItem="ConfirmationRequest" Title="Area" Value="c => L.Area(c.Area)" />
+                    <Column TItem="ConfirmationRequest" Title="Party" Value="c => c.PartyName" />
+                    <Column TItem="ConfirmationRequest" Title="Sent" Value="c => Money.Date(c.SentOn)" />
+                    <Column TItem="ConfirmationRequest" Title="Book amount" Numeric SortBy="c => c.BookAmount"><Template Context="c">@Ctx.M(c.BookAmount)</Template></Column>
+                    <Column TItem="ConfirmationRequest" Title="Confirmed" Numeric SortBy="c => c.ConfirmedAmount ?? Rational.Zero"><Template Context="c">@Ctx.M(c.ConfirmedAmount)</Template></Column>
+                    <Column TItem="ConfirmationRequest" Title="Difference" Numeric SortBy="c => c.Difference ?? Rational.Zero">
+                        <Template Context="c"><span class="@(c.Difference is { IsZero: false } ? "au-bad" : "")">@Ctx.M(c.Difference)</span></Template></Column>
+                    <Column TItem="ConfirmationRequest" Title="Status" SortBy="c => (int)c.Status">
+                        <Template Context="c">
+                            <Badge Kind="@ConfirmationKind(c)" Text="@(c.Status == ConfirmationStatus.Received ? (c.Difference is { IsZero: false } ? (c.Resolved ? "Received, difference reconciled" : "Received, difference open") : "Received, agrees") : L.Of(c.Status))" Title="@c.Explanation" />
+                            @if (c.Status == ConfirmationStatus.Received && c.RepliedOn is { } d) { <span class="muted small"> @Money.Date(d)</span> }
+                        </Template>
+                    </Column>
+                    <Column TItem="ConfirmationRequest" Title="Actions">
+                        <Template Context="c">
+                            @if (Editable && c.Status != ConfirmationStatus.ScopeLimitation)
+                            {
+                                <span class="au-inline">
+                                    @if (c.Status is ConfirmationStatus.Sent or ConfirmationStatus.NoReply or ConfirmationStatus.Received)
+                                    {
+                                        <button type="button" class="btn btn-sm" @onclick="() => OpenConf(c, 0)">@(c.Status == ConfirmationStatus.Received ? "Change reply" : "Reply")</button>
+                                    }
+                                    @if (c.Status == ConfirmationStatus.Received && c.Difference is { IsZero: false })
+                                    {
+                                        <button type="button" class="btn btn-sm" @onclick="() => OpenConf(c, 1)">@(c.Resolved ? "Edit reconciliation" : "Reconcile difference")</button>
+                                    }
+                                    @if (c.Status == ConfirmationStatus.Sent)
+                                    {
+                                        <button type="button" class="btn btn-sm" @onclick="@(() => Run((a, e) => a.RecordNoReply(e, c.Id), "No reply recorded."))">No reply</button>
+                                    }
+                                    @if (c.Status is ConfirmationStatus.Sent or ConfirmationStatus.NoReply)
+                                    {
+                                        <button type="button" class="btn btn-sm" @onclick="() => OpenConf(c, 2)">Alternative procedures</button>
+                                        <button type="button" class="btn btn-sm" @onclick="() => OpenConf(c, 3)">Scope limitation</button>
+                                    }
+                                </span>
+                            }
+                        </Template>
+                    </Column>
+                </DataTable>
+                @Results(AuditTest.BankConfirmation, AuditTest.ReceivableConfirmation)
+            </div>
+        </Tab>
+
+        <Tab Id="receivables" Title="Receivables">
+            <div class="au-pad">
+                @if (Editable)
+                {
+                    <form class="form au-inline au-section" @onsubmit="RunReceipts" @onsubmit:preventDefault novalidate>
+                        <label for="s11-asof">Subsequent receipts: receipts after period end up to</label>
+                        <DateInput Id="s11-asof" @bind-Value="_receiptsAsOf" />
+                        <button type="submit" class="btn">Run the subsequent-receipts test</button>
+                        <span class="muted small">Empty = the earlier of today and period end + @E.Settings.SubsequentPeriodDays days (@Money.Date(ReceiptsDefault)).</span>
+                    </form>
+                }
+                <TestRunner Step="Step" Tests="ReceivableTests" />
+            </div>
+        </Tab>
+
+        <Tab Id="liabilities" Title="Liabilities" Badge="@Count(E.VendorStatements.Count)">
+            <div class="au-pad">
+                <TestRunner Step="Step" Tests="LiabilityTests" />
+                <h3 class="au-h3 mt-4">Vendor statement reconciliation</h3>
+                @if (Editable)
+                {
+                    @if (_vendors.Count == 0) { <p class="muted">The book has no vendors.</p> }
+                    else
+                    {
+                        <form class="form" @onsubmit="ReconcileVendor" @onsubmit:preventDefault novalidate>
+                            <div class="form-grid">
+                                <FormField Label="Vendor" For="s11-vendor" Required Error="@_vendorError">
+                                    <select id="s11-vendor" class="input input-select" @bind="_vendor">
+                                        <option value="">choose...</option>
+                                        @foreach (var v in _vendors) { <option value="@v.Key.ToString()">@v.Value</option> }
+                                    </select>
+                                </FormField>
+                                <FormField Label="Balance on the vendor's statement" For="s11-vbal" Required><AmountInput Id="s11-vbal" @bind-Value="_vendorBalance" Fraction="Ctx.V.Fraction" /></FormField>
+                                <FormField Label="Statement date" For="s11-vdate" Hint="Empty = period end."><DateInput Id="s11-vdate" @bind-Value="_vendorDate" /></FormField>
+                            </div>
+                            <div class="form-actions"><button type="submit" class="btn btn-primary">Reconcile with the books</button></div>
+                        </form>
+                    }
+                }
+                @if (E.VendorStatements.Count > 0)
+                {
+                    <div class="table-wrap mt-2">
+                        <table class="table table-dense">
+                            <caption class="sr-only">Vendor statements reconciled</caption>
+                            <thead><tr><th scope="col">Vendor</th><th scope="col">Statement date</th><th scope="col" class="num">Statement</th><th scope="col" class="num">Book</th><th scope="col" class="num">Difference</th><th scope="col">Note</th></tr></thead>
+                            <tbody>
+                                @foreach (var v in E.VendorStatements)
+                                {
+                                    <tr class="@(v.Difference.IsZero ? "" : "au-flag")"><th scope="row">@v.VendorName</th><td>@Money.Date(v.StatementDate)</td><td class="num money">@Ctx.M(v.StatementBalance)</td>
+                                        <td class="num money">@Ctx.M(v.BookBalance)</td><td class="num money"><span class="@(v.Difference.IsZero ? "au-ok" : "au-bad")">@Ctx.M(v.Difference)</span></td><td>@v.Explanation</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                @Results(AuditTest.VendorStatementReconciliation)
+            </div>
+        </Tab>
+
+        <Tab Id="assets" Title="Counts and valuation" Badge="@Count(E.CountSheets.Count + E.DepreciationChecks.Count)">
+            <div class="au-pad">
+                <h3 class="au-h3">Physical count or inspection</h3>
+                <p class="muted small">Record a count sheet (inventory, cash on hand, fixed assets, securities held). The counted value is compared with the book value of the account, including its sub-accounts, at the count date.</p>
+                @if (Editable)
+                {
+                    <form class="form" @onsubmit="RecordCount" @onsubmit:preventDefault novalidate>
+                        <div class="form-grid">
+                            <FormField Label="Account counted" For="s11-cacct" Required Error="@_countError"><AccountPicker Id="s11-cacct" @bind-Value="_countAccount" AllowPlaceholder /></FormField>
+                            <FormField Label="Count date" For="s11-cdate" Required><DateInput Id="s11-cdate" @bind-Value="_countDate" /></FormField>
+                            <FormField Label="Counted by" For="s11-cby" Required><input id="s11-cby" class="input" @bind="_countedBy" /></FormField>
+                        </div>
+                        <FormField Label="Count lines" For="s11-clines" Required Error="@_linesError" Hint="One line per item: item; quantity; unit cost."><textarea id="s11-clines" class="input mono" rows="4" @bind="_countLines" placeholder="Laptop; 12; 950.00"></textarea></FormField>
+                        <label class="checkbox"><input type="checkbox" @bind="_observed" /> The auditor observed the count being performed (evidence method: observation)</label>
+                        <div class="form-actions"><button type="submit" class="btn btn-primary">Record the count</button></div>
+                    </form>
+                }
+                @foreach (var c in E.CountSheets)
+                {
+                    <details class="au-result">
+                        <summary><strong>@Ctx.AccountName(c.AccountId)</strong>, @Money.Date(c.CountDate), counted by @c.CountedBy@(c.ObservedByAuditor ? ", observed by the auditor" : ""):
+                            counted @Ctx.M(c.CountedValue), book @Ctx.M(c.BookValue), difference <span class="@(c.Difference.IsZero ? "au-ok" : "au-bad")">@Ctx.M(c.Difference)</span></summary>
+                        <table class="table table-dense">
+                            <caption class="sr-only">Count lines</caption>
+                            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Unit cost</th><th scope="col" class="num">Value</th></tr></thead>
+                            <tbody>@foreach (var l in c.Lines) { <tr><td>@l.Item</td><td class="num">@Parse.Short(l.Quantity)</td><td class="num money">@Ctx.M(l.UnitCost)</td><td class="num money">@Ctx.M(l.Value)</td></tr> }</tbody>
+                        </table>
+                    </details>
+                }
+                @Results(AuditTest.PhysicalCount, AuditTest.CountObservation)
+
+                <h3 class="au-h3 mt-4">Recomputation of depreciation</h3>
+                @if (Editable)
+                {
+                    <form class="form" @onsubmit="Depreciation" @onsubmit:preventDefault novalidate>
+                        <div class="form-grid">
+                            <FormField Label="Asset" For="s11-dasset" Required Error="@_depError"><input id="s11-dasset" class="input" @bind="_dep.Asset" /></FormField>
+                            <FormField Label="Method" For="s11-dmethod"><select id="s11-dmethod" class="input input-select" @bind="_dep.Method">@foreach (var m in Enum.GetValues<DepreciationMethod>()) { <option value="@m">@L.Of(m)</option> }</select></FormField>
+                            <FormField Label="In service since" For="s11-dsince" Required><DateInput Id="s11-dsince" @bind-Value="_depSince" /></FormField>
+                            <FormField Label="Cost" For="s11-dcost" Required><AmountInput Id="s11-dcost" @bind-Value="_depCost" Fraction="Ctx.V.Fraction" AllowNegative="false" /></FormField>
+                            <FormField Label="Salvage value" For="s11-dsalv"><AmountInput Id="s11-dsalv" @bind-Value="_depSalvage" Fraction="Ctx.V.Fraction" AllowNegative="false" /></FormField>
+                            @if (_dep.Method == DepreciationMethod.StraightLine)
+                            {
+                                <FormField Label="Useful life in months" For="s11-dlife" Required><input id="s11-dlife" class="input" inputmode="numeric" @bind="_depLife" /></FormField>
+                            }
+                            else
+                            {
+                                <FormField Label="Annual rate in %" For="s11-drate" Required><AmountInput Id="s11-drate" @bind-Value="_depRate" Fraction="10000" AllowNegative="false" /></FormField>
+                                <FormField Label="Accumulated depreciation at period start" For="s11-dopen"><AmountInput Id="s11-dopen" @bind-Value="_depOpening" Fraction="Ctx.V.Fraction" AllowNegative="false" /></FormField>
+                            }
+                            <FormField Label="Depreciation recorded for the period" For="s11-drec" Required><AmountInput Id="s11-drec" @bind-Value="_depRecorded" Fraction="Ctx.V.Fraction" /></FormField>
+                        </div>
+                        <div class="form-actions"><button type="submit" class="btn btn-primary">Recompute</button></div>
+                    </form>
+                }
+                @if (E.DepreciationChecks.Count > 0)
+                {
+                    <div class="table-wrap mt-2">
+                        <table class="table table-dense">
+                            <caption class="sr-only">Depreciation recomputed</caption>
+                            <thead><tr><th scope="col">Asset</th><th scope="col">Method</th><th scope="col">In service</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Recorded</th><th scope="col" class="num">Recomputed</th><th scope="col" class="num">Difference</th></tr></thead>
+                            <tbody>
+                                @foreach (var d in E.DepreciationChecks)
+                                {
+                                    <tr class="@(d.Difference.IsZero ? "" : "au-flag")"><th scope="row">@d.Asset</th><td>@L.Of(d.Method)</td><td>@Money.Date(d.InServiceDate)</td><td class="num money">@Ctx.M(d.Cost)</td>
+                                        <td class="num money">@Ctx.M(d.RecordedDepreciation)</td><td class="num money">@Ctx.M(d.RecomputedDepreciation)</td><td class="num money"><span class="@(d.Difference.IsZero ? "au-ok" : "au-bad")">@Ctx.M(d.Difference)</span></td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                @Results(AuditTest.DepreciationRecomputation)
+
+                <h3 class="au-h3 mt-4">Additions, disposals and valuation</h3>
+                <TestRunner Step="Step" Tests="AssetTests" />
+            </div>
+        </Tab>
+
+        <Tab Id="samples" Title="Detail samples" Badge="@Count(E.DetailSamples.Count(s => !s.Evaluated))">
+            <div class="au-pad">
+                <p class="muted small">Tests of key items: select entries of an area, agree each to its supporting document, record the audited value, then evaluate. The misstatement of the sample is projected to the population.
+                    Values are shown as they read on the document, in the natural sign of each account: a credit to an income, liability or equity account and a debit to an asset or expense account are positive.
+                    The misstatement is the book value less the audited value (positive = the books are overstated).</p>
+                @if (Editable)
+                {
+                    <form class="form au-inline au-section" @onsubmit="SelectSample" @onsubmit:preventDefault novalidate>
+                        <label for="s11-sarea">Area</label>
+                        <select id="s11-sarea" class="input input-select" @bind="_sampleArea">@foreach (var r in E.RiskAssessments.Where(r => r.InScope)) { <option value="@r.Area">@L.Area(r.Area)</option> }</select>
+                        <label for="s11-smethod">Method</label>
+                        <select id="s11-smethod" class="input input-select" @bind="_sampleMethod">@foreach (var m in Enum.GetValues<SamplingMethod>()) { <option value="@m">@L.Of(m)</option> }</select>
+                        <label for="s11-ssize">Size</label>
+                        <input id="s11-ssize" class="input" style="width:80px" inputmode="numeric" @bind="_sampleSize" placeholder="planned" />
+                        <label for="s11-sseed">Seed</label>
+                        <input id="s11-sseed" class="input" style="width:110px" inputmode="numeric" @bind="_sampleSeed" placeholder="@($"from {E.Seed}")" />
+                        <button type="submit" class="btn btn-primary">Select sample</button>
+                        @if (_sampleError is not null) { <span class="field-error" role="alert">@_sampleError</span> }
+                    </form>
+                }
+                @if (E.DetailSamples.Count == 0) { <p class="muted">No detail sample selected yet.</p> }
+                @foreach (var s in E.DetailSamples)
+                {
+                    int tested = s.Items.Count(i => i.Tested);
+                    <div class="au-result">
+                        <div class="au-result-head">
+                            <strong>@L.Area(s.Area)</strong>
+                            <Badge Kind="@(s.Evaluated ? "success" : tested == s.Items.Count ? "info" : "warning")" Text="@(s.Evaluated ? "Evaluated" : $"{tested} of {s.Items.Count} tested")" />
+                            <span class="muted small">@L.Of(s.Method) sample, seed @s.Seed@(s.Interval is { } iv ? $", interval {Ctx.M(iv)}" : ""); population @L.Int(s.PopulationCount) item(s), @Ctx.M(s.PopulationValue); selected by @Ctx.UserLabel(s.SelectedBy)</span>
+                            <span class="spacer"></span>
+                            @if (Editable)
+                            {
+                                @if (tested < s.Items.Count) { <button type="button" class="btn btn-sm" @onclick="() => OpenAccept(s)">Accept the remaining @(s.Items.Count - tested) as agreeing...</button> }
+                                <button type="button" class="btn btn-sm btn-primary" disabled="@(tested < s.Items.Count)" @onclick="@(() => Run((a, e) => a.EvaluateDetailSample(e, s.Id), "Sample evaluated."))">@(s.Evaluated ? "Evaluate again" : "Evaluate")</button>
+                            }
+                        </div>
+                        @if (s.Evaluated) { <p class="small">Known misstatement <b>@Ctx.M(s.KnownMisstatement)</b>, projected to the population <b>@Ctx.M(s.ProjectedMisstatement)</b>.</p> }
+                        <DataTable TItem="DetailSampleItem" Items="s.Items" PageSize="10" Caption="@("Sample items of " + L.Area(s.Area))" Key="i => i.SplitId" OnRowClick="@((DetailSampleItem i) => OpenItem(s, i))"
+                                   RowClass="@(i => !i.Tested ? "au-flag" : null)">
+                            <Column TItem="DetailSampleItem" Title="Account" Value="i => Ctx.AccountName(i.AccountId)" />
+                            <Column TItem="DetailSampleItem" Title="Stratum" Value="i => i.Stratum" />
+                            <Column TItem="DetailSampleItem" Title="Side" Value="@(i => i.BookValue.IsNegative ? "Credit" : "Debit")" />
+                            <Column TItem="DetailSampleItem" Title="Book value" Numeric SortBy="i => Ctx.Nat(i.AccountId, i.BookValue)"><Template Context="i">@Ctx.M(Ctx.Nat(i.AccountId, i.BookValue))</Template></Column>
+                            <Column TItem="DetailSampleItem" Title="Audited value" Numeric SortBy="i => Ctx.Nat(i.AccountId, i.AuditedValue ?? Rational.Zero)"><Template Context="i">@(i.Tested ? Ctx.M(Ctx.Nat(i.AccountId, i.AuditedValue)) : "not tested")</Template></Column>
+                            <Column TItem="DetailSampleItem" Title="Misstatement" Numeric SortBy="i => Ctx.Nat(i.AccountId, i.Misstatement)"><Template Context="i"><span class="@(i.Misstatement.IsZero ? "" : "au-bad")">@(i.Tested ? Ctx.M(Ctx.Nat(i.AccountId, i.Misstatement)) : "")</span></Template></Column>
+                            <Column TItem="DetailSampleItem" Title="Evidence" Value="i => i.Evidence" />
+                        </DataTable>
+                    </div>
+                }
+                @Results(AuditTest.DetailSampling)
+            </div>
+        </Tab>
+
+        <Tab Id="yearend" Title="Year end and roll-forward">
+            <div class="au-pad">
+                <TestRunner Step="Step" Tests="YearEndTests" />
+                <h3 class="au-h3 mt-4">Hard-close roll-forward</h3>
+                @if (E.InterimDate is not { } interim)
+                {
+                    <p class="muted">This engagement has no interim date, so the whole period was tested at period end and no roll-forward is needed. An interim date can be set in the <a href="@Ctx.Href("settings")">engagement settings</a> only while step 6 (the audit plan) is not completed; re-open step 6 to change it.</p>
+                }
+                else
+                {
+                    <p class="muted small">Interim date @Money.Date(interim). The roll-forward takes each interim balance, adds the movements up to @Money.Date(E.PeriodEnd) and compares with the period-end balance;
+                        the roll-forward testing then examines the movements of the accounts that changed materially.
+                        @(E.InterimBalances.Count == 0 ? "Interim balances have not been captured: they are taken from the ledger now, so later changes to interim-period entries cannot be detected." : $"{E.InterimBalances.Count} interim balance(s) captured.")</p>
+                    @if (Editable)
+                    {
+                        <div class="au-inline au-section no-print">
+                            <button type="button" class="btn" @onclick="@(() => Run((a, e) => a.CaptureInterimBalances(e), "Interim balances captured."))">@(E.InterimBalances.Count == 0 ? "Capture interim balances" : "Capture interim balances again")</button>
+                            <button type="button" class="btn" @onclick="@(() => Run((a, e) => a.PerformRollForward(e), "Roll-forward performed."))">Perform the roll-forward</button>
+                            <button type="button" class="btn btn-primary" @onclick="@(() => Run((a, e) => a.RunRollForwardTesting(e), "Roll-forward testing performed."))">Run the roll-forward testing</button>
+                        </div>
+                    }
+                    @if (E.RollForward.Count > 0)
+                    {
+                        <DataTable TItem="RollForwardLine" Items="E.RollForward" PageSize="25" Caption="Roll-forward from the interim date to period end" Key="l => l.AccountId" SearchText="l => l.AccountName"
+                                   RowClass="@(l => !l.Difference.IsZero ? "au-flag" : null)" OnRowClick="@((RollForwardLine l) => ShowAccount(l.AccountId))">
+                            <Column TItem="RollForwardLine" Title="Account" Value="l => l.AccountName" />
+                            <Column TItem="RollForwardLine" Title="Area" Value="l => L.Area(l.Area)" />
+                            <Column TItem="RollForwardLine" Title="Interim balance" Numeric SortBy="l => Ctx.Nat(l.AccountId, l.InterimBalance)"><Template Context="l">@Ctx.M(Ctx.Nat(l.AccountId, l.InterimBalance))</Template></Column>
+                            <Column TItem="RollForwardLine" Title="Debits" Numeric SortBy="l => l.Debits"><Template Context="l">@Ctx.M(l.Debits)</Template></Column>
+                            <Column TItem="RollForwardLine" Title="Credits" Numeric SortBy="l => l.Credits"><Template Context="l">@Ctx.M(l.Credits)</Template></Column>
+                            <Column TItem="RollForwardLine" Title="Rolled forward" Numeric SortBy="l => Ctx.Nat(l.AccountId, l.RolledForwardBalance)"><Template Context="l">@Ctx.M(Ctx.Nat(l.AccountId, l.RolledForwardBalance))</Template></Column>
+                            <Column TItem="RollForwardLine" Title="Period end" Numeric SortBy="l => Ctx.Nat(l.AccountId, l.PeriodEndBalance)"><Template Context="l">@Ctx.M(Ctx.Nat(l.AccountId, l.PeriodEndBalance))</Template></Column>
+                            <Column TItem="RollForwardLine" Title="Difference" Numeric SortBy="l => Ctx.Nat(l.AccountId, l.Difference)"><Template Context="l"><span class="@(l.Difference.IsZero ? "au-ok" : "au-bad")">@Ctx.M(Ctx.Nat(l.AccountId, l.Difference))</span></Template></Column>
+                            <Column TItem="RollForwardLine" Title="Entries" Numeric Value="l => L.Int(l.TransactionCount)" />
+                            <Column TItem="RollForwardLine" Title="Testing" SortBy="@(l => l.Tested ? (l.UnsupportedCount > 0 ? 0 : 2) : l.NeedsTesting ? 1 : 3)">
+                                <Template Context="l">
+                                    @if (l.Tested)
+                                    {
+                                        <Badge Kind="@(l.UnsupportedCount > 0 ? "danger" : "success")" Icon="@(l.UnsupportedCount > 0 ? "warning" : "check")"
+                                               Text="@($"Tested: {L.Int(l.TransactionsTested)} vouched, {L.Int(l.UnsupportedCount)} without support")" />
+                                    }
+                                    else if (l.NeedsTesting) { <Badge Kind="warning" Text="Needs testing" /> }
+                                    else { <span class="muted">not needed</span> }
+                                </Template>
+                            </Column>
+                        </DataTable>
+                        <p class="muted small">Balances are shown in the natural sign of each account (a credit balance of a liability, equity or income account is positive); debits and credits are the movements since the interim date.</p>
+                    }
+                    @Results(AuditTest.RollForward)
+                }
+            </div>
+        </Tab>
+    </Tabs>
+</section>
+
+<Modal Visible="@(_dlg is not null)" Title="@DlgTitle" Size="lg" OnClose="CloseDlg" CloseOnBackdrop="false">
+    <ChildContent>
+        <FormError Message="@_dlgError" />
+        @switch (_dlg)
+        {
+            case "account":
+                @if (_viewAccount is { } acct) { <SourceView AccountId="acct" /> }
+                break;
+            case "recv":
+                <form id="s11-dlg" class="form" @onsubmit="SelectReceivables" @onsubmit:preventDefault novalidate>
+                    <p class="muted small">Customers are selected from the balances open at period end. When fewer customers than the population are confirmed, the differences found are projected to the whole ledger.</p>
+                    <label class="checkbox"><input type="checkbox" @bind="_recvAll" /> Confirm every open customer balance</label>
+                    @if (!_recvAll)
+                    {
+                        <div class="form-grid">
+                            <FormField Label="Selection method" For="s11-rmethod"><select id="s11-rmethod" class="input input-select" @bind="_recvMethod">@foreach (var m in Enum.GetValues<SamplingMethod>()) { <option value="@m">@L.Of(m)</option> }</select></FormField>
+                            <FormField Label="Sample size" For="s11-rsize" Hint="Empty = planned size."><input id="s11-rsize" class="input" inputmode="numeric" @bind="_recvSize" /></FormField>
+                            <FormField Label="Seed" For="s11-rseed" Hint="Empty = from the engagement seed."><input id="s11-rseed" class="input" inputmode="numeric" @bind="_recvSeed" /></FormField>
+                        </div>
+                    }
+                </form>
+                break;
+            case "conf-add":
+                <form id="s11-dlg" class="form" @onsubmit="AddConfirmation" @onsubmit:preventDefault novalidate>
+                    <div class="form-grid">
+                        <FormField Label="Area" For="s11-carea"><select id="s11-carea" class="input input-select" @bind="_confArea">@foreach (var a in Enum.GetValues<AccountArea>().Where(a => a != AccountArea.None)) { <option value="@a">@L.Area(a)</option> }</select></FormField>
+                        <FormField Label="Party (bank, customer, vendor, custodian, lawyer)" For="s11-cparty" Required Error="@_textError"><input id="s11-cparty" class="input" @bind="_text" /></FormField>
+                        <FormField Label="Amount in the books" For="s11-camt" Required><AmountInput Id="s11-camt" @bind-Value="_amount" Fraction="Ctx.V.Fraction" /></FormField>
+                        <FormField Label="Account" For="s11-cacc"><AccountPicker Id="s11-cacc" @bind-Value="_confAccount" AllowPlaceholder /></FormField>
+                        <FormField Label="Sent on" For="s11-csent" Hint="Empty = today."><DateInput Id="s11-csent" @bind-Value="_date" /></FormField>
+                    </div>
+                </form>
+                break;
+            case "conf":
+                @if (_conf is { } c)
+                {
+                    <p><strong>@c.PartyName</strong> (@L.Area(c.Area)), book amount <span class="money">@Ctx.M(c.BookAmount)</span>, sent @Money.Date(c.SentOn).</p>
+                    <form id="s11-dlg" class="form" @onsubmit="SaveConf" @onsubmit:preventDefault novalidate>
+                        @if (_confMode == 0)
+                        {
+                            <div class="form-grid">
+                                <FormField Label="Amount confirmed by the party" For="s11-ramt" Required Error="@_textError"><AmountInput Id="s11-ramt" @bind-Value="_amount" Fraction="Ctx.V.Fraction" /></FormField>
+                                <FormField Label="Replied on" For="s11-rdate" Hint="Empty = today."><DateInput Id="s11-rdate" @bind-Value="_date" /></FormField>
+                            </div>
+                            <p class="muted small">A difference between the book and the confirmed amount becomes a finding and must be reconciled.</p>
+                        }
+                        else if (_confMode == 1)
+                        {
+                            <p>Difference <span class="au-bad money">@Ctx.M(c.Difference)</span> (book less confirmed).</p>
+                            <FormField Label="Reconciliation of the difference" For="s11-rexp" Required Error="@_textError"><textarea id="s11-rexp" class="input" rows="3" @bind="_text" placeholder="e.g. Payment in transit, received by the customer's bank after period end"></textarea></FormField>
+                        }
+                        else if (_confMode == 2)
+                        {
+                            <FormField Label="Alternative procedures performed" For="s11-ralt" Required Error="@_textError"><textarea id="s11-ralt" class="input" rows="3" @bind="_text" placeholder="e.g. Subsequent receipts inspected; shipping documents and invoices vouched"></textarea></FormField>
+                        }
+                        else
+                        {
+                            <p class="muted small">No reply and no alternative evidence: the balance cannot be verified. The limitation is added to the register of scope limitations and affects the opinion.</p>
+                            <div class="form-grid">
+                                <FormField Label="Significance" For="s11-rsig"><select id="s11-rsig" class="input input-select" @bind="_significance">@foreach (var x in Enum.GetValues<ScopeSignificance>()) { <option value="@x">@L.Of(x)</option> }</select></FormField>
+                            </div>
+                            <FormField Label="Reason" For="s11-rreason" Required Error="@_textError"><textarea id="s11-rreason" class="input" rows="3" @bind="_text"></textarea></FormField>
+                            <label class="checkbox"><input type="checkbox" @bind="_imposed" /> Imposed by the client</label>
+                        }
+                    </form>
+                }
+                break;
+            case "item":
+                @if (_item is { } it)
+                {
+                    <SourceView TransactionId="it.TransactionId" SplitId="it.SplitId" />
+                    <form id="s11-dlg" class="form mt-2" @onsubmit="SaveItem" @onsubmit:preventDefault novalidate>
+                        <fieldset class="fieldset" disabled="@(!Editable)">
+                            <legend>Result of testing this item (book value @Ctx.M(Ctx.Nat(it.AccountId, it.BookValue)), a @(it.BookValue.IsNegative ? "credit" : "debit") to @Ctx.AccountName(it.AccountId))</legend>
+                            <div class="form-grid">
+                                <FormField Label="Audited value (per the supporting evidence)" For="s11-iamt" Required Error="@_textError" Hint="@("Enter the amount as it reads on the document. " + Ctx.SignHint(it.AccountId))"><AmountInput Id="s11-iamt" @bind-Value="_amount" Fraction="Ctx.V.Fraction" /></FormField>
+                                <FormField Label="Evidence examined" For="s11-iev"><input id="s11-iev" class="input" @bind="_text" placeholder="e.g. Invoice and delivery note inspected" /></FormField>
+                            </div>
+                        </fieldset>
+                    </form>
+                }
+                break;
+            case "accept":
+                <form id="s11-dlg" class="form" @onsubmit="AcceptRemaining" @onsubmit:preventDefault novalidate>
+                    <p>Every item not yet tested is recorded with an audited value equal to its book value.</p>
+                    <FormField Label="Evidence examined" For="s11-aev" Required Error="@_textError"><input id="s11-aev" class="input" @bind="_text" placeholder="e.g. Agreed to supporting documents without exception" /></FormField>
+                </form>
+                break;
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="CloseDlg">@(_dlg == "account" || !Editable ? "Close" : "Cancel")</button>
+        @if (_dlg != "account" && Editable) { <button type="submit" form="s11-dlg" class="btn btn-primary">Save</button> }
+    </Footer>
+</Modal>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.PerformTestsOfDetailsOfBalances;
+
+    private static readonly AccountType[] BankTypes = { AccountType.Bank, AccountType.Cash, AccountType.Credit };
+    private static readonly TestRunner.TestDef[] ReceivableTests =
+    {
+        new(AuditTest.AgingAndAllowanceReview, false, (a, e, _) => a.RunAgingAndAllowanceReview(e)),
+        new(AuditTest.SubsequentReceipts, false, (a, e, _) => a.RunSubsequentReceiptsTest(e)),
+    };
+    private static readonly TestRunner.TestDef[] LiabilityTests = { new(AuditTest.UnrecordedLiabilitiesSearch, false, (a, e, _) => a.RunUnrecordedLiabilitiesSearch(e)) };
+    private static readonly TestRunner.TestDef[] AssetTests =
+    {
+        new(AuditTest.AdditionsAndDisposalsVouching, false, (a, e, _) => a.RunAdditionsAndDisposalsVouching(e)),
+        new(AuditTest.InvestmentValuation, false, (a, e, _) => a.RunInvestmentValuation(e)),
+    };
+    private static readonly TestRunner.TestDef[] YearEndTests = { new(AuditTest.YearEndScrutiny, false, (a, e, _) => a.RunYearEndScrutiny(e)) };
+
+    private string? _tab, _error, _dlg, _dlgError, _textError;
+    private List<KeyValuePair<Guid, string>> _vendors = new();
+    private bool _loaded;
+
+    // bank
+    private Guid? _bankAccount; private DateOnly? _bankDate; private Rational? _bankBalance; private string _bankRef = ""; private string? _bankError;
+    // receivables / vendor
+    private DateOnly? _receiptsAsOf, _vendorDate; private string _vendor = ""; private Rational? _vendorBalance; private string? _vendorError;
+    // count
+    private Guid? _countAccount; private DateOnly? _countDate; private string _countedBy = "", _countLines = ""; private bool _observed; private string? _countError, _linesError;
+    // depreciation
+    private DepreciationCheck _dep = new(); private DateOnly? _depSince; private Rational? _depCost, _depSalvage, _depRate, _depOpening, _depRecorded; private string _depLife = "60"; private string? _depError;
+    // samples
+    private AccountArea _sampleArea; private SamplingMethod _sampleMethod = SamplingMethod.MonetaryUnit; private string _sampleSize = "", _sampleSeed = ""; private string? _sampleError;
+    // dialog state
+    private Guid? _viewAccount, _confAccount, _sampleId; private ConfirmationRequest? _conf; private DetailSampleItem? _item; private int _confMode;
+    private Rational? _amount; private DateOnly? _date; private string _text = ""; private ScopeSignificance _significance; private bool _imposed, _recvAll;
+    private AccountArea _confArea = AccountArea.Receivables; private SamplingMethod _recvMethod = SamplingMethod.MonetaryUnit; private string _recvSize = "", _recvSeed = "";
+
+    private string DlgTitle => _dlg switch
+    {
+        "account" => "Account", "recv" => "Select receivable confirmations", "conf-add" => "Add a confirmation request", "item" => "Sample item", "accept" => "Accept the remaining items",
+        "conf" => _confMode switch { 0 => "Record the reply", 1 => "Reconcile the difference", 2 => "Alternative procedures", _ => "Limitation of scope" },
+        _ => "",
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        _bankDate = _countDate = E.PeriodEnd;
+        _sampleArea = E.RiskAssessments.FirstOrDefault(r => r.InScope)?.Area ?? AccountArea.None;
+        try { _vendors = Ctx.Query((a, _) => a.Book.Collection<Vendor>().OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).Select(v => new KeyValuePair<Guid, string>(v.Id, v.Name)).ToList()); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _vendors = new(); }
+    }
+
+    private string BankHint => _bankAccount is { } id && Ctx.Sign(id) < 0
+        ? "Credit (card) account: enter the amount owed as a positive number."
+        : "As on the statement; an overdrawn balance is negative.";
+
+    // what the engine uses when no date is given: the earlier of today and period end + the subsequent-period days
+    private DateOnly ReceiptsDefault => E.PeriodEnd.AddDays(E.Settings.SubsequentPeriodDays) is var end && end < Ctx.V.Today ? end : Ctx.V.Today;
+
+    private static string? Count(int n) => n > 0 ? n.ToString(CultureInfo.InvariantCulture) : null;
+    private static bool ConfirmationOpen(ConfirmationRequest c) => c.Status is ConfirmationStatus.Sent or ConfirmationStatus.NoReply || (c.Status == ConfirmationStatus.Received && !c.Resolved);
+    private static string ConfirmationKind(ConfirmationRequest c) => c.Status switch
+    {
+        ConfirmationStatus.Received => c.Resolved ? "success" : "danger", ConfirmationStatus.AlternativeProceduresPerformed => "info",
+        ConfirmationStatus.ScopeLimitation => "danger", _ => "warning",
+    };
+
+    private RenderFragment Results(params AuditTest[] tests) => __builder =>
+    {
+        foreach (var r in E.TestResults.Where(r => tests.Contains(r.Test)))
+        {
+            <ResultCard R="r" />
+        }
+    };
+
+    private void Run(Action<AuditService, AuditEngagement> work, string success) => _error = Do(work, success);
+
+    private static bool Int(string text, out int? value, int min = int.MinValue)
+    {
+        value = null;
+        if (text.Trim().Length == 0) return true;
+        if (!int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) || n < min) return false;
+        value = n; return true;
+    }
+
+    private void Reperform()
+    {
+        _bankError = _bankAccount is null ? "Choose the bank account." : _bankDate is null ? "Enter the statement date." : _bankBalance is null ? "Enter the statement balance." : null;
+        if (_bankError is not null) return;
+        // entered as on the statement; the engine takes the statement balance in raw sign (positive = asset)
+        var (id, date, balance, reference) = (_bankAccount!.Value, _bankDate!.Value, Ctx.Nat(_bankAccount, _bankBalance!.Value), _bankRef.Trim());
+        Run((a, e) => a.ReperformBankReconciliation(e, a.Book.GetAccount(id), date, balance, reference), "Bank reconciliation re-performed.");
+    }
+
+    private void RunReceipts()
+    {
+        var asOf = _receiptsAsOf;
+        Run((a, e) => a.RunSubsequentReceiptsTest(e, asOf), "Subsequent-receipts test performed.");
+    }
+
+    private void ReconcileVendor()
+    {
+        _vendorError = !Guid.TryParse(_vendor, out var id) ? "Choose the vendor." : _vendorBalance is null ? "Enter the statement balance." : null;
+        if (_vendorError is not null) return;
+        var (balance, date) = (_vendorBalance!.Value, _vendorDate);
+        Run((a, e) => a.ReconcileVendorStatement(e, a.Book.Collection<Vendor>().Get(id), balance, date), "Vendor statement reconciled.");
+    }
+
+    private void RecordCount()
+    {
+        _linesError = null;
+        _countError = _countAccount is null ? "Choose the account counted." : _countDate is null ? "Enter the count date." : string.IsNullOrWhiteSpace(_countedBy) ? "Enter who counted." : null;
+        if (_countError is not null) return;
+        var lines = new List<CountLine>();
+        int n = 0;
+        foreach (string raw in _countLines.Split('\n'))
+        {
+            n++;
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            var p = line.Split(';').Select(x => x.Trim()).ToArray();
+            if (p.Length != 3 || p[0].Length == 0 || !Parse.TryRational(p[1], out var qty) || !Parse.TryRational(p[2], out var cost) || qty.IsNegative || cost.IsNegative)
+            { _linesError = $"Line {n} is not 'item; quantity; unit cost': {line}"; return; }
+            lines.Add(new CountLine { Item = p[0], Quantity = qty, UnitCost = cost });
+        }
+        if (lines.Count == 0) { _linesError = "Enter at least one count line."; return; }
+        var (id, date, by, observed) = (_countAccount!.Value, _countDate!.Value, _countedBy.Trim(), _observed);
+        Run((a, e) => a.RecordPhysicalCount(e, a.Book.GetAccount(id), date, by, lines, observed), "Count recorded.");
+        if (_error is null) _countLines = "";
+    }
+
+    private void Depreciation()
+    {
+        int? life = null;
+        _depError = string.IsNullOrWhiteSpace(_dep.Asset) ? "Name the asset." : _depSince is null ? "Enter the in-service date." : _depCost is null ? "Enter the cost." : _depRecorded is null ? "Enter the recorded depreciation."
+            : _dep.Method == DepreciationMethod.StraightLine && (!Int(_depLife, out life, 1) || life is null) ? "The useful life is a whole number of months, at least 1."
+            : _dep.Method == DepreciationMethod.DecliningBalance && _depRate is not { IsPositive: true } ? "Enter the annual rate." : null;
+        if (_depError is not null) return;
+        var check = new DepreciationCheck
+        {
+            Asset = _dep.Asset.Trim(), Method = _dep.Method, InServiceDate = _depSince!.Value, Cost = _depCost!.Value, SalvageValue = _depSalvage ?? Rational.Zero,
+            UsefulLifeMonths = life ?? 0, AnnualRatePercent = _depRate ?? Rational.Zero, OpeningAccumulatedDepreciation = _depOpening ?? Rational.Zero, RecordedDepreciation = _depRecorded!.Value,
+        };
+        Run((a, e) => a.RecomputeDepreciation(e, check), "Depreciation recomputed.");
+        if (_error is null) { _dep = new DepreciationCheck { Method = _dep.Method }; _depCost = _depSalvage = _depOpening = _depRecorded = null; }
+    }
+
+    private void SelectSample()
+    {
+        _sampleError = !Int(_sampleSize, out var size, 1) ? "The sample size is a whole number of at least 1." : !Int(_sampleSeed, out _) ? "The seed is a whole number." : null;
+        if (_sampleError is not null) return;
+        Int(_sampleSeed, out var seed);
+        var (area, method) = (_sampleArea, _sampleMethod);
+        _sampleError = Do((a, e) => a.SelectDetailSample(e, area, method, size, seed), "Sample selected.");
+    }
+
+    private void ShowAccount(Guid id) { _viewAccount = id; _dlg = "account"; _dlgError = null; }
+    private void OpenDlg(string dlg) { _dlg = dlg; _dlgError = _textError = null; _text = ""; _amount = null; _date = null; _confAccount = null; }
+    private void OpenConf(ConfirmationRequest c, int mode)
+    {
+        OpenDlg("conf"); _conf = c; _confMode = mode;
+        if (mode == 0) { _amount = c.ConfirmedAmount ?? c.BookAmount; _date = c.RepliedOn; }
+        if (mode == 1) _text = c.Explanation;
+        _significance = ScopeSignificance.Limited; _imposed = false;
+    }
+    private void OpenItem(DetailSample s, DetailSampleItem i) { OpenDlg("item"); _sampleId = s.Id; _item = i; _amount = Ctx.Nat(i.AccountId, i.AuditedValue ?? i.BookValue); _text = i.Evidence; }
+    private void OpenAccept(DetailSample s) { OpenDlg("accept"); _sampleId = s.Id; }
+    private void CloseDlg() { _dlg = null; _conf = null; _item = null; }
+
+    private void Finish(Action<AuditService, AuditEngagement> work, string success)
+    {
+        _dlgError = Do(work, success);
+        if (_dlgError is null) CloseDlg();
+    }
+
+    private void SelectReceivables()
+    {
+        if (!Int(_recvSize, out var size, 1)) { _dlgError = "The sample size is a whole number of at least 1."; return; }
+        if (!Int(_recvSeed, out var seed)) { _dlgError = "The seed is a whole number."; return; }
+        var options = _recvAll ? TestOptions.All : new TestOptions { Method = _recvMethod, SampleSize = size, Seed = seed };
+        Finish((a, e) => a.SelectReceivableConfirmations(e, options), "Receivable confirmations selected.");
+    }
+
+    private void AddConfirmation()
+    {
+        _textError = string.IsNullOrWhiteSpace(_text) ? "Name the party." : null;
+        if (_textError is not null) return;
+        if (_amount is not { } amount) { _dlgError = "Enter the amount in the books."; return; }
+        var (area, party, account, sent) = (_confArea, _text.Trim(), _confAccount, _date);
+        Finish((a, e) => a.AddConfirmation(e, area, party, amount, account, null, sent), "Confirmation request added.");
+    }
+
+    private void SaveConf()
+    {
+        if (_conf is not { } c) return;
+        var id = c.Id; var text = _text.Trim(); var date = _date;
+        if (_confMode == 0)
+        {
+            _textError = _amount is null ? "Enter the confirmed amount." : null;
+            if (_textError is not null) return;
+            var amount = _amount!.Value;
+            Finish((a, e) => a.RecordConfirmationReply(e, id, amount, date), "Reply recorded.");
+            return;
+        }
+        _textError = text.Length == 0 ? "This field is required." : null;
+        if (_textError is not null) return;
+        var (sig, imposed) = (_significance, _imposed);
+        switch (_confMode)
+        {
+            case 1: Finish((a, e) => a.ResolveConfirmationDifference(e, id, text), "Difference reconciled."); break;
+            case 2: Finish((a, e) => a.RecordAlternativeProcedures(e, id, text), "Alternative procedures recorded."); break;
+            default: Finish((a, e) => a.RecordConfirmationScopeLimitation(e, id, sig, text, imposed), "Limitation of scope recorded."); break;
+        }
+    }
+
+    private void SaveItem()
+    {
+        if (_item is not { } it || _sampleId is not { } sample) return;
+        _textError = _amount is null ? "Enter the audited value." : null;
+        if (_textError is not null) return;
+        // entered in the account's natural sign; the engine keeps sample values in raw debit/credit sign
+        var (split, amount, evidence) = (it.SplitId, Ctx.Nat(it.AccountId, _amount!.Value), _text.Trim());
+        Finish((a, e) => a.RecordSampleItem(e, sample, split, amount, evidence), "Sample item recorded.");
+    }
+
+    private void AcceptRemaining()
+    {
+        if (_sampleId is not { } sample) return;
+        _textError = string.IsNullOrWhiteSpace(_text) ? "Describe the evidence examined." : null;
+        if (_textError is not null) return;
+        string evidence = _text.Trim();
+        Finish((a, e) => a.AcceptRemainingSampleItems(e, sample, evidence), "Remaining items accepted.");
+    }
+}

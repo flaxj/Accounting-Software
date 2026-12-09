@@ -1,0 +1,19 @@
+@page "/insights/reports/run/{ReportId}"
+
+<PageTitle>@Name</PageTitle>
+<PageHeader Title="@Name" Subtitle="@(Definition?.Description)"
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb(Name) })" />
+
+<RequireBook>
+    <ReportWorkspace @key="ReportId" ReportId="@ReportId" QuickKeys="@Keys" OptionsOpen />
+</RequireBook>
+
+@code {
+    // the options most reports share; the generated "All options" dialog is open by default on this page
+    private static readonly string[] Keys = { "date", "from", "to", "owner", "invoice", "budget", "account", "currency" };
+
+    [Parameter] public string ReportId { get; set; } = "";
+
+    private ReportDefinition? Definition => ReportRegistry.Default.Find(ReportId);
+    private string Name => Definition?.Name ?? "Report";
+}

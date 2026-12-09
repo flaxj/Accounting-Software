@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Interactive UI tests of the BusinessUi area (bUnit through the TestKit). See docs/ui/TESTING.md. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="bunit" Version="2.15.2" />
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="Bunit" />
+    <Using Include="AccountingSoftware.Core" />
+    <Using Include="AccountingSoftware.Web.Shared.Services" />
+    <Using Include="AccountingSoftware.Web.TestKit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountingSoftware.Web.TestKit\AccountingSoftware.Web.TestKit.csproj" />
+    <ProjectReference Include="..\..\src\AccountingSoftware.Web.BusinessUi\AccountingSoftware.Web.BusinessUi.csproj" />
+  </ItemGroup>
+
+</Project>

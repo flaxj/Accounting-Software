@@ -1,0 +1,103 @@
+@* SVG bar chart (grouped or stacked), one value axis, hover tooltips on every bar. No external assets. *@
+<figure class="chart @Class">
+    @if (!string.IsNullOrEmpty(Title))
+    {
+        <figcaption>@Title</figcaption>
+    }
+    @if (_series.Count > 1)
+    {
+        <ChartLegend Names="@_series.Select(s => s.Name).ToList()" />
+    }
+    @if (_series.Count == 0 || Categories.Count == 0)
+    {
+        <p class="muted">No data for this chart.</p>
+    }
+    else
+    {
+        <svg class="chart-svg" viewBox="0 0 @W @Height" role="img" aria-label="@(AriaLabel ?? Title ?? "Bar chart")" preserveAspectRatio="xMidYMid meet">
+            @foreach (var tick in ChartMath.Ticks(_axis))
+            {
+                <line class="chart-grid @(tick == 0 ? "chart-zero" : "")" x1="@Left" x2="@(W - Right)" y1="@ChartMath.F(Y(tick))" y2="@ChartMath.F(Y(tick))" />
+                @ChartMath.Text(Left - 6, Y(tick) + 3.5, "end", ChartMath.AxisLabel(tick))
+            }
+            @for (int c = 0; c < Categories.Count; c++)
+            {
+                double x0 = Left + c * _band;
+                if (c % _labelEvery == 0)
+                {
+                    @ChartMath.Text(x0 + _band / 2, Height - 8, "middle", Short(Categories[c]))
+                }
+                double pos = 0, neg = 0;
+                for (int s = 0; s < _series.Count; s++)
+                {
+                    double v = c < _series[s].Values.Count ? _series[s].Values[c] : 0;
+                    if (v == 0) continue;
+                    double x, w, yTop, h;
+                    if (Stacked)
+                    {
+                        w = _barWidth; x = x0 + (_band - w) / 2;
+                        double from = v >= 0 ? pos : neg, to = from + v;
+                        if (v >= 0) pos = to; else neg = to;
+                        yTop = Math.Min(Y(from), Y(to)); h = Math.Max(0, Math.Abs(Y(from) - Y(to)) - 2);
+                        if (v < 0) yTop += 2;
+                    }
+                    else
+                    {
+                        w = _barWidth; x = x0 + (_band - _groupWidth) / 2 + s * (_barWidth + 2);
+                        yTop = Math.Min(Y(0), Y(v)); h = Math.Abs(Y(0) - Y(v));
+                    }
+                    <rect class="chart-bar" x="@ChartMath.F(x)" y="@ChartMath.F(yTop)" width="@ChartMath.F(w)" height="@ChartMath.F(Math.Max(h, 1))" rx="2" fill="@ChartMath.Color(s)">
+                        <title>@_series[s].Name, @Categories[c]: @Format(v)</title>
+                    </rect>
+                }
+            }
+        </svg>
+    }
+</figure>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<string> Categories { get; set; } = Array.Empty<string>();
+    [Parameter, EditorRequired] public IReadOnlyList<ChartSeriesModel> Series { get; set; } = Array.Empty<ChartSeriesModel>();
+    [Parameter] public bool Stacked { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public int Height { get; set; } = 260;
+    /// <summary>Formats the value in tooltips (default: two decimals).</summary>
+    [Parameter] public Func<double, string>? ValueFormat { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private const int W = 640, Left = 54, Right = 10, Top = 10, Bottom = 26;
+    private IReadOnlyList<ChartSeriesModel> _series = Array.Empty<ChartSeriesModel>();
+    private (double Min, double Max, double Step) _axis;
+    private double _band, _barWidth, _groupWidth;
+    private int _labelEvery = 1;
+
+    protected override void OnParametersSet()
+    {
+        _series = ChartMath.Fold(Series);
+        int n = Math.Max(1, Categories.Count);
+        double min = 0, max = 0;
+        for (int c = 0; c < n; c++)
+        {
+            double pos = 0, neg = 0;
+            foreach (var s in _series)
+            {
+                double v = c < s.Values.Count ? s.Values[c] : 0;
+                if (Stacked) { if (v >= 0) pos += v; else neg += v; }
+                else { max = Math.Max(max, v); min = Math.Min(min, v); }
+            }
+            if (Stacked) { max = Math.Max(max, pos); min = Math.Min(min, neg); }
+        }
+        _axis = ChartMath.Axis(min, max);
+        _band = (W - Left - Right) / (double)n;
+        int perBand = Stacked ? 1 : Math.Max(1, _series.Count);
+        _barWidth = Math.Clamp((_band * 0.72 - (perBand - 1) * 2) / perBand, 2, 28);
+        _groupWidth = perBand * _barWidth + (perBand - 1) * 2;
+        int maxLabels = Math.Max(1, (W - Left - Right) / 58);
+        _labelEvery = (int)Math.Ceiling(n / (double)maxLabels);
+    }
+
+    private double Y(double v) => Top + (Height - Top - Bottom) * (1 - (v - _axis.Min) / (_axis.Max - _axis.Min));
+    private string Format(double v) => ValueFormat?.Invoke(v) ?? ChartMath.ValueLabel(v);
+    private static string Short(string label) => label.Length > 12 ? label[..11] + "…" : label;
+}

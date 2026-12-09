@@ -1,0 +1,15 @@
+@inject UserSession Session
+
+<Router AppAssembly="typeof(Program).Assembly" AdditionalAssemblies="HostNav.AreaAssemblies" NotFoundPage="typeof(Pages.NotFound)">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+</Router>
+
+@code {
+    /// <summary>The user remembered in the browser's cookie (set by the user switcher).</summary>
+    [Parameter] public string? InitialUser { get; set; }
+
+    protected override void OnInitialized() => Session.Initialize(InitialUser);
+}

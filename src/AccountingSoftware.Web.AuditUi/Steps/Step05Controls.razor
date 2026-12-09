@@ -1,0 +1,207 @@
+@inherits StepBase
+@* Phase I, step 5: understand internal control and assess control risk. *@
+
+<section class="card card-flush au-section">
+    <div class="card-header"><strong>Internal-control documentation</strong>
+        <span class="muted small">@E.Controls.Count control(s), @E.Controls.Count(c => c.Design == ControlDesignEvaluation.NotEvaluated) with a design not yet evaluated</span>
+        <span class="spacer"></span>
+        @if (Editable) { <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Document a control</button> }
+    </div>
+    <DataTable TItem="InternalControl" Items="E.Controls" PageSize="25" Caption="Documented internal controls" Key="c => c.Id" OnRowClick="Open"
+               EmptyText="No controls documented. Control risk below maximum needs at least one control with an effective design.">
+        <Column TItem="InternalControl" Title="Area" Value="@(c => c.Area == AccountArea.None ? "Entity level" : L.Area(c.Area))" />
+        <Column TItem="InternalControl" Title="Control objective" Value="c => c.Objective" />
+        <Column TItem="InternalControl" Title="Control" Value="c => c.Description" />
+        <Column TItem="InternalControl" Title="Type" Value="@(c => (c.Preventive ? "Preventive" : "Detective") + (c.KeyControl ? ", key" : ""))" />
+        <Column TItem="InternalControl" Title="Frequency" Value="c => c.Frequency" />
+        <Column TItem="InternalControl" Title="Owner" Value="c => c.Owner" />
+        <Column TItem="InternalControl" Title="Tested by" Value="@(c => c.TestedBy is { } t ? L.Test(t) : "")" />
+        <Column TItem="InternalControl" Title="Design" SortBy="c => (int)c.Design">
+            <Template Context="c"><Badge Kind="@(c.Design == ControlDesignEvaluation.Effective ? "success" : c.Design == ControlDesignEvaluation.Ineffective ? "danger" : "warning")" Text="@L.Of(c.Design)" Title="@c.DesignNotes" /></Template>
+        </Column>
+    </DataTable>
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Control-risk assessment per account area</strong>
+        <span class="muted small">@E.RiskAssessments.Count(r => r.InScope && r.ControlRisk is null) area(s) in scope not yet assessed</span></div>
+    <p class="muted small">Assessing control risk below maximum means that you plan to rely on controls: the tests of controls of Phase II then become mandatory. Maximum means no reliance, and more substantive work.</p>
+    <FormError Message="@_crError" />
+    <div class="table-wrap">
+        <table class="table table-dense">
+            <caption class="sr-only">Control risk per account area</caption>
+            <thead><tr><th scope="col">Area</th><th scope="col">Inherent risk</th><th scope="col" style="width:150px">Control risk</th><th scope="col" style="width:34%">Rationale</th>
+                <th scope="col" class="num">Planned detection risk</th><th scope="col">Extent of evidence</th><th scope="col">Phase III approach</th></tr></thead>
+            <tbody>
+                @foreach (var r in E.RiskAssessments.Where(r => r.InScope))
+                {
+                    var d = Draft(r);
+                    <tr class="@(r.ControlRisk is null ? "au-flag" : "")">
+                        <th scope="row">@L.Area(r.Area)</th>
+                        <td>@if (r.InherentRisk is { } ir) { <Badge Kind="@L.Kind(ir)" Text="@L.Of(ir)" /> }</td>
+                        <td>
+                            <select @key="(r.Area, _rev)" class="input input-select" aria-label="@("Control risk of " + L.Area(r.Area))" disabled="@(!Editable)" value="@(d.Level?.ToString() ?? "")"
+                                    @onchange="args => { d.Level = Enum.TryParse<RiskLevel>(args.Value?.ToString(), out var l) ? l : null; SaveRisk(r.Area); }">
+                                <option value="">not assessed</option>
+                                @foreach (var l in Enum.GetValues<RiskLevel>()) { <option value="@l.ToString()">@L.Of(l)</option> }
+                            </select>
+                        </td>
+                        <td><input class="input au-wide" aria-label="@("Rationale for " + L.Area(r.Area))" disabled="@(!Editable)" value="@d.Rationale"
+                                   @onchange="args => { d.Rationale = args.Value?.ToString() ?? string.Empty; SaveRisk(r.Area); }" /></td>
+                        <td class="num">@L.Pct(r.PlannedDetectionRisk)</td>
+                        <td>@(r.Extent is { } x ? L.Of(x) : "")</td>
+                        <td>@(r.Approach is { } ap ? L.Of(ap) : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (Editable)
+    {
+        <div class="au-inline mt-2 no-print">
+            <label for="s5-all">Set every area in scope that is not assessed to</label>
+            <select id="s5-all" class="input input-select" @bind="_allLevel">@foreach (var l in Enum.GetValues<RiskLevel>()) { <option value="@l">@L.Of(l)</option> }</select>
+            <button type="button" class="btn btn-sm" @onclick="AssessAll" disabled="@(!E.RiskAssessments.Any(r => r.InScope && r.ControlRisk is null))">Apply</button>
+        </div>
+    }
+    <p class="muted small mt-2">Planned detection risk = accepted audit risk (@L.Pct(E.AcceptedAuditRisk)) / (inherent risk x control risk). Strong controls shift Phase III towards analytical procedures; weak controls towards tests of details.</p>
+</section>
+
+<Modal Visible="@(_d is not null)" Title="@(_id is null ? "Document a control" : "Internal control")" Size="lg" OnClose="() => _d = null" CloseOnBackdrop="false">
+    <ChildContent>
+        @if (_d is { } d)
+        {
+            <FormError Message="@_error" />
+            @if (_id is null)
+            {
+                <form id="s5-form" class="form" @onsubmit="Add" @onsubmit:preventDefault novalidate>
+                    <div class="form-grid">
+                        <FormField Label="Area" For="s5-area" Hint="Entity level applies to every area.">
+                            <select id="s5-area" class="input input-select" @bind="d.Area">
+                                <option value="@AccountArea.None">Entity level</option>
+                                @foreach (var a in Enum.GetValues<AccountArea>().Where(a => a != AccountArea.None)) { <option value="@a">@L.Area(a)</option> }
+                            </select>
+                        </FormField>
+                        <FormField Label="Tested by (automated test of controls)" For="s5-test">
+                            <select id="s5-test" class="input input-select" value="@(d.TestedBy?.ToString() ?? "")" @onchange="args => d.TestedBy = Enum.TryParse<AuditTest>(args.Value?.ToString(), out var t) ? t : null">
+                                <option value="">none</option>
+                                @foreach (var t in ControlTests) { <option value="@t.ToString()">@L.Test(t)</option> }
+                            </select>
+                        </FormField>
+                        <FormField Label="Frequency" For="s5-freq"><input id="s5-freq" class="input" @bind="d.Frequency" placeholder="e.g. each transaction, monthly" /></FormField>
+                        <FormField Label="Owner" For="s5-owner"><input id="s5-owner" class="input" @bind="d.Owner" /></FormField>
+                    </div>
+                    <FormField Label="Control objective" For="s5-obj"><input id="s5-obj" class="input" @bind="d.Objective" /></FormField>
+                    <FormField Label="Control" For="s5-desc" Required Error="@_descError"><textarea id="s5-desc" class="input" rows="2" @bind="d.Description"></textarea></FormField>
+                    <div class="au-checks">
+                        <label class="checkbox"><input type="checkbox" @bind="d.Preventive" /> Preventive (otherwise detective)</label>
+                        <label class="checkbox"><input type="checkbox" @bind="d.KeyControl" /> Key control</label>
+                    </div>
+                </form>
+            }
+            else
+            {
+                <dl class="au-kv au-section">
+                    <dt>Area</dt><dd>@(d.Area == AccountArea.None ? "Entity level" : L.Area(d.Area))</dd>
+                    <dt>Control objective</dt><dd>@d.Objective</dd>
+                    <dt>Control</dt><dd>@d.Description</dd>
+                    <dt>Type</dt><dd>@(d.Preventive ? "Preventive" : "Detective")@(d.KeyControl ? ", key control" : "")</dd>
+                    <dt>Frequency</dt><dd>@d.Frequency</dd>
+                    <dt>Owner</dt><dd>@d.Owner</dd>
+                    <dt>Tested by</dt><dd>@(d.TestedBy is { } t ? L.Test(t) : "no automated test")</dd>
+                </dl>
+                <form id="s5-form" class="form" @onsubmit="Evaluate" @onsubmit:preventDefault novalidate>
+                    <fieldset class="fieldset" disabled="@(!Editable)">
+                        <legend>Evaluation of the design</legend>
+                        <div class="form-grid">
+                            <FormField Label="Design" For="s5-design">
+                                <select id="s5-design" class="input input-select" @bind="d.Design">@foreach (var x in Enum.GetValues<ControlDesignEvaluation>()) { <option value="@x">@L.Of(x)</option> }</select>
+                            </FormField>
+                            <FormField Label="Notes (walk-through, inquiry, inspection)" For="s5-notes"><input id="s5-notes" class="input" @bind="d.DesignNotes" /></FormField>
+                        </div>
+                    </fieldset>
+                </form>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _d = null">@(Editable ? "Cancel" : "Close")</button>
+        @if (Editable) { <button type="submit" form="s5-form" class="btn btn-primary">@(_id is null ? "Add control" : "Save evaluation")</button> }
+    </Footer>
+</Modal>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.UnderstandInternalControlAndAssessControlRisk;
+
+    private sealed class RiskDraft { public RiskLevel? Level; public string Rationale = ""; }
+    private static readonly AuditTest[] ControlTests = { AuditTest.TransactionAuthorization, AuditTest.AccountReconciliations, AuditTest.SegregationOfDuties, AuditTest.ITGeneralControls };
+
+    private readonly Dictionary<AccountArea, RiskDraft> _drafts = new();
+    private InternalControl? _d;
+    private Guid? _id;
+    private RiskLevel _allLevel = RiskLevel.Maximum;
+    private string? _error, _descError, _crError;
+    private long _version = -1;
+    private int _rev;
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version) return;
+        _version = Ctx.V.Version;
+        foreach (var r in E.RiskAssessments) _drafts[r.Area] = new RiskDraft { Level = r.ControlRisk, Rationale = r.ControlRiskRationale };
+    }
+
+    private RiskDraft Draft(AreaRiskAssessment r) => _drafts.TryGetValue(r.Area, out var d) ? d : _drafts[r.Area] = new RiskDraft { Level = r.ControlRisk, Rationale = r.ControlRiskRationale };
+
+    private void New() { _id = null; _d = new InternalControl { Area = AccountArea.None }; _error = _descError = null; }
+
+    private void Open(InternalControl c)
+    {
+        _id = c.Id; _error = _descError = null;
+        _d = new InternalControl { Area = c.Area, Objective = c.Objective, Description = c.Description, Preventive = c.Preventive, Frequency = c.Frequency, Owner = c.Owner,
+            KeyControl = c.KeyControl, TestedBy = c.TestedBy, Design = c.Design, DesignNotes = c.DesignNotes };
+    }
+
+    private void Add()
+    {
+        if (_d is null) return;
+        _descError = string.IsNullOrWhiteSpace(_d.Description) ? "Describe the control." : null;
+        if (_descError is not null) return;
+        var d = _d;
+        _error = Do((a, e) => a.AddControl(e, new InternalControl
+        {
+            Area = d.Area, Objective = d.Objective.Trim(), Description = d.Description.Trim(), Preventive = d.Preventive, Frequency = d.Frequency.Trim(),
+            Owner = d.Owner.Trim(), KeyControl = d.KeyControl, TestedBy = d.TestedBy,
+        }), "Control documented. Evaluate its design next.");
+        if (_error is null) _d = null;
+    }
+
+    private void Evaluate()
+    {
+        if (_d is null || _id is not { } id) return;
+        var (design, notes) = (_d.Design, _d.DesignNotes.Trim());
+        _error = Do((a, e) => a.EvaluateControlDesign(e, id, design, notes), "Design evaluation saved.");
+        if (_error is null) _d = null;
+    }
+
+    private void SaveRisk(AccountArea area)
+    {
+        var d = _drafts[area];
+        if (d.Level is not { } level) return;
+        string why = d.Rationale.Trim();
+        _crError = Do((a, e) => a.AssessControlRisk(e, area, level, why));
+        // refused: back to the stored value, and rebuild the select so that the browser shows it again
+        if (_crError is not null) { if (E.Risk(area) is { } r) d.Level = r.ControlRisk; _rev++; }
+    }
+
+    private void AssessAll()
+    {
+        var level = _allLevel;
+        var notes = _drafts.ToDictionary(d => d.Key, d => d.Value.Rationale.Trim());
+        _crError = Do((a, e) =>
+        {
+            foreach (var r in e.RiskAssessments.Where(r => r.InScope && r.ControlRisk is null).ToList())
+                a.AssessControlRisk(e, r.Area, level, notes.TryGetValue(r.Area, out var why) ? why : "");
+        }, "Control risk assessed.");
+    }
+}

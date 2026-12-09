@@ -1,0 +1,196 @@
+@page "/banking/reconcile"
+@inherits BankingPage
+
+<PageTitle>Reconcile</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Reconcile" Subtitle="Choose the account whose statement you want to reconcile"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Reconcile") })">
+    <Actions>
+        <button type="button" class="btn" @onclick="OpenPreferences"><Icon Name="settings" /> Preferences</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason You can still look at the reconcile history.</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <DataTable Items="_rows" PageSize="50" Caption="Accounts that can be reconciled" SearchText="r => r.Name + ' ' + r.Code" SearchPlaceholder="Filter accounts..."
+               Key="r => r.Id" EmptyText="No account of the selected kind exists.">
+        <Toolbar>
+            <label class="checkbox"><input type="checkbox" checked="@_all" @onchange="ToggleAll" /> Show every account type</label>
+            <label class="checkbox"><input type="checkbox" checked="@_hidden" @onchange="ToggleHidden" /> Include hidden accounts</label>
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="Row" Title="Account" Value="r => r.Name" InitialSort="asc">
+                <Template Context="r">
+                    <a href="@($"{AreaNav.Reconcile}/{r.Id}")">@r.Name</a>
+                    @if (r.Postponed is not null)
+                    {
+                        <Badge Kind="warning" Text="@("Postponed " + Money.Date(r.Postponed))" Title="A reconciliation of this account was postponed" />
+                    }
+                </Template>
+            </Column>
+            <Column TItem="Row" Title="Code" Value="r => r.Code" />
+            <Column TItem="Row" Title="Type" Value="r => r.Type" />
+            <Column TItem="Row" Title="Balance" Numeric SortBy="r => r.Balance">
+                <Template Context="r"><MoneyText Value="r.Balance" Commodity="r.Commodity" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Cleared" Numeric SortBy="r => r.Cleared">
+                <Template Context="r"><MoneyText Value="r.Cleared" Commodity="r.Commodity" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Reconciled" Numeric SortBy="r => r.Reconciled">
+                <Template Context="r"><MoneyText Value="r.Reconciled" Commodity="r.Commodity" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Open items" Numeric Value="r => r.Open" />
+            <Column TItem="Row" Title="Last statement" Value="r => Money.Date(r.LastDate)" SortBy="r => r.LastDate ?? DateOnly.MinValue" />
+            <Column TItem="Row" Title="Statement balance" Numeric SortBy="r => r.LastBalance ?? Rational.Zero">
+                <Template Context="r">
+                    @if (r.LastBalance is { } lb)
+                    {
+                        <MoneyText Value="lb" Commodity="r.Commodity" />
+                    }
+                </Template>
+            </Column>
+            <Column TItem="Row" Title="Actions" Sortable="false">
+                <Template Context="r">
+                    <span class="bk-inline">
+                        @if (CanEdit)
+                        {
+                            <a class="btn btn-sm btn-primary" href="@($"{AreaNav.Reconcile}/{r.Id}")">Reconcile</a>
+                            <button type="button" class="btn btn-sm" @onclick="() => OpenAutoClear(r)">Auto-clear</button>
+                        }
+                        <a class="btn btn-sm" href="@($"{AreaNav.Reconcile}/{r.Id}/history")">History</a>
+                    </span>
+                </Template>
+            </Column>
+        </ChildContent>
+    </DataTable>
+</RequireBook>
+
+<Modal Visible="_prefsOpen" Title="Reconcile preferences" Size="sm" OnClose="() => _prefsOpen = false">
+    <ChildContent>
+        <form class="form" id="prefs-form" @onsubmit="SavePreferences" @onsubmit:preventDefault>
+            <FormError Message="@_dialogError" />
+            <label class="checkbox"><input type="checkbox" @bind="_prefCheckCleared" disabled="@(!CanEdit)" /> Pre-mark cleared transactions when a reconciliation starts</label>
+            <label class="checkbox"><input type="checkbox" @bind="_prefToday" disabled="@(!CanEdit)" /> Always propose today as the statement date</label>
+            <label class="checkbox"><input type="checkbox" @bind="_prefCardPayment" disabled="@(!CanEdit)" /> Offer a payment after reconciling a credit card</label>
+            <label class="checkbox"><input type="checkbox" @bind="_prefAutoClear" disabled="@(!CanEdit)" /> Enable auto-clear in the reconcile window</label>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _prefsOpen = false">Cancel</button>
+        <button type="submit" form="prefs-form" class="btn btn-primary" disabled="@(!CanEdit)">Save</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_autoOpen" Title="@("Auto-clear: " + _autoRow?.Name)" Size="md" OnClose="() => _autoOpen = false">
+    <ChildContent>
+        <form class="form" id="auto-form" @onsubmit="RunAutoClear" @onsubmit:preventDefault>
+            <p class="muted mt-0">Finds the one set of uncleared transactions that brings the cleared balance to the amount you enter and marks them as cleared.</p>
+            <FormError Message="@_dialogError" />
+            <div class="form-grid">
+                <FormField Label="Cleared balance to reach" For="auto-target" Required Error="@_autoTargetError" Hint="@("Currently cleared: " + (_autoRow is null ? "" : Money.Format(_autoRow.Cleared, _autoRow.Commodity)))">
+                    <AmountInput Id="auto-target" @bind-Value="_autoTarget" Commodity="_autoRow?.Commodity" />
+                </FormField>
+                <FormField Label="Only transactions up to" For="auto-date" Hint="Leave empty for all dates.">
+                    <DateInput Id="auto-date" @bind-Value="_autoDate" />
+                </FormField>
+            </div>
+            @if (_autoMessage is not null)
+            {
+                <div class="alert alert-success" role="status"><Icon Name="check" /> <span>@_autoMessage</span></div>
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _autoOpen = false">Close</button>
+        <button type="submit" form="auto-form" class="btn btn-primary">Find and clear</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Code, string Type, Commodity? Commodity, Rational Balance, Rational Cleared, Rational Reconciled,
+        int Open, DateOnly? LastDate, Rational? LastBalance, DateOnly? Postponed);
+
+    private List<Row> _rows = new();
+    private bool _all, _hidden;
+
+    private bool _prefsOpen, _prefCheckCleared, _prefToday, _prefCardPayment, _prefAutoClear;
+    private string? _dialogError;
+
+    private bool _autoOpen;
+    private Row? _autoRow;
+    private Rational? _autoTarget;
+    private DateOnly? _autoDate;
+    private string? _autoTargetError, _autoMessage;
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => _rows = ReadOr(new List<Row>(), book => book.Accounts
+        .Where(a => !a.Placeholder && a.Commodity is not null && (_hidden || !a.IsEffectivelyHidden))
+        .Where(a => _all ? a.Type != AccountType.Trading : a.Type is AccountType.Bank or AccountType.Cash or AccountType.Credit)
+        .Select(a =>
+        {
+            var info = StatementInfoStore.Read(a);
+            return new Row(a.Id, a.FullName, a.Code, Bk.TypeName(a.Type), a.Commodity, a.ToDisplaySign(a.Balance), a.ToDisplaySign(a.ClearedBalance),
+                a.ToDisplaySign(a.ReconciledBalance), a.Splits.Count(s => s.ReconcileState is ReconcileState.NotReconciled or ReconcileState.Cleared),
+                info.LastDate, info.LastBalance is { } lb ? a.ToDisplaySign(lb) : null, info.PostponeDate);
+        }).ToList());
+
+    private void ToggleAll(ChangeEventArgs e) { _all = e.Value is true; Load(); }
+    private void ToggleHidden(ChangeEventArgs e) { _hidden = e.Value is true; Load(); }
+
+    private void OpenPreferences()
+    {
+        var p = ReadOr(new ReconcilePreferences(), ReconcilePreferences.Load);
+        (_prefCheckCleared, _prefToday, _prefCardPayment, _prefAutoClear) = (p.CheckCleared, p.AlwaysReconcileToToday, p.AutoCreditCardPayment, p.EnableAutoClear);
+        _dialogError = null;
+        _prefsOpen = true;
+    }
+
+    private void SavePreferences()
+    {
+        var prefs = new ReconcilePreferences
+        {
+            CheckCleared = _prefCheckCleared, AlwaysReconcileToToday = _prefToday, AutoCreditCardPayment = _prefCardPayment, EnableAutoClear = _prefAutoClear,
+        };
+        _dialogError = Exec(book => prefs.Save(book));
+        if (_dialogError is null)
+        {
+            _prefsOpen = false;
+            Toasts.Success("Reconcile preferences saved.");
+        }
+    }
+
+    private void OpenAutoClear(Row row)
+    {
+        _autoRow = row;
+        _autoTarget = null;
+        _autoDate = null;
+        _autoTargetError = _autoMessage = _dialogError = null;
+        _autoOpen = true;
+    }
+
+    private void RunAutoClear()
+    {
+        _autoMessage = null;
+        _autoTargetError = _autoTarget is null ? "Enter the cleared balance of the statement." : null;
+        if (_autoTargetError is not null || _autoRow is null) return;
+        Guid id = _autoRow.Id;
+        Rational target = _autoTarget!.Value;
+        string? message = null;
+        _dialogError = Exec(book =>
+        {
+            var account = book.GetAccount(id);
+            var result = AutoClear.FindSplits(account, account.ToDisplaySign(target), _autoDate, new AutoClearOptions { TimeLimit = TimeSpan.FromSeconds(3) });
+            if (!result.Success) throw new AccountingException(ErrorCode.InvalidState, result.Message);
+            int n = AutoClear.Apply(result.Splits);
+            message = n == 0 ? "The cleared balance already matches; nothing had to be cleared." : $"{Bk.Int(n)} transaction(s) marked as cleared.";
+        });
+        if (_dialogError is null) _autoMessage = message;
+    }
+}

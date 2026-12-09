@@ -1,0 +1,123 @@
+@inherits StepBase
+@* Phase II, step 7: perform tests of controls (or keep control risk at maximum and skip them). *@
+
+@{
+    var relying = E.RiskAssessments.Where(r => r.InScope && r.PlanToRelyOnControls).ToList();
+    var s = E.Step(Step);
+    bool anyResult = E.TestResults.Any(r => r.ControlEffective is not null);
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>Decision: test the controls, or keep control risk at maximum</strong></div>
+    @if (s.Status == StepStatus.NotApplicable)
+    {
+        <div class="alert alert-info" role="status">
+            Tests of controls are <strong>not performed</strong>: control risk is kept at maximum for every area and the extent of the substantive work was increased.
+            Reason: @s.NotApplicableReason (@Ctx.UserLabel(s.PreparedBy), @L.Time(s.PreparedAt)). Re-open the step below to change this decision.
+        </div>
+    }
+    else
+    {
+        <p>
+            @if (relying.Count > 0)
+            {
+                <span>Reliance on controls is planned for <strong>@string.Join(", ", relying.Select(r => L.Area(r.Area)))</strong> (control risk assessed below maximum in step 5), so the tests of controls must be performed.
+                    A control that fails its test cannot be relied on: control risk of the areas it covers is revised to maximum and the substantive work is extended.</span>
+            }
+            else
+            {
+                <span>No area relies on controls (control risk is at maximum everywhere). You may still run the tests of controls to report deficiencies in the management letter, or skip this step.</span>
+            }
+        </p>
+        @if (Editable && !anyResult)
+        {
+            <form class="form" @onsubmit="Skip" @onsubmit:preventDefault novalidate>
+                <fieldset class="fieldset">
+                    <legend>Do not rely on controls</legend>
+                    <p class="muted small">Control risk is set to maximum in every area, the tests of controls are removed from the program, planned detection risk, extent and sample sizes of the substantive procedures are recomputed, and this step is marked not applicable.</p>
+                    <FormError Message="@_skipError" />
+                    <FormField Label="Reason" For="s7-reason" Required Error="@_reasonError"><input id="s7-reason" class="input" @bind="_reason" placeholder="e.g. A fully substantive approach is more efficient for an entity of this size" /></FormField>
+                    <div class="form-actions"><button type="submit" class="btn">Keep control risk at maximum and skip the tests of controls</button></div>
+                </fieldset>
+            </form>
+        }
+    }
+</section>
+
+@if (s.Status != StepStatus.NotApplicable)
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Tests of controls</strong>
+            <span class="muted small">Authorization threshold @(E.Settings.AuthorizationThreshold is { } t ? Ctx.M(t) : $"performance materiality ({Ctx.M(E.Materiality?.PerformanceMateriality)})"),
+                tolerable deviation rate @L.Pct(E.Settings.TolerableDeviationRate). <a href="@Ctx.Href("settings")">Change parameters</a></span></div>
+        <TestRunner Step="Step" Tests="Tests" RunAll="RunAllControls" RunAllLabel="Run all four tests of controls" />
+    </section>
+
+    <section class="card au-section">
+        <div class="card-header"><strong>Evaluation of deviations</strong></div>
+        @if (!anyResult)
+        {
+            <p class="muted">Run the tests to see the deviation rates. Each attribute is judged on its own rate against the tolerable rate; entity-level failures fail the control outright.</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table table-dense">
+                    <caption class="sr-only">Deviation evaluation per test of controls</caption>
+                    <thead><tr><th scope="col">Test of controls</th><th scope="col" class="num">Items</th><th scope="col" class="num">Deviations</th><th scope="col" class="num">Highest deviation rate</th>
+                        <th scope="col" class="num">Tolerable rate</th><th scope="col">Rate against tolerable</th><th scope="col">Conclusion</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in E.TestResults.Where(r => r.ControlEffective is not null))
+                        {
+                            double rate = r.DeviationRate.ToDouble(), tol = (r.TolerableRate ?? E.Settings.TolerableDeviationRate).ToDouble();
+                            int width = (int)Math.Min(100, tol <= 0 ? (rate > 0 ? 100 : 0) : rate / (tol * 2) * 100);
+                            <tr>
+                                <th scope="row">@L.Test(r.Test)</th>
+                                <td class="num">@L.Int(r.ItemsTested)</td>
+                                <td class="num">@L.Int(r.ExceptionCount)</td>
+                                <td class="num">@L.Pct(r.DeviationRate)</td>
+                                <td class="num">@L.Pct(r.TolerableRate)</td>
+                                <td><div class="au-meter @(r.ControlEffective == false ? "over" : "")" role="img" aria-label="@($"Deviation rate {L.Pct(r.DeviationRate)} of tolerable {L.Pct(r.TolerableRate)}")"><span style="width:@(width)%"></span></div></td>
+                                <td><Badge Kind="@(r.ControlEffective == true ? "success" : "danger")" Text="@(r.ControlEffective == true ? "Effective: reliance supported" : "Not effective: control risk to maximum")" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <h3 class="au-h3 mt-4">Control risk after the tests</h3>
+            <RiskTable />
+        }
+    </section>
+}
+
+@code {
+    protected override AuditStepId Step => AuditStepId.PerformTestsOfControls;
+
+    private static readonly TestRunner.TestDef[] Tests =
+    {
+        new(AuditTest.TransactionAuthorization, true, (a, e, o) => a.RunTransactionAuthorizationTest(e, o)),
+        new(AuditTest.AccountReconciliations, false, (a, e, _) => a.RunAccountReconciliationsTest(e)),
+        new(AuditTest.SegregationOfDuties, false, (a, e, _) => a.RunSegregationOfDutiesTest(e)),
+        new(AuditTest.ITGeneralControls, false, (a, e, _) => a.RunITGeneralControlsTest(e)),
+    };
+
+    // the four tests of controls; the sample configuration applies to the sampled one (transaction authorization)
+    private static readonly Action<AuditService, AuditEngagement, TestOptions?> RunAllControls = (a, e, options) =>
+    {
+        a.RunTransactionAuthorizationTest(e, options);
+        a.RunAccountReconciliationsTest(e);
+        a.RunSegregationOfDutiesTest(e);
+        a.RunITGeneralControlsTest(e);
+    };
+
+    private string _reason = "";
+    private string? _reasonError, _skipError;
+
+    private void Skip()
+    {
+        _reasonError = string.IsNullOrWhiteSpace(_reason) ? "Give the reason for not relying on controls." : null;
+        if (_reasonError is not null) return;
+        string reason = _reason.Trim();
+        _skipError = Do((a, e) => a.SkipTestsOfControls(e, reason), "Control risk kept at maximum; tests of controls skipped.");
+    }
+}

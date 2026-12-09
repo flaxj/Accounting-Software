@@ -1,0 +1,148 @@
+@page "/insights/reports"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Reports</PageTitle>
+<PageHeader Title="Reports" Subtitle="Every report of the registry by category, and the report configurations saved in this book."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports") })">
+    <Actions>
+        <a class="btn" href="@(Ui.Reports + "/settings")"><Icon Name="settings" /> Report settings</a>
+        <a class="btn" href="@(Ui.Reports + "/tax-setup")"><Icon Name="tag" /> Tax setup</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack-lg">
+        <FormError Message="@Error" />
+
+        <section class="card card-flush" aria-labelledby="saved-heading">
+            <div class="card-header"><h2 id="saved-heading">Saved configurations</h2><Badge Kind="neutral" Text="@(_saved.Count + " saved")" /></div>
+            @if (_saved.Count == 0)
+            {
+                <p class="muted" style="padding: var(--sp-3)">Nothing saved yet. Open a report, set its options and choose "Save as..." to keep the configuration in the book.</p>
+            }
+            else
+            {
+                <DataTable Items="_saved" PageSize="25" Caption="Saved report configurations" SearchText="@(s => s.Name + " " + s.ReportName)" Key="@(s => s.Id)" SearchPlaceholder="Filter saved reports...">
+                    <Column TItem="SavedRow" Title="Name" Value="@(s => s.Name)" InitialSort="asc">
+                        <Template Context="s"><a href="@Ui.ReportRoute(s.ReportId, s.Id)">@s.Name</a></Template>
+                    </Column>
+                    <Column TItem="SavedRow" Title="Report" Value="@(s => s.ReportName)" />
+                    <Column TItem="SavedRow" Title="Changed options" Value="@(s => s.OptionCount)" Numeric />
+                    <Column TItem="SavedRow" Title="Saved by" Value="@(s => s.By)" />
+                    <Column TItem="SavedRow" Title="Changed" Value="@(s => Money.DateTime(s.At))" SortBy="@(s => s.At)" />
+                    <Column TItem="SavedRow" Title="Actions" Sortable="false" Align="right">
+                        <Template Context="s">
+                            <a class="btn btn-sm" href="@Ui.ReportRoute(s.ReportId, s.Id)">Open</a>
+                            <button type="button" class="btn btn-sm" disabled="@Host.IsReadOnly" @onclick="() => OpenRename(s)" aria-label="@("Rename " + s.Name)">Rename</button>
+                            <button type="button" class="btn btn-sm btn-danger" disabled="@Host.IsReadOnly" @onclick="() => _delete = s" aria-label="@("Delete " + s.Name)">Delete</button>
+                        </Template>
+                    </Column>
+                </DataTable>
+            }
+        </section>
+
+        <div class="row no-print">
+            <label for="report-search" class="sr-only">Find a report</label>
+            <input id="report-search" class="input" type="search" placeholder="Find a report by name or description..." style="max-width: 26rem"
+                   value="@_filter" @oninput="e => _filter = e.Value?.ToString() ?? string.Empty" />
+            <span class="muted small">@Shown.Sum(g => g.Count()) of @ReportRegistry.Default.All.Count(d => d.InMenu) reports</span>
+        </div>
+
+        @foreach (var group in Shown)
+        {
+            <section aria-label="@group.Key">
+                <h2 class="mb-2">@group.Key</h2>
+                <div class="grid grid-auto">
+                    @foreach (var def in group)
+                    {
+                        <a class="card report-card" href="@Ui.ReportRoute(def.Id)" style="display: block; color: inherit; text-decoration: none">
+                            <span class="row" style="flex-wrap: nowrap"><Icon Name="@IconOf(def)" /><strong>@def.Name</strong></span>
+                            <span class="muted small" style="display: block; margin-top: 2px">@def.Description</span>
+                        </a>
+                    }
+                </div>
+            </section>
+        }
+        @if (Shown.Count == 0)
+        {
+            <EmptyState Icon="search" Title="No report matches" Text="Try another word." />
+        }
+    </div>
+
+    <Modal Visible="@(_rename is not null)" Title="Rename saved configuration" Size="sm" OnClose="() => _rename = null">
+        <ChildContent>
+            <form class="form" @onsubmit="Rename" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_renameError" />
+                <FormField Label="Name" For="rename-saved" Required>
+                    <input id="rename-saved" class="input" @bind="_renameName" maxlength="120" />
+                </FormField>
+                <button type="submit" class="sr-only" tabindex="-1">Rename</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _rename = null">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="Rename">Rename</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="@(_delete is not null)" Title="Delete saved configuration?" Danger ConfirmText="Delete"
+                   Message="@($"\"{_delete?.Name}\" will be removed from the book. The report itself stays available.")"
+                   OnConfirm="Delete" OnCancel="() => _delete = null" />
+</RequireBook>
+
+@code {
+    private sealed record SavedRow(Guid Id, string Name, string ReportId, string ReportName, int OptionCount, string By, DateTimeOffset At);
+
+    private List<SavedRow> _saved = new();
+    private string _filter = "";
+    private SavedRow? _rename, _delete;
+    private string _renameName = "";
+    private string? _renameError;
+
+    private List<IGrouping<string, ReportDefinition>> Shown
+    {
+        get
+        {
+            string f = _filter.Trim();
+            return ReportRegistry.Default.All
+                .Where(d => d.InMenu && (f.Length == 0 || d.Name.Contains(f, StringComparison.OrdinalIgnoreCase) || d.Description.Contains(f, StringComparison.OrdinalIgnoreCase) || d.Category.Contains(f, StringComparison.OrdinalIgnoreCase)))
+                .GroupBy(d => d.Category).ToList();
+        }
+    }
+
+    protected override void OnBookChanged() =>
+        _saved = ReadOr(new List<SavedRow>(), book => new SavedReportStore(book).List()
+            .Select(c => new SavedRow(c.Id, c.Name, c.ReportId, ReportRegistry.Default.Find(c.ReportId)?.Name ?? c.ReportId + " (unknown report)", c.Options.Count,
+                string.IsNullOrEmpty(c.ModifiedBy) ? c.EnteredBy : c.ModifiedBy, c.ModifiedAt > c.EnteredAt ? c.ModifiedAt : c.EnteredAt)).ToList());
+
+    private static string IconOf(ReportDefinition def) =>
+        def.Id.Contains("pie", StringComparison.Ordinal) ? "pie"
+        : def.Id.Contains("linechart", StringComparison.Ordinal) || def.Id.Contains("forecast", StringComparison.Ordinal) ? "line"
+        : def.Id.Contains("chart", StringComparison.Ordinal) || def.Id.Contains("over-time", StringComparison.Ordinal) ? "chart"
+        : def.Category == ReportCategories.Budget ? "budget"
+        : def.Category == ReportCategories.Business ? "invoice"
+        : def.Id.Contains("portfolio", StringComparison.Ordinal) || def.Id.Contains("lots", StringComparison.Ordinal) ? "invest"
+        : "report";
+
+    private void OpenRename(SavedRow row) { _rename = row; _renameName = row.Name; _renameError = null; }
+
+    private void Rename()
+    {
+        if (_rename is not { } row) return;
+        if (string.IsNullOrWhiteSpace(_renameName)) { _renameError = "Enter a name."; return; }
+        string name = _renameName.Trim();
+        if (Try(book => { var store = new SavedReportStore(book); store.Rename(Require(store, row.Id), name); }, "Renamed.")) _rename = null;
+        else _renameError = Error;
+    }
+
+    private void Delete()
+    {
+        if (_delete is not { } row) return;
+        Try(book => { var store = new SavedReportStore(book); store.Delete(Require(store, row.Id)); }, $"\"{row.Name}\" deleted.");
+        _delete = null;
+    }
+
+    private static SavedReportConfiguration Require(SavedReportStore store, Guid id) =>
+        store.Find(id) ?? throw new AccountingException(ErrorCode.NotFound, "The saved configuration no longer exists.");
+}

@@ -1,0 +1,89 @@
+@page "/audit/workspace"
+@page "/audit/engagements/{Id:guid}"
+@inherits AuditPageBase
+@* The engagement workspace: the four phases of the article with their steps as a checklist. *@
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="" OnSelect="@((Guid id) => SelectEngagement(id, ""))"
+                 Title="@(Ctx is null ? "Audit workspace" : "Audit of " + Ctx.E.ClientName)"
+                 Subtitle="@(Ctx is null ? null : $"{Money.Date(Ctx.E.PeriodStart)} to {Money.Date(Ctx.E.PeriodEnd)}, {Ctx.E.ReportingFramework}")">
+    <Actions><a class="btn" href="/audit/about"><Icon Name="info" /> About this audit process</a></Actions>
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            var e = c.E;
+            var next = AuditWorkflow.Steps.FirstOrDefault(d => !e.Step(d.Step).IsDone && c.V.Blockers[d.Step].Count == 0);
+            int done = e.Steps.Count(s => s.IsDone), reviewed = e.Steps.Count(s => s.IsSignedOff);
+            int openFindings = e.Findings.Count(f => f.Disposition == FindingDisposition.Open && f.Severity != FindingSeverity.Info);
+            <div class="grid grid-4 au-section">
+                <div class="tile"><div class="tile-label">Steps completed</div><div class="tile-value">@done of @AuditWorkflow.Steps.Count</div><div class="tile-note">@reviewed reviewed by a second person</div></div>
+                <div class="tile"><div class="tile-label">Materiality</div><div class="tile-value">@(e.Materiality is { } m ? c.M(m.OverallMateriality) : "not set")</div>
+                    <div class="tile-note">@(e.Materiality is { } m2 ? $"performance {c.M(m2.PerformanceMateriality)}" : "set in step 4")</div></div>
+                <div class="tile"><div class="tile-label">Findings awaiting disposition</div><div class="tile-value"><a href="@c.Href("findings")">@openFindings</a></div><div class="tile-note">of @e.Findings.Count finding(s)</div></div>
+                <div class="tile"><div class="tile-label">Opinion</div>
+                    <div class="tile-value">@if (e.Opinion is { } o) { <Badge Kind="@L.Kind(o.Selected)" Text="@L.Opinion(o.Selected)" /> } else { <span>not formed</span> }</div>
+                    <div class="tile-note">@(e.Report is { } r ? $"report issued {Money.Date(r.ReportDate)}" : "report not issued")</div></div>
+            </div>
+            @if (next is not null && !e.IsLocked)
+            {
+                <div class="alert alert-info" role="status"><Icon Name="info" /> Next: step @((int)next.Step), <a href="@c.StepHref(next.Step)">@next.Title</a>.</div>
+            }
+            @foreach (var phase in Enum.GetValues<AuditPhase>())
+            {
+                var steps = AuditWorkflow.Steps.Where(d => d.Phase == phase).ToList();
+                <section class="au-phase" aria-label="@AuditWorkflow.PhaseTitle(phase)">
+                    <h2><span>@AuditWorkflow.PhaseTitle(phase)</span><span class="spacer"></span>
+                        <Badge Kind="@(steps.All(d => e.Step(d.Step).IsSignedOff) ? "success" : steps.Any(d => e.Step(d.Step).Status != StepStatus.NotStarted) ? "info" : "neutral")"
+                               Text="@($"{steps.Count(d => e.Step(d.Step).IsDone)} of {steps.Count} done")" /></h2>
+                    <ol class="au-steps">
+                        @foreach (var d in steps)
+                        {
+                            var s = e.Step(d.Step);
+                            var blockers = c.V.Blockers[d.Step];
+                            var issues = c.V.Issues.TryGetValue(d.Step, out var list) ? list : Array.Empty<string>();
+                            bool blocked = !s.IsDone && blockers.Count > 0;
+                            string cls = s.Status == StepStatus.Completed ? "done" : s.Status == StepStatus.NotApplicable ? "na" : s.Status == StepStatus.InProgress ? "active" : "";
+                            <li class="au-step @(blocked ? "blocked" : "")">
+                                <span class="au-num @cls" aria-hidden="true">@((int)d.Step)</span>
+                                <div>
+                                    <a class="au-step-title" href="@c.StepHref(d.Step)">@d.Title</a>
+                                    <div class="au-step-meta">
+                                        @if (s.PreparedBy is not null) { <span>@(s.Status == StepStatus.NotApplicable ? "Marked not applicable by" : "Prepared by") @c.UserLabel(s.PreparedBy), @L.Time(s.PreparedAt). </span> }
+                                        else if (s.StartedBy is not null) { <span>Started by @c.UserLabel(s.StartedBy), @L.Time(s.StartedAt). </span> }
+                                        @if (s.ReviewedBy is not null) { <span>Reviewed by @c.UserLabel(s.ReviewedBy), @L.Time(s.ReviewedAt). </span> }
+                                        else if (s.Status == StepStatus.Completed) { <span class="au-bad">Awaiting review by another member of the team. </span> }
+                                        @if (s.Status == StepStatus.NotApplicable && s.NotApplicableReason is { Length: > 0 } why) { <span>Reason: @why </span> }
+                                        @if (s.ReopenCount > 0) { <span>Re-opened @s.ReopenCount time(s)@(s.LastReopenReason is { Length: > 0 } rr ? $": {rr}" : ""). </span> }
+                                        @if (blocked)
+                                        {
+                                            <div><strong>Blocked:</strong><ul>@foreach (string b in blockers) { <li>@b</li> }</ul></div>
+                                        }
+                                        else if (!s.IsDone && issues.Count > 0)
+                                        {
+                                            <div>To complete this step:<ul>@foreach (string i in issues.Take(4)) { <li>@i</li> }@if (issues.Count > 4) { <li>and @(issues.Count - 4) more</li> }</ul></div>
+                                        }
+                                        else if (!s.IsDone) { <span class="au-ok">Ready to be completed. </span> }
+                                    </div>
+                                </div>
+                                <div class="au-step-side">
+                                    <Badge Kind="@(blocked ? "neutral" : L.Kind(s.Status))" Text="@(blocked ? "Blocked" : L.Of(s.Status))" Icon="@(blocked ? "lock" : null)" />
+                                    @if (s.IsSignedOff && s.Status == StepStatus.Completed) { <Badge Kind="success" Text="Reviewed" Icon="check" /> }
+                                    <span class="muted small">@s.Evidence.Count evidence, @s.Notes.Count note(s)</span>
+                                </div>
+                            </li>
+                        }
+                    </ol>
+                </section>
+            }
+<section class="card au-section">
+                <div class="card-header"><strong>Figures under audit</strong> <span class="muted small">totals and every account of the audited period against the comparative period, by audit area</span>
+                    <span class="spacer"></span>
+                    <button type="button" class="btn btn-sm" aria-expanded="@(_figures ? "true" : "false")" @onclick="() => _figures = !_figures">@(_figures ? "Hide" : "Show")</button></div>
+                @if (_figures) { <FinancialsPanel @key="c.Id" /> }
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>
+
+@code {
+    private bool _figures;
+}
