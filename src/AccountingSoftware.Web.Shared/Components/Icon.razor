@@ -1,0 +1,12 @@
+@* Inline SVG icon. Name: a key of Icons.All. Decorative by default (aria-hidden); give Title for a meaningful icon. *@
+<svg class="icon @Class" width="@Size" height="@Size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+     stroke-linecap="round" stroke-linejoin="round" aria-hidden="@(Title is null ? "true" : null)" role="@(Title is null ? null : "img")" aria-label="@Title" focusable="false">
+    @((MarkupString)Icons.Markup(Name))
+</svg>
+
+@code {
+    [Parameter] public string? Name { get; set; }
+    [Parameter] public int Size { get; set; } = 16;
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
+}

@@ -1,0 +1,476 @@
+@page "/insights/budgets"
+@page "/insights/budgets/{BudgetId:guid}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Budgets</PageTitle>
+<PageHeader Title="Budgets" Subtitle="Plan income and expenses per period, estimate from history and compare with actuals in the budget reports."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Budgets") })">
+    <Actions>
+        <a class="btn" href="@(Ui.Reports + "/budget")"><Icon Name="report" /> Budget reports</a>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="OpenCreate"><Icon Name="plus" /> New budget</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only; budgets can be viewed but not changed." : "Your role can view budgets but not change them.")</span></div>
+        }
+
+        <section class="card card-flush" aria-labelledby="bud-list-heading">
+            <div class="card-header"><h2 id="bud-list-heading">Budgets of the book</h2></div>
+            <DataTable TItem="BudgetRow" Items="_budgets" PageSize="25" Caption="Budgets" Key="@(b => b.Id)" EmptyText="No budget yet. Create one with New budget."
+                       RowClass="@(b => b.Id == BudgetId ? "selected" : null)">
+                <Column TItem="BudgetRow" Title="Name" Value="@(b => b.Name)" InitialSort="asc">
+                    <Template Context="b"><a href="@("/insights/budgets/" + b.Id.ToString("D"))">@b.Name</a> @if (b.IsDefault) { <Badge Kind="info" Text="Default" /> }</Template>
+                </Column>
+                <Column TItem="BudgetRow" Title="Description" Value="@(b => b.Description)" />
+                <Column TItem="BudgetRow" Title="Periods" Value="@(b => b.Periods)" />
+                <Column TItem="BudgetRow" Title="From" Value="@(b => Money.Date(b.Start))" />
+                <Column TItem="BudgetRow" Title="To" Value="@(b => Money.Date(b.End))" />
+                <Column TItem="BudgetRow" Title="Actions" Sortable="false" Align="right">
+                    <Template Context="b">
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit || b.IsDefault)" @onclick="() => MakeDefault(b.Id)">Make default</button>
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(b)"><Icon Name="edit" /> Properties</button>
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => CloneBudget(b.Id)">Copy</button>
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => _deleteId = b.Id" aria-label="@("Delete budget " + b.Name)"><Icon Name="trash" /> Delete</button>
+                    </Template>
+                </Column>
+            </DataTable>
+        </section>
+
+        @if (_view is { } v)
+        {
+            <div class="grid grid-4">
+                <StatTile Label="Budgeted income" Amount="v.Totals.Income" Commodity="v.Currency" Note="@v.Name" />
+                <StatTile Label="Budgeted expenses" Amount="v.Totals.Expenses" Commodity="v.Currency" />
+                <StatTile Label="Transfers" Amount="v.Totals.Transfer" Commodity="v.Currency" Note="Assets, liabilities and equity" />
+                <StatTile Label="Remaining to budget" Amount="v.Totals.Remaining" Commodity="v.Currency" />
+            </div>
+
+            <section class="card card-flush" aria-labelledby="bud-grid-heading">
+                <div class="card-header">
+                    <h2 id="bud-grid-heading">@v.Name: amounts per account</h2>
+                    <div class="row no-print">
+                        <label class="checkbox"><input type="checkbox" checked="@_allTypes" @onchange="e => { _allTypes = e.Value is true; Load(); }" /> All account types</label>
+                        <label class="checkbox"><input type="checkbox" checked="@_onlySet" @onchange="e => { _onlySet = e.Value is true; }" /> Only budgeted accounts</label>
+                        @if (v.Periods.Count > PeriodsPerPage)
+                        {
+                            <button type="button" class="btn btn-sm" disabled="@(_firstPeriod == 0)" @onclick="() => _firstPeriod = Math.Max(0, _firstPeriod - PeriodsPerPage)" aria-label="Earlier periods">Earlier</button>
+                            <button type="button" class="btn btn-sm" disabled="@(_firstPeriod + PeriodsPerPage >= v.Periods.Count)" @onclick="() => _firstPeriod += PeriodsPerPage" aria-label="Later periods">Later <Icon Name="chevron-right" /></button>
+                        }
+                    </div>
+                </div>
+                @* the key rebuilds the table when the set of period columns changes: DataTable keeps columns in registration order *@
+                <DataTable @key="(v.Id, _firstPeriod, v.Periods.Count)" TItem="AccountRow" Items="ShownRows(v)" PageSize="50" Caption="Budget amounts per account and period; choose an account to edit it" Key="@(a => a.Id)"
+                           RowClass="@(a => a.Id == _accountId ? "selected" : null)" EmptyText="No accounts to show.">
+                    <Column TItem="AccountRow" Title="Account" Value="@(a => a.FullName)">
+                        <Template Context="a"><button type="button" class="link" style="@("padding-left:" + (a.Depth - 1) * 14 + "px")" @onclick="() => SelectAccount(a.Id)" aria-pressed="@(a.Id == _accountId ? "true" : "false")">@a.Name</button></Template>
+                    </Column>
+                    @foreach (var p in v.Periods.Skip(_firstPeriod).Take(PeriodsPerPage))
+                    {
+                        int index = p.Index;
+                        <Column TItem="AccountRow" Title="@p.Label" Numeric Sortable="false">
+                            <Template Context="a"><span class="@(a.Explicit[index] ? "" : "muted")" title="@(a.Explicit[index] ? "Entered" : "Sum of sub-accounts or not budgeted")">@(a.Values[index].IsZero && !a.Explicit[index] ? "" : Money.Format(a.Values[index], a.Commodity))</span></Template>
+                        </Column>
+                    }
+                    <Column TItem="AccountRow" Title="Total" Numeric SortBy="@(a => a.Total)"><Template Context="a"><strong>@(a.Total.IsZero ? "" : Money.Format(a.Total, a.Commodity))</strong></Template></Column>
+                </DataTable>
+            </section>
+
+            @if (v.Rows.FirstOrDefault(r => r.Id == _accountId) is { } sel)
+            {
+                <section @key="sel.Id" class="card" aria-labelledby="bud-edit-heading">
+                    <div class="card-header"><h2 id="bud-edit-heading">@sel.FullName</h2><button type="button" class="btn btn-sm" @onclick="CloseAccount">Close</button></div>
+                    <p class="muted small">Amounts are positive for the normal direction of the account (income earned, expenses spent). An empty field means "not budgeted"; a parent then shows the sum of its sub-accounts.</p>
+                    <form class="form" @onsubmit="SaveCells" @onsubmit:preventDefault novalidate>
+                        <FormError Message="@_cellsError" />
+                        <fieldset disabled="@(!CanEdit)">
+                            <legend>Amount per period</legend>
+                            @* keyed: the boxes are rebuilt (and forget rejected text) whenever the amounts are re-seeded *@
+                            <div @key="(sel.Id, _cellsVersion)" class="form-grid" style="grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr))">
+                                @foreach (var p in v.Periods)
+                                {
+                                    int index = p.Index;
+                                    <FormField Label="@p.Label" For="@("bud-cell-" + index)">
+                                        <AmountInput Id="@("bud-cell-" + index)" Value="@(index < _cells.Length ? _cells[index] : null)" ValueChanged="x => SetCell(index, x)" ErrorChanged="m => SetCellError(index, m)" Fraction="sel.Scu" />
+                                    </FormField>
+                                }
+                            </div>
+                            <div class="form-actions">
+                                <button type="submit" class="btn btn-primary"><Icon Name="check" /> Save amounts</button>
+                            </div>
+                        </fieldset>
+                    </form>
+                    <form class="form mt-2" @onsubmit:preventDefault novalidate>
+                        <fieldset disabled="@(!CanEdit)">
+                            <legend>All periods at once</legend>
+                            <div class="form-row">
+                                <FormField Label="Action" For="bud-bulk-action">
+                                    <select id="bud-bulk-action" class="input input-select" @bind="_bulkAction">
+                                        <option value="@BudgetBulkAction.Replace">Set every period to</option>
+                                        <option value="@BudgetBulkAction.Add">Add to every period</option>
+                                        <option value="@BudgetBulkAction.Multiply">Multiply every period by</option>
+                                        <option value="@BudgetBulkAction.Unset">Clear every period</option>
+                                    </select>
+                                </FormField>
+                                <FormField Label="Amount" For="bud-bulk-value">
+                                    <AmountInput Id="bud-bulk-value" @bind-Value="_bulkValue" ErrorChanged="m => _bulkInvalid = m is not null" Fraction="10000" Disabled="@(_bulkAction == BudgetBulkAction.Unset)" />
+                                </FormField>
+                                <button type="button" class="btn" @onclick="ApplyBulk">Apply</button>
+                            </div>
+                            <div class="form-row">
+                                <FormField Label="Estimate from actuals starting" For="bud-est-start" Hint="Copies what really happened from that day on, period by period.">
+                                    <DateInput Id="bud-est-start" @bind-Value="_estimateStart" />
+                                </FormField>
+                                <label class="checkbox"><input type="checkbox" @bind="_estimateAverage" /> Use the average for every period</label>
+                                <FormField Label="Significant digits" For="bud-est-digits">
+                                    <input id="bud-est-digits" type="number" class="input" min="1" max="9" style="width: 5rem" @bind="_estimateDigits" />
+                                </FormField>
+                                <label class="checkbox"><input type="checkbox" @bind="_estimateChildren" /> Include sub-accounts</label>
+                                <button type="button" class="btn" @onclick="Estimate">Estimate</button>
+                            </div>
+                        </fieldset>
+                    </form>
+                </section>
+            }
+        }
+        else if (_budgets.Count > 0)
+        {
+            <p class="muted">Choose a budget above to enter its amounts.</p>
+        }
+    </div>
+
+    <Modal Visible="_formOpen" Title="@(_editId is null ? "New budget" : "Budget properties")" Size="sm" OnClose="() => _formOpen = false">
+        <ChildContent>
+            <form class="form" @onsubmit="SaveBudget" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_formError" />
+                <FormField Label="Name" For="bf-name" Required><input id="bf-name" class="input" @bind="_fName" maxlength="80" /></FormField>
+                <FormField Label="Description" For="bf-desc"><input id="bf-desc" class="input" @bind="_fDescription" maxlength="200" /></FormField>
+                <div class="form-row">
+                    <FormField Label="Every" For="bf-mult"><input id="bf-mult" type="number" class="input" min="1" max="120" style="width: 5rem" @bind="_fMultiplier" /></FormField>
+                    <FormField Label="Period" For="bf-period">
+                        <select id="bf-period" class="input input-select" @bind="_fPeriod">
+                            <option value="@PeriodType.Week">Weeks</option>
+                            <option value="@PeriodType.Month">Months</option>
+                            <option value="@PeriodType.Year">Years</option>
+                            @if (_fOrigPeriod is { } other && other is not (PeriodType.Week or PeriodType.Month or PeriodType.Year))
+                            {
+                                <option value="@other">@Ui.Humanize(other.ToString()) (current)</option>
+                            }
+                        </select>
+                    </FormField>
+                </div>
+                <FormField Label="First period starts" For="bf-start" Required><DateInput Id="bf-start" @bind-Value="_fStart" Required /></FormField>
+                <FormField Label="Number of periods" For="bf-count" Required Hint="@(_editId is null ? null : "Fewer periods drops the amounts of the removed periods.")">
+                    <input id="bf-count" type="number" class="input" min="1" max="@Budget.MaxPeriods" style="width: 6rem" @bind="_fCount" />
+                </FormField>
+                <button type="submit" class="sr-only" tabindex="-1">Save</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _formOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveBudget">Save</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="@(_deleteId is not null)" Title="Delete this budget?" Danger ConfirmText="Delete budget" Message="The budget and all its amounts are deleted. Transactions are not affected."
+                   OnConfirm="DeleteBudget" OnCancel="() => _deleteId = null" />
+</RequireBook>
+
+@code {
+    private const int PeriodsPerPage = 12;
+    private static readonly AccountType[] FlowTypes = { AccountType.Income, AccountType.Expense };
+
+    private sealed record BudgetRow(Guid Id, string Name, string Description, int Periods, DateOnly Start, DateOnly End, bool IsDefault, PeriodType Period, int Multiplier);
+    private sealed record PeriodCol(int Index, string Label);
+    private sealed record AccountRow(Guid Id, string Name, string FullName, int Depth, int Scu, Commodity Commodity, Rational[] Values, bool[] Explicit, Rational?[] Own, Rational Total);
+    private sealed record View(Guid Id, string Name, List<PeriodCol> Periods, List<AccountRow> Rows, BudgetTotals Totals, Commodity Currency);
+
+    [Parameter] public Guid? BudgetId { get; set; }
+
+    private List<BudgetRow> _budgets = new();
+    private View? _view;
+    private Guid? _accountId, _deleteId, _editId, _loadedFor;
+    private Rational?[] _cells = Array.Empty<Rational?>();
+    private bool _allTypes, _onlySet, _formOpen, _estimateAverage, _estimateChildren;
+    private int _firstPeriod, _estimateDigits = 2, _fMultiplier = 1, _fCount = 12;
+    private BudgetBulkAction _bulkAction = BudgetBulkAction.Replace;
+    private Rational? _bulkValue;
+    private DateOnly? _estimateStart, _fStart;
+    private PeriodType _fPeriod = PeriodType.Month;
+    private string _fName = "", _fDescription = "";
+    private string? _formError, _cellsError;
+    // amounts typed but not saved yet: a reload after someone else's change must not replace them
+    private bool _cellsDirty, _bulkInvalid;
+    private int _cellsVersion;
+    private readonly Dictionary<int, string> _cellErrors = new();
+    // the recurrence as it was when the properties dialog opened (null for a new budget)
+    private PeriodType? _fOrigPeriod;
+    private int _fOrigMultiplier;
+    private DateOnly? _fOrigStart;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    private IReadOnlyList<AccountRow> ShownRows(View v) => _onlySet ? v.Rows.Where(r => r.Explicit.Any(x => x) || !r.Total.IsZero).ToList() : v.Rows;
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedFor == BudgetId) return;
+        _accountId = null;
+        _firstPeriod = 0;
+        ClearSelection();
+        Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        _loadedFor = BudgetId;
+        _budgets = ReadOr(new List<BudgetRow>(), book =>
+        {
+            var service = new BudgetService(book);
+            var def = service.GetDefault();
+            return service.All.Select(b => new BudgetRow(b.Id, b.Name, b.Description, b.NumPeriods, b.GetPeriodStart(0), b.GetPeriodEnd(b.NumPeriods - 1),
+                def is not null && def.Id == b.Id, b.Recurrence.Period, b.Recurrence.Multiplier)).ToList();
+        });
+        _view = BudgetId is not { } id || !Host.IsOpen ? null : ReadOr<View?>(null, book =>
+        {
+            var service = new BudgetService(book);
+            var budget = service.Find(id);
+            if (budget is null) return null;
+            int n = budget.NumPeriods;
+            bool sameYear = budget.GetPeriodStart(0).Year == budget.GetPeriodEnd(n - 1).Year;
+            var periods = Enumerable.Range(0, n).Select(i => new PeriodCol(i, PeriodLabel(budget, i, sameYear))).ToList();
+            var rows = Balances.TreeOrder(book).Where(a => !a.IsRoot && (_allTypes || FlowTypes.Contains(a.Type))).Select(a =>
+            {
+                var values = new Rational[n];
+                var set = new bool[n];
+                var own = new Rational?[n];
+                var total = Rational.Zero;
+                for (int i = 0; i < n; i++)
+                {
+                    values[i] = service.GetDisplayValue(budget, a, i);
+                    set[i] = budget.IsValueSet(a.Id, i);
+                    own[i] = set[i] ? values[i] : null;
+                    total += values[i];
+                }
+                return new AccountRow(a.Id, a.Name, a.FullName, a.Depth, a.Scu, a.Commodity ?? book.DefaultCurrency, values, set, own, total);
+            }).ToList();
+            return new View(budget.Id, budget.Name, periods, rows, service.GetTotals(budget), book.DefaultCurrency);
+        });
+        if (_view is { } v)
+        {
+            if (_firstPeriod >= v.Periods.Count) _firstPeriod = 0;
+            var selected = v.Rows.FirstOrDefault(r => r.Id == _accountId);
+            if (selected is null) ClearSelection();
+            else if (!_cellsDirty) Seed(selected);
+            else if (_cells.Length != v.Periods.Count)
+            {
+                // the number of periods changed under unsaved input: keep what still fits
+                Array.Resize(ref _cells, v.Periods.Count);
+                foreach (int stale in _cellErrors.Keys.Where(k => k >= v.Periods.Count).ToList()) _cellErrors.Remove(stale);
+            }
+        }
+        else ClearSelection();
+    }
+
+    /// <summary>Takes the stored amounts of the account into the editor, discarding unsaved input.</summary>
+    private void Seed(AccountRow row)
+    {
+        _cells = (Rational?[])row.Own.Clone();
+        ResetCellState();
+    }
+
+    private void ResetCellState()
+    {
+        _cellsDirty = false;
+        _cellErrors.Clear();
+        _cellsError = null;
+        _cellsVersion++;
+    }
+
+    private void SetCell(int index, Rational? value)
+    {
+        if (index >= _cells.Length) return;
+        _cells[index] = value;
+        _cellsDirty = true;
+    }
+
+    private void SetCellError(int index, string? message)
+    {
+        if (message is null) _cellErrors.Remove(index);
+        else { _cellErrors[index] = message; _cellsDirty = true; }
+        if (_cellErrors.Count == 0) _cellsError = null;
+    }
+
+    private void CloseAccount() => ClearSelection();
+
+    /// <summary>Closes the account editor and forgets its unsaved input.</summary>
+    private void ClearSelection()
+    {
+        _accountId = null;
+        _bulkInvalid = false;
+        ResetCellState();
+    }
+
+    private static string PeriodLabel(Budget budget, int period, bool sameYear)
+    {
+        var start = budget.GetPeriodStart(period);
+        return budget.Recurrence.Period switch
+        {
+            PeriodType.Year when budget.Recurrence.Multiplier == 1 && start is { Month: 1, Day: 1 } => start.Year.ToString(CultureInfo.InvariantCulture),
+            PeriodType.Month or PeriodType.EndOfMonth when budget.Recurrence.Multiplier == 1 && start.Day == 1 =>
+                sameYear ? CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(start.Month) : start.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+            _ => Money.Date(start),
+        };
+    }
+
+    private void SelectAccount(Guid id)
+    {
+        _accountId = _accountId == id ? null : id;
+        _bulkInvalid = false;
+        if (_view?.Rows.FirstOrDefault(r => r.Id == _accountId) is { } row) Seed(row);
+        else ClearSelection();
+        _estimateStart ??= _budgets.FirstOrDefault(b => b.Id == BudgetId)?.Start.AddYears(-1);
+    }
+
+    // ---- budgets
+
+    private static Budget Require(BudgetService service, Guid? id) =>
+        id is { } g && service.Find(g) is { } b ? b : throw new AccountingException(ErrorCode.NotFound, "The budget no longer exists.");
+
+    private void OpenCreate()
+    {
+        _editId = null;
+        _fName = "";
+        _fDescription = "";
+        _fMultiplier = 1;
+        _fPeriod = PeriodType.Month;
+        _fCount = 12;
+        _fStart = ReadOr<DateOnly?>(null, book => new DateOnly(book.Clock.Today().Year, 1, 1));
+        _fOrigPeriod = null;
+        _fOrigMultiplier = 0;
+        _fOrigStart = null;
+        _formError = null;
+        _formOpen = true;
+    }
+
+    private void OpenEdit(BudgetRow b)
+    {
+        _editId = b.Id;
+        _fName = b.Name;
+        _fDescription = b.Description;
+        _fMultiplier = b.Multiplier;
+        _fPeriod = b.Period;            // other kinds than week/month/year are offered as "(current)" and kept
+        _fCount = b.Periods;
+        _fStart = b.Start;
+        _fOrigPeriod = b.Period;
+        _fOrigMultiplier = b.Multiplier;
+        _fOrigStart = b.Start;
+        _formError = null;
+        _formOpen = true;
+    }
+
+    private void SaveBudget()
+    {
+        if (string.IsNullOrWhiteSpace(_fName)) { _formError = "Enter a name."; return; }
+        if (_fStart is not { } start) { _formError = "Enter the start of the first period."; return; }
+        if (_fMultiplier < 1) { _formError = "The period length must be at least 1."; return; }
+        if (_fCount < 1 || _fCount > Budget.MaxPeriods) { _formError = "The number of periods must be between 1 and " + Budget.MaxPeriods + "."; return; }
+        if (_fPeriod == PeriodType.Once) { _formError = "A budget needs a repeating period."; return; }
+        _formError = null;
+        // the periods are only redefined when the user changed them in this dialog; renaming leaves them alone
+        bool recurrenceEdited = _editId is null || _fPeriod != _fOrigPeriod || _fMultiplier != _fOrigMultiplier || start != _fOrigStart;
+        bool ok = Try(book =>
+        {
+            var service = new BudgetService(book);
+            if (_editId is null) return service.Create(_fName.Trim(), Recurrence.Create(_fMultiplier, _fPeriod, start), _fCount, _fDescription.Trim()).Id;
+            var budget = Require(service, _editId);
+            // everything that can be rejected first, so a failure leaves the budget as it was
+            if (recurrenceEdited) budget.Recurrence = Recurrence.Create(_fMultiplier, _fPeriod, start, budget.Recurrence.Weekend);
+            if (budget.NumPeriods != _fCount) budget.NumPeriods = _fCount;
+            budget.Name = _fName.Trim();
+            budget.Description = _fDescription.Trim();
+            service.Update(budget);
+            return budget.Id;
+        }, out Guid id, _editId is null ? "Budget created." : "Budget updated.");
+        if (!ok) { _formError = Error; return; }
+        _formOpen = false;
+        if (_editId is null) Nav.NavigateTo("/insights/budgets/" + id.ToString("D"));
+    }
+
+    private void MakeDefault(Guid id) => Try(book => { var s = new BudgetService(book); s.SetDefault(Require(s, id)); book.MarkDirty(); }, "Default budget set.");
+
+    private void CloneBudget(Guid id) => Try(book => { var s = new BudgetService(book); s.Clone(Require(s, id)); }, "Budget copied.");
+
+    private void DeleteBudget()
+    {
+        var id = _deleteId;
+        _deleteId = null;
+        if (Try(book => { var s = new BudgetService(book); s.Delete(Require(s, id)); }, "Budget deleted.") && id == BudgetId) Nav.NavigateTo("/insights/budgets");
+    }
+
+    // ---- amounts
+
+    private void SaveCells()
+    {
+        if (!CanEdit || _accountId is not { } accountId) return;
+        if (_cellErrors.Count > 0) { _cellsError = "Correct the highlighted amounts first; nothing was saved."; return; }
+        _cellsError = null;
+        var cells = (Rational?[])_cells.Clone();
+        bool ok = Try(book =>
+        {
+            var service = new BudgetService(book);
+            var budget = Require(service, BudgetId);
+            var account = book.GetAccount(accountId);
+            for (int i = 0; i < Math.Min(cells.Length, budget.NumPeriods); i++) service.SetDisplayValue(budget, account, i, cells[i]);
+            service.Update(budget);
+        }, "Budget amounts saved.");
+        if (ok) Reseed();
+    }
+
+    /// <summary>After this page changed the amounts itself: show the stored values again.</summary>
+    private void Reseed()
+    {
+        _cellsDirty = false;
+        Load();
+    }
+
+    private void ApplyBulk()
+    {
+        if (_accountId is not { } accountId) return;
+        if (_bulkAction != BudgetBulkAction.Unset && _bulkInvalid) { Error = "Correct the amount for the action first."; return; }
+        if (_bulkAction != BudgetBulkAction.Unset && _bulkValue is null) { Error = "Enter the amount for the action."; return; }
+        bool ok = Try(book =>
+        {
+            var service = new BudgetService(book);
+            var budget = Require(service, BudgetId);
+            service.ApplyToAllPeriods(budget, new[] { book.GetAccount(accountId) }, _bulkAction, _bulkAction == BudgetBulkAction.Unset ? null : _bulkValue, 12);
+            service.Update(budget);
+        }, "All periods updated.");
+        if (ok) Reseed();
+    }
+
+    private void Estimate()
+    {
+        if (_accountId is not { } accountId) return;
+        if (_estimateStart is not { } start) { Error = "Enter the day the history starts."; return; }
+        int digits = Math.Clamp(_estimateDigits, 1, 9);
+        bool ok = Try(book =>
+        {
+            var service = new BudgetService(book);
+            var budget = Require(service, BudgetId);
+            var account = book.GetAccount(accountId);
+            var accounts = _estimateChildren ? account.Descendants().Prepend(account).Where(a => !a.Placeholder).ToList() : new List<Account> { account };
+            if (accounts.Count == 0) accounts.Add(account);
+            service.EstimateFromHistory(budget, accounts, start, _estimateAverage, digits);
+            service.Update(budget);
+        }, "Budget estimated from history.");
+        if (ok) Reseed();
+    }
+}

@@ -1,0 +1,207 @@
+@page "/business/payments"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Payments</PageTitle>
+<BizStyles />
+<PageHeader Title="Payments" Subtitle="Payments, refunds, write-offs and offsets between documents"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Payments") })">
+    <Actions>
+        <button type="button" class="btn" @onclick="() => OpenDialog(true)" disabled="@(!CanEdit)">Write off...</button>
+        <button type="button" class="btn btn-primary" @onclick="() => OpenDialog(false)" disabled="@(!CanEdit)"><Icon Name="bank" /> Process payment</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <div class="biz-filter">
+        <FormField Label="Show" For="pay-kind">
+            <select id="pay-kind" class="input input-select" @bind="_kind">
+                <option value="all">Everything</option>
+                <option value="in">Money received</option>
+                <option value="out">Money paid</option>
+                <option value="link">Offsets (no money)</option>
+                <option value="unapplied">With an unapplied rest</option>
+            </select>
+        </FormField>
+        <FormField Label="From" For="pay-from"><DateInput Id="pay-from" @bind-Value="_from" /></FormField>
+        <FormField Label="To" For="pay-to"><DateInput Id="pay-to" @bind-Value="_to" /></FormField>
+    </div>
+    <DataTable TItem="Row" Items="Visible" PageSize="50" Caption="Payments" SearchText="@(r => r.Owner + " " + r.Num + " " + r.Memo + " " + r.Applied + " " + r.Transfer)"
+               SearchPlaceholder="Search owner, number, memo..." Key="r => r.Id" EmptyText="No payments match.">
+        <Column TItem="Row" Title="Date" Value="r => Money.Date(r.Date)" InitialSort="desc" Width="7.5em" />
+        <Column TItem="Row" Title="Number" Value="r => r.Num" Width="6em" />
+        <Column TItem="Row" Title="Owner" Value="r => r.Owner">
+            <Template Context="r">@if (r.OwnerKey is not null) {<a href="@Biz.OwnerUrl(r.OwnerKey)">@r.Owner</a>} else {@r.Owner}</Template>
+        </Column>
+        <Column TItem="Row" Title="Kind" Value="r => r.Kind" Width="8em" />
+        <Column TItem="Row" Title="Bank / transfer account" Value="r => r.Transfer" />
+        <Column TItem="Row" Title="Applied to" Value="r => r.Applied" />
+        <Column TItem="Row" Title="Memo" Value="r => r.Memo" />
+        <Column TItem="Row" Title="Amount" Numeric SortBy="r => r.Amount">
+            <Template Context="r"><MoneyText Value="r.Amount" Commodity="r.Currency" ShowCommodity="_multiCurrency" /></Template>
+        </Column>
+        <Column TItem="Row" Title="Unapplied" Numeric SortBy="r => r.Unapplied">
+            <Template Context="r"><MoneyText Value="r.Unapplied" Commodity="r.Currency" BlankZero /></Template>
+        </Column>
+        <Column TItem="Row" Title="By" Value="r => r.EnteredBy" Width="6em" />
+        <Column TItem="Row" Title="Actions" Sortable="false" Width="9em">
+            <Template Context="r">
+                @if (r.IsPayment)
+                {
+                    <button type="button" class="btn btn-sm btn-ghost" disabled="@(!CanEdit || r.Reversed)" title="@(r.Reversed ? "Already reversed" : "Reverse (for example a bounced cheque)")"
+                            aria-label="@("Reverse payment of " + Money.Date(r.Date))" @onclick="() => AskReverse(r)"><Icon Name="refresh" /></button>
+                }
+                <button type="button" class="btn btn-sm btn-ghost" disabled="@(!CanEdit)" title="Delete: the documents it settled become open again"
+                        aria-label="@("Delete payment of " + Money.Date(r.Date))" @onclick="() => AskDelete(r)"><Icon Name="trash" /></button>
+            </Template>
+        </Column>
+    </DataTable>
+    <p class="muted small mt-2">Amounts are positive for money received and negative for money paid. Deleting a payment re-opens the documents it settled; reversing keeps the history and makes the amount open again.</p>
+</RequireBook>
+
+<PaymentDialog Visible="_dialog" WriteOffMode="_dialogWriteOff" OnClose="() => _dialog = false" OnDone="Load" />
+
+<ConfirmDialog Visible="_deleteRow is not null" Title="Delete this payment?" Danger ConfirmText="Delete" OnConfirm="Delete" OnCancel="() => _deleteRow = null">
+    <p>@(_deleteRow?.Kind) of @Money.Date(_deleteRow?.Date) for @(_deleteRow?.Owner). The documents it settled become open again.</p>
+    @if (User.CanApprove)
+    {
+        <label class="checkbox"><input type="checkbox" @bind="_override" /> Override the locked period (journaled as an override)</label>
+    }
+</ConfirmDialog>
+
+<Modal Visible="_reverseRow is not null" Title="Reverse payment" Size="sm" OnClose="() => _reverseRow = null">
+    <ChildContent>
+        <form id="pay-reverse-form" class="form" @onsubmit="Reverse" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_reverseError" />
+            <p>A reversing transaction is posted; the amount becomes open again for @(_reverseRow?.Owner) and can be paid or offset like any other item.</p>
+            <FormField Label="Reversal date" For="pay-reverse-date" Required><DateInput Id="pay-reverse-date" @bind-Value="_reverseDate" Required /></FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _reverseRow = null">Cancel</button>
+        <button type="submit" form="pay-reverse-form" class="btn btn-primary">Reverse</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed record Row(Guid Id, DateOnly Date, string Num, string Owner, string? OwnerKey, string Kind, bool IsPayment, string Transfer, string Applied,
+        string Memo, Rational Amount, Rational Unapplied, Commodity Currency, string EnteredBy, bool Reversed);
+
+    private List<Row> _rows = new();
+    private string _kind = "all";
+    private DateOnly? _from, _to;
+    private bool _dialog, _dialogWriteOff, _override, _multiCurrency;
+    private Row? _deleteRow, _reverseRow;
+    private DateOnly? _reverseDate;
+    private string? _reverseError;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    private IReadOnlyList<Row> Visible => _rows.Where(r =>
+        (_from is null || r.Date >= _from) && (_to is null || r.Date <= _to) && _kind switch
+        {
+            "in" => r.IsPayment && r.Amount.IsPositive,
+            "out" => r.IsPayment && r.Amount.IsNegative,
+            "link" => !r.IsPayment,
+            "unapplied" => !r.Unapplied.IsZero,
+            _ => true,
+        }).ToList();
+
+    private static bool IsPost(Split s) => s.Account?.Type is AccountType.Receivable or AccountType.Payable;
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        _rows = ReadOr(new List<Row>(), book =>
+        {
+            var biz = book.Business();
+            var rows = new List<Row>();
+            foreach (var t in book.Transactions)
+            {
+                var type = biz.GetTransactionType(t);
+                if (type is not (BusinessTransactionType.Payment or BusinessTransactionType.Link)) continue;
+                var postSplits = t.Splits.Where(IsPost).ToList();
+                var others = t.Splits.Where(s => !IsPost(s)).ToList();
+                IOwner? owner = null;
+                if (t.Slots.Get<Guid?>(WellKnownSlots.BusinessOwnerId) is { } ownerId)
+                    owner = (IOwner?)biz.Customers.Find(ownerId) ?? (IOwner?)biz.Vendors.Find(ownerId) ?? biz.Employees.Find(ownerId);
+                bool customer = owner?.Type == OwnerType.Customer || (owner is null && postSplits.Any(s => s.Account?.Type == AccountType.Receivable));
+                var applied = new List<string>();
+                var unapplied = Rational.Zero;
+                foreach (var s in postSplits)
+                {
+                    var lot = s.LotId is { } l ? book.Lots.Find(l) : null;
+                    var inv = lot is null ? null : biz.FindInvoiceForLot(lot);
+                    if (inv is not null) applied.Add(biz.TypeString(inv) + " " + inv.Number);
+                    else if (type == BusinessTransactionType.Payment && lot is not null)
+                    {
+                        // what is left of this payment in its pre-payment lot
+                        var open = lot.GetBalance(book);
+                        if (!open.IsZero) unapplied += s.Amount.Abs() < open.Abs() ? s.Amount.Abs() : open.Abs();
+                    }
+                }
+                var amount = type == BusinessTransactionType.Payment ? postSplits.Aggregate(Rational.Zero, (a, s) => a - s.Amount) : Rational.Zero;
+                var currency = postSplits.FirstOrDefault()?.Account?.Commodity ?? t.Currency;
+                string kind = type == BusinessTransactionType.Link ? "Offset"
+                    : others.Any(s => s.Account?.Type is AccountType.Expense or AccountType.Income) ? "Write-off"
+                    : amount.IsPositive == customer ? "Payment" : "Refund";
+                rows.Add(new Row(t.Id, t.PostedDate, t.Num, owner?.Name ?? t.Description, owner is null ? null : Biz.Key(owner.Ref), kind,
+                    type == BusinessTransactionType.Payment, string.Join(", ", others.Select(s => s.Account?.FullName ?? "(no account)").Distinct()),
+                    applied.Count > 0 ? string.Join(", ", applied.Distinct()) : type == BusinessTransactionType.Payment ? "Pre-payment" : "",
+                    string.Join("; ", t.Splits.Select(s => s.Memo).Where(m => m.Length > 0).Distinct()), amount, unapplied, currency, t.EnteredBy, t.ReversedBy is not null));
+            }
+            return rows;
+        });
+        _multiCurrency = _rows.Select(r => r.Currency.UniqueName).Distinct().Count() > 1;
+    }
+
+    private void OpenDialog(bool writeOff)
+    {
+        _dialogWriteOff = writeOff;
+        _dialog = true;
+    }
+
+    private void AskDelete(Row row)
+    {
+        _override = false;
+        _deleteRow = row;
+    }
+
+    private void Delete()
+    {
+        if (_deleteRow is not { } row) return;
+        _deleteRow = null;
+        bool over = _override;
+        Try(book =>
+        {
+            var txn = book.FindTransaction(row.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The payment no longer exists.");
+            using var lockOverride = LockOverride.Begin(book, over, "Payment deleted with the locked-period override");
+            txn.Delete(over);
+        }, "Payment deleted; the documents it settled are open again.");
+        Load();
+    }
+
+    private void AskReverse(Row row)
+    {
+        _reverseError = null;
+        _reverseDate = ReadOr<DateOnly?>(null, book => book.Clock.Today());
+        _reverseRow = row;
+    }
+
+    private void Reverse()
+    {
+        if (_reverseRow is not { } row) return;
+        if (_reverseDate is not { } date) { _reverseError = "Enter the reversal date."; return; }
+        if (date < row.Date) { _reverseError = "The reversal cannot be dated before the payment."; return; }
+        bool ok = Try(book =>
+        {
+            var txn = book.FindTransaction(row.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The payment no longer exists.");
+            txn.Reverse(date);
+        }, "Payment reversed; the amount is open again.");
+        if (!ok) { _reverseError = Error; return; }
+        _reverseRow = null;
+        Load();
+    }
+}

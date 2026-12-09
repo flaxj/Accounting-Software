@@ -1,0 +1,94 @@
+@page "/audit/engagements/{Id:guid}/step/{Number:int}"
+@inherits AuditPageBase
+@* One step of the engagement: prerequisites, the work of the step, its procedures and findings, working papers, sign-off. *@
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="" OnSelect="@((Guid id) => SelectEngagement(id, Valid ? $"step/{Number}" : ""))"
+                 Title="@(Valid ? $"Step {Number}: {Def.Title}" : "Audit step")" Subtitle="@(Valid ? AuditWorkflow.PhaseTitle(Def.Phase) : null)"
+                 ExtraCrumb="@(Ctx is null ? null : new Crumb("Workspace", Ctx.Href()))">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            @if (!Valid)
+            {
+                <EmptyState Icon="warning" Title="There is no such step" Text="The audit has thirteen steps, numbered 1 to 13.">
+                    <a class="btn btn-primary" href="@c.Href()">Back to the workspace</a>
+                </EmptyState>
+            }
+            else
+            {
+                var step = Def.Step;
+                var s = c.E.Step(step);
+                var blockers = c.V.Blockers[step];
+                <StepRail Current="step" />
+                <div class="au-head">
+                    <Badge Kind="@(blockers.Count > 0 && !s.IsDone ? "neutral" : L.Kind(s.Status))" Text="@(blockers.Count > 0 && !s.IsDone ? "Blocked" : L.Of(s.Status))" />
+                    @if (s.PreparedBy is not null) { <span class="muted small">@(s.Status == StepStatus.NotApplicable ? "Not applicable, decided by" : "Prepared by") @c.UserLabel(s.PreparedBy), @L.Time(s.PreparedAt)</span> }
+                    @if (s.ReviewedBy is not null) { <span class="muted small">Reviewed by @c.UserLabel(s.ReviewedBy), @L.Time(s.ReviewedAt)</span> }
+                    <span class="spacer"></span>
+                    <span class="au-inline no-print">
+                        @if (Number > 1) { <a class="btn btn-sm" href="@c.StepHref((AuditStepId)(Number - 1))">Previous step</a> }
+                        @if (Number < 13) { <a class="btn btn-sm" href="@c.StepHref((AuditStepId)(Number + 1))">Next step</a> }
+                    </span>
+                </div>
+                @if (blockers.Count > 0 && !s.IsDone)
+                {
+                    <div class="alert alert-warning" role="status">
+                        <strong><Icon Name="lock" /> This step cannot be worked on yet.</strong>
+                        <ul class="au-list">@foreach (string b in blockers) { <li>@b</li> }</ul>
+                        <span>Prerequisites: @foreach (var p in Def.Prerequisites) { <a href="@c.StepHref(p)" style="margin-right:10px">step @((int)p), @L.Step(p)</a> }</span>
+                    </div>
+                }
+                else if (s.Status == StepStatus.Completed)
+                {
+                    <div class="alert alert-info" role="status">This step is completed; its contents are read-only. Re-open it under "Sign-off" below to change something.</div>
+                }
+
+                <ErrorPanel Title="This step could not be shown">
+                    @switch (Number)
+                    {
+                        case 1: <Step01Accept @key="c.Id" /> break;
+                        case 2: <Step02Understand @key="c.Id" /> break;
+                        case 3: <Step03BusinessRisk @key="c.Id" /> break;
+                        case 4: <Step04Materiality @key="c.Id" /> break;
+                        case 5: <Step05Controls @key="c.Id" /> break;
+                        case 6: <Step06Plan @key="c.Id" /> break;
+                        case 7: <Step07Controls @key="c.Id" /> break;
+                        case 8: <Step08Transactions @key="c.Id" /> break;
+                        case 9: <Step09Likelihood @key="c.Id" /> break;
+                        case 10: <Step10Analytics @key="c.Id" /> break;
+                        case 11: <Step11Details @key="c.Id" /> break;
+                        case 12: <Step12Conclusion @key="c.Id" /> break;
+                        case 13: <Step13Report @key="c.Id" /> break;
+                    }
+
+                    @if (Number is 7 or 8 or 10 or 11 && c.E.Program.Any(p => p.Step == step))
+                    {
+                        <section class="card card-flush au-section">
+                            <div class="card-header"><strong>Procedures of this step in the audit program</strong>
+                                <span class="muted small">Automated procedures are recorded as performed when they are run; record manual ones, or mark a procedure as not performed with a reason, here.</span></div>
+                            <ProgramTable Step="step" />
+                        </section>
+                    }
+                    @if (Number is 10 or 11)
+                    {
+                        var findings = c.E.Findings.Where(f => f.Step == step).ToList();
+                        <section class="card card-flush au-section">
+                            <div class="card-header"><strong>Findings of this step</strong>
+                                <span class="muted small">@findings.Count(f => f.Disposition == FindingDisposition.Open && f.Severity != FindingSeverity.Info) awaiting disposition. Select a finding to see the underlying entry.</span></div>
+                            <FindingsPanel Items="findings" Caption="@("Findings of step " + Number)" EmptyText="No findings in this step." />
+                        </section>
+                    }
+
+                    <WorkingPapers Step="step" @key="@($"wp-{c.Id}-{Number}")" />
+                    <SignOff Step="step" @key="@($"so-{c.Id}-{Number}")" />
+                </ErrorPanel>
+            }
+        }
+    </ChildContent>
+</EngagementShell>
+
+@code {
+    [Parameter] public int Number { get; set; }
+    private bool Valid => Number is >= 1 and <= 13;
+    private StepDefinition Def => AuditWorkflow.Definition((AuditStepId)Number);
+}

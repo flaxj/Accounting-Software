@@ -1,0 +1,17 @@
+@* Link strip shared by the investment pages. *@
+<ReportSwitch Items="Items" Active="@Active" AriaLabel="Investment pages" />
+
+@code {
+    private static readonly ReportSwitch.Item[] Items =
+    {
+        new("portfolio", "Portfolio", Ui.Invest),
+        new("advanced", "Advanced portfolio", Ui.Invest + "/advanced"),
+        new("gains", "Capital gains", Ui.Invest + "/gains"),
+        new("trade", "Stock transaction", Ui.Invest + "/trade"),
+        new("lots", "Lots", Ui.Invest + "/lots"),
+        new("prices", "Prices", Ui.Invest + "/prices"),
+        new("quotes", "Quotes", Ui.Invest + "/quotes"),
+    };
+
+    [Parameter] public string? Active { get; set; }
+}

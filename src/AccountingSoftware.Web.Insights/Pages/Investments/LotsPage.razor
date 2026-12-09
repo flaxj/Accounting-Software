@@ -1,0 +1,454 @@
+@page "/insights/investments/lots"
+@page "/insights/investments/lots/{AccountId:guid}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Lots</PageTitle>
+<PageHeader Title="Lot viewer" Subtitle="The lots of a security account: what was bought together, what remains, the gains realized, and the scrub that checks and repairs them."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Lots") })">
+    <InvestNav Active="lots" />
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <div class="card form-row no-print">
+            <FormField Label="Stock or fund account" For="lots-account">
+                <select id="lots-account" class="input input-select" @onchange="GoAccount">
+                    <option value="" selected="@(AccountId is null)">(choose an account)</option>
+                    @foreach (var a in _accounts)
+                    {
+                        <option value="@a.Id" selected="@(a.Id == AccountId)">@a.Name (@a.Symbol)</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="Default lot policy of the book" For="lots-bookpolicy">
+                <select id="lots-bookpolicy" class="input input-select" disabled="@(!CanEdit)" @onchange="SetBookPolicy">
+                    @foreach (var p in LotPolicies.All)
+                    {
+                        <option value="@p.Kind" selected="@(p.Kind == _bookPolicy)">@p.DisplayName</option>
+                    }
+                </select>
+            </FormField>
+            <label class="checkbox" title="Allow changes to read-only transactions and in a closed accounting period; the override is written to the audit journal">
+                <input type="checkbox" @bind="_override" disabled="@(!CanEdit)" /> Override read-only (journaled)
+            </label>
+        </div>
+
+        <FormError Message="@Error" />
+        @* refused because a transaction is read-only ("Read-only: ...") or the accounting period is closed ("Not allowed: ...") *@
+        @if (Error is not null && (Error.StartsWith("Read-only", StringComparison.Ordinal) || Error.StartsWith("Not allowed", StringComparison.Ordinal)) && !_override)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="info" /><span>Nothing was changed. Tick "Override read-only" and repeat the action if the change is intended.</span></div>
+        }
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only; lots can be viewed but not changed." : "Your role can view lots but not change them.")</span></div>
+        }
+
+        @if (_view is null)
+        {
+            <EmptyState Icon="folder" Title="@(_accounts.Count == 0 ? "No security accounts" : "Choose an account")"
+                        Text="@(_accounts.Count == 0 ? "The book has no stock or fund account." : "Pick a stock or fund account above to see its lots.")" />
+        }
+        else
+        {
+            var v = _view;
+            <div class="grid grid-4">
+                <StatTile Label="Shares held" Text="@(Ui.Shares(v.Units) + " " + v.Symbol)" Note="@v.Account" />
+                <StatTile Label="Open lots" Text="@v.Lots.Count(l => !l.IsClosed).ToString(CultureInfo.InvariantCulture)" Note="@(v.Lots.Count(l => l.IsClosed) + " closed")" />
+                <StatTile Label="Remaining basis" Amount="@v.Lots.Aggregate(Rational.Zero, (a, l) => a + l.Basis)" Commodity="v.Currency" />
+                <StatTile Label="Realized gain in lots" Amount="@v.Lots.Aggregate(Rational.Zero, (a, l) => a + l.Gain)" Commodity="v.Currency" />
+            </div>
+
+            <div class="card form-row no-print">
+                <FormField Label="Lot policy of this account" For="lots-policy" Hint="@("In effect: " + v.EffectivePolicy + ". Changing it never re-assigns existing entries.")">
+                    <select id="lots-policy" class="input input-select" disabled="@(!CanEdit)" @onchange="SetPolicy">
+                        <option value="" selected="@(v.OwnPolicy is null)">(inherit)</option>
+                        @foreach (var p in LotPolicies.All)
+                        {
+                            <option value="@p.Kind" selected="@(p.Kind == v.OwnPolicy)">@p.DisplayName</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="@("Capital gains account (" + v.Currency.Mnemonic + ")")" For="lots-gains" Hint="Where computed gains are posted.">
+                    <AccountPicker Id="lots-gains" Value="v.GainsAccount" ValueChanged="SetGainsAccount" Types="GainTypes" Disabled="@(!CanEdit)" AllowClear="false" />
+                </FormField>
+                <label class="checkbox"><input type="checkbox" @bind="_descendants" disabled="@(!CanEdit)" /> Scrub sub-accounts too</label>
+                <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="Scrub" title="Assign entries, repair lots and compute all gains"><Icon Name="check" /> Scrub account</button>
+                <button type="button" class="btn" disabled="@(!CanEdit || v.Free.Count == 0)" @onclick="AssignAll">Assign all by policy</button>
+                <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="NewLot"><Icon Name="plus" /> New lot</button>
+            </div>
+
+            @if (_scrub is { } s)
+            {
+                <section class="card" role="status" aria-labelledby="scrub-heading">
+                    <div class="card-header"><h2 id="scrub-heading">Scrub result</h2><button type="button" class="btn btn-sm" @onclick="() => _scrub = null">Dismiss</button></div>
+                    @if (!s.Changed && s.Findings.Count == 0)
+                    {
+                        <p class="mb-0"><Badge Kind="success" Text="Clean" Icon="check" /> Nothing needed to be changed.</p>
+                    }
+                    else
+                    {
+                        <p>@s.Assigned entries assigned, @s.Divided divided, @s.Merged merged, @s.Removed removed from lots, @s.Created lots created, @s.Gains gains transactions changed.</p>
+                        @if (s.Findings.Count > 0)
+                        {
+                            <ul class="mb-0">
+                                @foreach (var f in s.Findings)
+                                {
+                                    <li><Badge Kind="@(f.Kind is "EmptyLotRemoved" or "OverfullLotReset" ? "info" : "warning")" Text="@Ui.Humanize(f.Kind)" /> @f.Message</li>
+                                }
+                            </ul>
+                        }
+                    }
+                </section>
+            }
+
+            <div class="grid" style="grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--sp-4); align-items: start">
+                <section class="card card-flush" aria-labelledby="lots-heading">
+                    <div class="card-header"><h2 id="lots-heading">Lots</h2><label class="checkbox"><input type="checkbox" @bind="_showClosed" /> Show closed lots</label></div>
+                    <DataTable TItem="LotRow" Items="ShownLots" PageSize="25" Caption="Lots of the account" Key="@(l => l.Id)" OnRowClick="@(l => Select(l.Id))"
+                               RowClass="@(l => l.Id == _lotId ? "selected" : null)" EmptyText="No lots. Enter a purchase, or scrub the account to build lots from its entries.">
+                        <Column TItem="LotRow" Title="Lot" Value="@(l => l.Title)">
+                            <Template Context="l"><button type="button" class="link" @onclick="() => Select(l.Id)" @onclick:stopPropagation aria-pressed="@(l.Id == _lotId ? "true" : "false")">@l.Title</button></Template>
+                        </Column>
+                        <Column TItem="LotRow" Title="Opened" Value="@(l => Money.Date(l.Opened))" InitialSort="asc" />
+                        <Column TItem="LotRow" Title="Closed" Value="@(l => Money.Date(l.Closed))" />
+                        <Column TItem="LotRow" Title="Bought" Numeric SortBy="@(l => l.OpenedAmount)"><Template Context="l">@Ui.Shares(l.OpenedAmount)</Template></Column>
+                        <Column TItem="LotRow" Title="Held" Numeric SortBy="@(l => l.Balance)"><Template Context="l">@Ui.Shares(l.Balance)</Template></Column>
+                        <Column TItem="LotRow" Title="Basis" Numeric SortBy="@(l => l.Basis)"><Template Context="l"><MoneyText Value="l.Basis" Commodity="V.Currency" /></Template></Column>
+                        <Column TItem="LotRow" Title="Gain" Numeric SortBy="@(l => l.Gain)"><Template Context="l"><MoneyText Value="l.Gain" Commodity="V.Currency" BlankZero /></Template></Column>
+                        <Column TItem="LotRow" Title="Status" Value="@(l => l.IsClosed ? "Closed" : "Open")">
+                            <Template Context="l">@if (l.IsClosed) { <Badge Kind="neutral" Text="Closed" /> } else { <Badge Kind="success" Text="Open" /> }</Template>
+                        </Column>
+                    </DataTable>
+                </section>
+
+                <section class="card" aria-labelledby="lot-detail-heading">
+                    @if (v.Selected is not { } lot)
+                    {
+                        <h2 id="lot-detail-heading">Lot details</h2>
+                        <p class="muted mb-0">Select a lot to see its entries and to work with it.</p>
+                    }
+                    else
+                    {
+                        <div class="card-header">
+                            <h2 id="lot-detail-heading">@lot.Title</h2>
+                            @if (lot.IsClosed) { <Badge Kind="neutral" Text="Closed" /> } else { <Badge Kind="success" Text="Open" /> }
+                        </div>
+                        @if (lot.Notes.Length > 0) { <p class="muted">@lot.Notes</p> }
+                        <div class="row no-print mb-2">
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(lot)"><Icon Name="edit" /> Rename</button>
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit || lot.IsClosed)" @onclick="@(() => LotAction("Lot filled.", (lots, l) => lots.FillLot(l)))" title="Pull later unassigned closing entries into this lot">Fill</button>
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="ScrubLot">Scrub lot</button>
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="@(() => LotAction("Gains computed.", (lots, l) => lots.Gains.ComputeForLot(l, GainsOf(lots))))">Compute gains</button>
+                            <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit)" @onclick="() => _deleteLot = true"><Icon Name="trash" /> Delete</button>
+                        </div>
+                        <div class="table-scroll">
+                            <table class="table table-dense">
+                                <caption class="sr-only">Entries of the lot</caption>
+                                <thead><tr><th scope="col">Date</th><th scope="col">Entry</th><th scope="col" class="num">Shares</th><th scope="col" class="num">Value</th><th scope="col" class="num">Gain</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                                <tbody>
+                                    @foreach (var e in v.Members)
+                                    {
+                                        <tr @key="e.SplitId">
+                                            <td class="nowrap">@Money.Date(e.Date)</td>
+                                            <td><button type="button" class="link" @onclick="() => _transactionId = e.TransactionId">@e.Description</button> <span class="muted small">@e.Kind</span></td>
+                                            <td class="@Ui.Css(e.Amount)">@(e.Amount.IsZero ? "" : Ui.Shares(e.Amount))</td>
+                                            <td class="@Ui.Css(e.Value)">@Money.Format(e.Value, v.Currency)</td>
+                                            <td class="@Ui.Css(e.Gain)">@(e.Gain.IsZero ? "" : Money.Format(e.Gain, v.Currency))</td>
+                                            <td class="right nowrap">
+                                                @if (!e.IsGains)
+                                                {
+                                                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => RemoveSplit(e.SplitId)" aria-label="@("Remove the entry of " + Money.Date(e.Date) + " from the lot")">Remove</button>
+                                                    @if (e.Closing)
+                                                    {
+                                                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => ComputeGain(e.SplitId)" aria-label="@("Compute the gain of the entry of " + Money.Date(e.Date))">Gain</button>
+                                                        @if (!e.Gain.IsZero)
+                                                        {
+                                                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => RemoveGain(e.SplitId)" aria-label="@("Remove the recorded gain of the entry of " + Money.Date(e.Date))">Clear gain</button>
+                                                        }
+                                                    }
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                                <tfoot>
+                                    <tr><td colspan="2"><strong>Balance</strong></td><td class="num"><strong>@Ui.Shares(lot.Balance)</strong></td><td class="num"><strong>@Money.Format(lot.Basis, v.Currency)</strong></td><td class="num"><strong>@Money.Format(lot.Gain, v.Currency)</strong></td><td></td></tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                    }
+                </section>
+            </div>
+
+            <section class="card card-flush" aria-labelledby="free-heading">
+                <div class="card-header"><h2 id="free-heading">Entries not in a lot</h2><Badge Kind="@(v.Free.Count == 0 ? "success" : "warning")" Text="@(v.Free.Count == 0 ? "None" : v.Free.Count + " unassigned")" /></div>
+                @if (v.Free.Count > 0)
+                {
+                    @* keyed by the selected lot: the heading of the what-if column names it, and a column title only reaches the shared table when the table is built anew *@
+                    <DataTable @key="@(_lotId?.ToString() ?? "no-lot")" TItem="FreeRow" Items="v.Free" PageSize="25" Caption="Entries that are not assigned to a lot" Key="@(f => f.SplitId)">
+                        <Column TItem="FreeRow" Title="Date" Value="@(f => Money.Date(f.Date))" InitialSort="asc" />
+                        <Column TItem="FreeRow" Title="Entry" Value="@(f => f.Description)">
+                            <Template Context="f"><button type="button" class="link" @onclick="() => _transactionId = f.TransactionId">@f.Description</button></Template>
+                        </Column>
+                        <Column TItem="FreeRow" Title="Shares" Numeric SortBy="@(f => f.Amount)"><Template Context="f"><span class="@Ui.Css(f.Amount)">@Ui.Shares(f.Amount)</span></Template></Column>
+                        <Column TItem="FreeRow" Title="Value" Numeric SortBy="@(f => f.Value)"><Template Context="f"><MoneyText Value="f.Value" Commodity="V.Currency" /></Template></Column>
+                        <Column TItem="FreeRow" Title="@(V.Selected is null ? "Gain if assigned" : "Gain if assigned to " + V.Selected.Title)" Numeric SortBy="@(f => f.WhatIf ?? Rational.Zero)">
+                            <Template Context="f">@if (f.WhatIf is { IsZero: false } w) { <MoneyText Value="w" Commodity="V.Currency" /> }</Template>
+                        </Column>
+                        <Column TItem="FreeRow" Title="Actions" Sortable="false" Align="right">
+                            <Template Context="f">
+                                <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => AssignByPolicy(f.SplitId)">By policy</button>
+                                <button type="button" class="btn btn-sm" disabled="@(!CanEdit || V.Selected is null)" @onclick="() => AssignToLot(f.SplitId)" title="Place in the selected lot; a remainder that does not fit stays unassigned">To selected lot</button>
+                                <button type="button" class="btn btn-sm" disabled="@(!CanEdit || V.Selected is null)" @onclick="() => AddToLot(f.SplitId)" title="Add to the selected lot without any policy check">Add as is</button>
+                            </Template>
+                        </Column>
+                    </DataTable>
+                }
+                else
+                {
+                    <p class="muted" style="padding: var(--sp-3); margin: 0">Every entry of the account belongs to a lot.</p>
+                }
+            </section>
+        }
+    </div>
+
+    <TransactionDetail TransactionId="_transactionId" OnClose="() => _transactionId = null" />
+
+    <Modal Visible="_editOpen" Title="Lot title and notes" Size="sm" OnClose="() => _editOpen = false">
+        <ChildContent>
+            <form class="form" @onsubmit="SaveEdit" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_editError" />
+                <FormField Label="Title" For="lot-title" Required><input id="lot-title" class="input" @bind="_editTitle" maxlength="80" /></FormField>
+                <FormField Label="Notes" For="lot-notes"><textarea id="lot-notes" class="input" rows="3" @bind="_editNotes" maxlength="500"></textarea></FormField>
+                <button type="submit" class="sr-only" tabindex="-1">Save</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _editOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveEdit">Save</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="_deleteLot" Title="Delete this lot?" Danger ConfirmText="Delete lot"
+                   Message="All entries of the lot are released (they become unassigned) and the gains recorded for them are deleted. The transactions themselves stay."
+                   OnConfirm="DeleteLot" OnCancel="() => _deleteLot = false" />
+</RequireBook>
+
+@code {
+    private static readonly AccountType[] GainTypes = { AccountType.Income, AccountType.Expense };
+
+    private sealed record LotRow(Guid Id, string Title, string Notes, DateOnly? Opened, DateOnly? Closed, Rational OpenedAmount, Rational Balance, Rational Basis, Rational Gain, bool IsClosed);
+    private sealed record MemberRow(Guid SplitId, Guid TransactionId, DateOnly Date, string Description, string Kind, Rational Amount, Rational Value, Rational Gain, bool IsGains, bool Closing);
+    private sealed record FreeRow(Guid SplitId, Guid TransactionId, DateOnly Date, string Description, Rational Amount, Rational Value, Rational? WhatIf);
+    private sealed record View(string Account, string Symbol, Commodity Currency, Rational Units, LotPolicyKind? OwnPolicy, string EffectivePolicy, Guid? GainsAccount,
+        List<LotRow> Lots, LotRow? Selected, List<MemberRow> Members, List<FreeRow> Free);
+    private sealed record Finding(string Kind, string Message);
+    private sealed record ScrubView(bool Changed, int Assigned, int Divided, int Created, int Merged, int Removed, int Gains, List<Finding> Findings);
+
+    [Parameter] public Guid? AccountId { get; set; }
+
+    // The shared DataTable builds its header, cells and footer from the Column parameters of the previous render
+    // (the columns receive their new parameters only after the table's markup is built). Column content therefore
+    // must not capture a local of the page's render: it reads the current view through this property instead.
+    private View V => _view!;
+
+    private List<SecurityAccount> _accounts = new();
+    private LotPolicyKind _bookPolicy = LotPolicyKind.Fifo;
+    private View? _view;
+    private Guid? _lotId, _transactionId, _loadedFor;
+    private bool _override, _descendants, _showClosed = true, _deleteLot, _editOpen;
+    private string _editTitle = "", _editNotes = "";
+    private string? _editError;
+    private ScrubView? _scrub;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private IReadOnlyList<LotRow> ShownLots => _view is null ? Array.Empty<LotRow>() : _showClosed ? _view.Lots : _view.Lots.Where(l => !l.IsClosed).ToList();
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedFor == AccountId) return;
+        _lotId = null;
+        _scrub = null;
+        Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void GoAccount(ChangeEventArgs e) => Nav.NavigateTo(Ui.Invest + "/lots" + (Guid.TryParse(e.Value?.ToString(), out var id) ? "/" + id.ToString("D") : ""));
+
+    private void Select(Guid lotId)
+    {
+        _lotId = _lotId == lotId ? null : lotId;
+        Load();
+    }
+
+    private void Load()
+    {
+        _loadedFor = AccountId;
+        _accounts = ReadOr(new List<SecurityAccount>(), InvestQueries.SecurityAccounts);
+        _bookPolicy = ReadOr(LotPolicyKind.Fifo, LotPolicies.GetBookDefault);
+        _view = AccountId is not { } id || !Host.IsOpen ? null : ReadOr<View?>(null, book =>
+        {
+            var account = book.FindAccount(id);
+            if (account?.Commodity is null || account.Commodity.IsCurrency) return null;
+            var lots = new LotService(book);
+            var trades = new StockTransactions(book, lots);
+            var currency = trades.GetTransactionCurrency(account);
+            // The gains account of the lots; when none was chosen here yet, the one the stock transaction assistant
+            // uses for this security. Without it a gain computed in this viewer would go to a new top-level
+            // "Orphaned Gains" account although the sales of the security post their gains somewhere else.
+            var gainsAccount = lots.Gains.GetGainsAccount(account, currency)
+                ?? (trades.GetRememberedAccounts(account).CapitalGains is { IsDeleted: false, Commodity: { } gc } remembered && gc.Equiv(currency) ? remembered : null);
+            var infos = lots.DescribeLots(account, includeClosed: true);
+            var rows = infos.Select(l => new LotRow(l.Lot.Id, l.Lot.Title, l.Lot.Notes, l.OpenedOn, l.ClosedOn, l.OpenedAmount, l.Balance, l.RemainingBasis, l.RealizedGain, l.IsClosed)).ToList();
+            var selectedInfo = infos.FirstOrDefault(l => l.Lot.Id == _lotId);
+            var members = selectedInfo is null ? new List<MemberRow>() : selectedInfo.Splits.Select(s =>
+            {
+                bool gains = lots.Gains.IsGainsSplit(s) || lots.Gains.IsManualGainsSplit(s);
+                bool opening = ReferenceEquals(selectedInfo.OpeningSplit, s);
+                string kind = gains ? (lots.Gains.IsGainsSplit(s) ? "realized gain" : "entered gain") : opening ? "opening" : s.Amount.IsZero ? "basis adjustment" : "";
+                return new MemberRow(s.Id, s.Transaction.Id, s.Transaction.PostedDate, s.Transaction.Description, kind, s.Amount, s.Value,
+                    gains ? s.Value : lots.Gains.GetRecordedGain(s), gains, !gains && !opening && !s.Amount.IsZero);
+            }).ToList();
+            var free = lots.GetUnassignedSplits(account).Select(s => new FreeRow(s.Id, s.Transaction.Id, s.Transaction.PostedDate, s.Transaction.Description, s.Amount, s.Value,
+                selectedInfo is null ? lots.Gains.CalculateGain(s) : lots.Gains.WhatIfGain(s, selectedInfo.Lot))).ToList();
+            return new View(account.FullName, account.Commodity.Mnemonic, currency, account.Balance, LotPolicies.GetOwn(account), LotPolicies.Resolve(LotPolicies.Get(account)).DisplayName,
+                gainsAccount?.Id, rows, rows.FirstOrDefault(r => r.Id == _lotId), members, free);
+        });
+        if (_view?.Selected is null) _lotId = null;
+    }
+
+    // ---- actions: every change runs as the signed-in user through Try; read-only is only bypassed when the user ticks the override
+
+    private LotService Service(Book book) => new(book) { OverrideReadOnly = _override };
+
+    /// <summary>
+    /// Runs a lot change. With the override ticked a closed accounting period is lifted for it as well (the engine's
+    /// own override only covers read-only transactions); the period-lock override is journaled by the engine.
+    /// </summary>
+    private T Guarded<T>(Book book, Func<T> work)
+    {
+        if (!_override || PeriodLock.GetLockDate(book) is null) return work();
+        using (PeriodLock.Override(book, "Lot viewer: read-only override ticked by the user")) return work();
+    }
+
+    private void Guarded(Book book, Action work) => Guarded(book, () => { work(); return 0; });
+
+    /// <summary>
+    /// Refuses, before anything is changed, to release entries whose recorded gain lies in a closed accounting period
+    /// (unless the override is ticked). The engine checks only read-only transactions up front and would otherwise stop
+    /// half-way: some entries already released, the lot still there.
+    /// </summary>
+    private void EnsureGainsNotLocked(Book book, LotService lots, IEnumerable<Split> splits)
+    {
+        if (_override || PeriodLock.GetLockDate(book) is not { } locked) return;
+        foreach (var s in splits)
+            if (lots.Gains.GetGainsTransaction(s) is { IsDeleted: false } t && t.PostedDate <= locked)
+                throw new AccountingException(ErrorCode.Vetoed,
+                    $"The accounting period is closed through {Money.Date(locked)}; the gain recorded on {Money.Date(t.PostedDate)} cannot be removed.");
+    }
+
+    private static Account Stock(Book book, Guid? id) => InvestQueries.RequireSecurity(book, id ?? Guid.Empty);
+
+    private static Lot RequireLot(Book book, Guid? id) =>
+        id is { } g && book.Lots.Find(g) is { } lot ? lot : throw new AccountingException(ErrorCode.NotFound, "The lot no longer exists.");
+
+    private static Split RequireSplit(Book book, Guid id) =>
+        book.FindSplit(id) ?? throw new AccountingException(ErrorCode.NotFound, "The entry no longer exists.");
+
+    private Account? GainsOf(LotService lots) => _view?.GainsAccount is { } id ? lots.Book.FindAccount(id) : null;
+
+    private void SetBookPolicy(ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<LotPolicyKind>(e.Value?.ToString(), out var kind)) return;
+        Try(book => { LotPolicies.SetBookDefault(book, kind); book.MarkDirty(); }, "Default lot policy changed.");
+    }
+
+    private void SetPolicy(ChangeEventArgs e)
+    {
+        LotPolicyKind? kind = Enum.TryParse<LotPolicyKind>(e.Value?.ToString(), out var k) ? k : null;
+        Try(book => { LotPolicies.Set(Stock(book, AccountId), kind); book.MarkDirty(); }, "Lot policy changed.");
+    }
+
+    private void SetGainsAccount(Guid? id)
+    {
+        if (id is not { } gains) return;
+        Try(book => { new LotService(book).Gains.SetGainsAccount(Stock(book, AccountId), book.GetAccount(gains)); book.MarkDirty(); }, "Capital gains account set.");
+    }
+
+    private static ScrubView ToView(LotScrubReport r) => new(r.Changed, r.SplitsAssigned, r.SplitsDivided, r.LotsCreated, r.SplitsMerged, r.SplitsRemovedFromLots, r.GainsTransactionsChanged,
+        r.Findings.Select(f => new Finding(f.Kind.ToString(), f.Message)).ToList());
+
+    private void Scrub()
+    {
+        if (Try(book => Guarded(book, () => { var lots = Service(book); return ToView(lots.ScrubAccount(Stock(book, AccountId), _descendants, GainsOf(lots))); }), out var report))
+        {
+            _scrub = report;
+            Toasts.Success(report!.Changed ? "Scrub finished: the lots were updated." : "Scrub finished: nothing to change.");
+        }
+    }
+
+    private void ScrubLot()
+    {
+        if (Try(book => Guarded(book, () => { var lots = Service(book); return ToView(lots.ScrubLot(RequireLot(book, _lotId), GainsOf(lots))); }), out var report))
+        {
+            _scrub = report;
+            Toasts.Success(report!.Changed ? "Lot scrubbed: it was updated." : "Lot scrubbed: nothing to change.");
+        }
+    }
+
+    private void AssignAll() => Try(book => Guarded(book, () => { Service(book).AssignLots(Stock(book, AccountId)); }), "Unassigned entries were assigned by the lot policy.");
+
+    private void NewLot()
+    {
+        if (Try(book => Guarded(book, () => Service(book).CreateLot(Stock(book, AccountId)).Id), out var id, "Lot created.")) { _lotId = id; Load(); }
+    }
+
+    private void LotAction(string message, Action<LotService, Lot> action) => Try(book => Guarded(book, () => action(Service(book), RequireLot(book, _lotId))), message);
+
+    private void DeleteLot()
+    {
+        _deleteLot = false;
+        if (Try(book => Guarded(book, () => { var lots = Service(book); var lot = RequireLot(book, _lotId); EnsureGainsNotLocked(book, lots, lots.GetSplits(lot)); lots.DeleteLot(lot); }), "Lot deleted.")) { _lotId = null; Load(); }
+    }
+
+    private void OpenEdit(LotRow lot) { _editTitle = lot.Title; _editNotes = lot.Notes; _editError = null; _editOpen = true; }
+
+    private void SaveEdit()
+    {
+        if (string.IsNullOrWhiteSpace(_editTitle)) { _editError = "Enter a title."; return; }
+        if (Try(book => Guarded(book, () => Service(book).UpdateLot(RequireLot(book, _lotId), _editTitle.Trim(), _editNotes.Trim())), "Lot updated.")) _editOpen = false;
+        else _editError = Error;
+    }
+
+    private void RemoveSplit(Guid splitId) => Try(book => Guarded(book, () => { var lots = Service(book); var split = RequireSplit(book, splitId); EnsureGainsNotLocked(book, lots, new[] { split }); lots.RemoveSplit(split); }), "Entry removed from the lot.");
+
+    private void ComputeGain(Guid splitId)
+    {
+        if (Try(book => Guarded(book, () => { var lots = Service(book); var r = lots.Gains.ComputeForSplit(RequireSplit(book, splitId), GainsOf(lots)); return (r.Outcome, r.Gain); }), out var result))
+            Toasts.Info("Gain: " + Ui.Humanize(result.Outcome.ToString()).ToLowerInvariant() + " (" + (_view is { } v ? Money.Format(result.Gain, v.Currency, showCommodity: true) : Money.Number(result.Gain, 2)) + ").");
+    }
+
+    private void RemoveGain(Guid splitId) => Try(book => Guarded(book, () => { Service(book).Gains.RemoveGains(RequireSplit(book, splitId)); }), "Recorded gain removed.");
+
+    private void AssignByPolicy(Guid splitId) =>
+        Try(book => Guarded(book, () => { Service(book).AssignSplit(RequireSplit(book, splitId)); }), "Entry assigned by the lot policy.");
+
+    private void AssignToLot(Guid splitId)
+    {
+        if (!Try(book => Guarded(book, () =>
+            {
+                var split = RequireSplit(book, splitId);
+                var rest = Service(book).AssignToLot(split, RequireLot(book, _lotId));
+                return rest is null ? "placed" : ReferenceEquals(rest, split) ? "closed" : "rest";
+            }), out string? outcome)) return;
+        if (outcome == "placed") Toasts.Success("Entry placed in the lot.");
+        else if (outcome == "closed") Toasts.Warning("The lot is closed; the entry was not placed.");
+        else Toasts.Info("The entry was divided: the part that fits is in the lot, the remainder stays unassigned.");
+    }
+
+    private void AddToLot(Guid splitId) =>
+        Try(book => Guarded(book, () => Service(book).AddSplit(RequireLot(book, _lotId), RequireSplit(book, splitId))), "Entry added to the lot.");
+}

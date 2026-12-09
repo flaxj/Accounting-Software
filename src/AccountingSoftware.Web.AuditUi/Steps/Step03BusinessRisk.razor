@@ -1,0 +1,109 @@
+@inherits StepBase
+@* Phase I, step 3: assess client's business risk (risk register). *@
+
+<section class="card card-flush au-section">
+    <div class="card-header"><strong>Business-risk register</strong>
+        <span class="muted small">@E.BusinessRisks.Count(r => r.Significant) significant of @E.BusinessRisks.Count</span>
+        <span class="spacer"></span>
+        @if (Editable) { <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Add risk</button> }
+    </div>
+    <DataTable TItem="BusinessRisk" Items="E.BusinessRisks" PageSize="25" Caption="Business risks" Key="r => r.Id" OnRowClick="Edit"
+               EmptyText="No business risks recorded. Add the risks that could lead to a material misstatement.">
+        <Column TItem="BusinessRisk" Title="Risk" Value="r => r.Description" />
+        <Column TItem="BusinessRisk" Title="Likelihood" SortBy="r => (int)r.Likelihood"><Template Context="r"><Badge Kind="@L.Kind((Likelihood?)r.Likelihood)" Text="@L.Of(r.Likelihood)" /></Template></Column>
+        <Column TItem="BusinessRisk" Title="Impact" SortBy="r => (int)r.Impact"><Template Context="r"><Badge Kind="@L.Kind((Likelihood?)r.Impact)" Text="@L.Of(r.Impact)" /></Template></Column>
+        <Column TItem="BusinessRisk" Title="Score" Numeric SortBy="r => r.Score" InitialSort="desc">
+            <Template Context="r">@r.Score @if (r.Significant) { <Badge Kind="danger" Text="Significant" /> }</Template>
+        </Column>
+        <Column TItem="BusinessRisk" Title="Areas" Value="@(r => string.Join(", ", r.AffectedAreas.Select(L.Area)))" />
+        <Column TItem="BusinessRisk" Title="Assertions" Value="@(r => string.Join(", ", r.Assertions.Select(a => L.Of(a))))" />
+        <Column TItem="BusinessRisk" Title="Audit response" Value="r => r.Response">
+            <Template Context="r">@if (r.Response.Length > 0) { @r.Response } else if (r.Significant) { <Badge Kind="warning" Text="Response required" /> }</Template>
+        </Column>
+    </DataTable>
+</section>
+<p class="muted small">Score = likelihood x impact (1 to 9); 6 or more is a significant risk and needs an audit response. The step also needs a conclusion on the client's business risk (sign-off below).</p>
+
+<Modal Visible="@(_d is not null)" Title="@(_id is null ? "Add business risk" : "Business risk")" Size="lg" OnClose="() => _d = null" CloseOnBackdrop="false">
+    <ChildContent>
+        @if (_d is { } d)
+        {
+            <form id="s3-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_error" />
+                <FormField Label="Risk" For="s3-desc" Required Error="@_descError"><textarea id="s3-desc" class="input" rows="2" @bind="d.Description" disabled="@(!Editable)"></textarea></FormField>
+                <div class="form-grid">
+                    <FormField Label="Likelihood" For="s3-like">
+                        <select id="s3-like" class="input input-select" @bind="d.Likelihood" disabled="@(!Editable)">@foreach (var l in Enum.GetValues<Likelihood>()) { <option value="@l">@L.Of(l)</option> }</select>
+                    </FormField>
+                    <FormField Label="Impact" For="s3-impact">
+                        <select id="s3-impact" class="input input-select" @bind="d.Impact" disabled="@(!Editable)">@foreach (var l in Enum.GetValues<Likelihood>()) { <option value="@l">@L.Of(l)</option> }</select>
+                    </FormField>
+                    <div class="field"><span class="muted small">Score</span><div><strong>@d.Score</strong> @(d.Significant ? "(significant)" : "")</div></div>
+                </div>
+                <fieldset class="fieldset">
+                    <legend>Affected account areas</legend>
+                    <div class="au-checks">
+                        @foreach (var a in Enum.GetValues<AccountArea>().Where(a => a != AccountArea.None))
+                        {
+                            <label class="checkbox"><input type="checkbox" disabled="@(!Editable)" checked="@d.AffectedAreas.Contains(a)" @onchange="args => { d.AffectedAreas.Remove(a); if ((bool)args.Value!) d.AffectedAreas.Add(a); }" /> @L.Area(a)</label>
+                        }
+                    </div>
+                </fieldset>
+                <fieldset class="fieldset">
+                    <legend>Assertions at risk</legend>
+                    <div class="au-checks">
+                        @foreach (var a in Enum.GetValues<Assertion>())
+                        {
+                            <label class="checkbox"><input type="checkbox" disabled="@(!Editable)" checked="@d.Assertions.Contains(a)" @onchange="args => { d.Assertions.Remove(a); if ((bool)args.Value!) d.Assertions.Add(a); }" /> @L.Of(a)</label>
+                        }
+                    </div>
+                </fieldset>
+                <FormField Label="Audit response" For="s3-resp" Hint="Required for a significant risk."><textarea id="s3-resp" class="input" rows="2" @bind="d.Response" disabled="@(!Editable)"></textarea></FormField>
+            </form>
+        }
+    </ChildContent>
+    <Footer>
+        @if (Editable && _id is not null) { <button type="button" class="btn btn-danger" @onclick="Remove"><Icon Name="trash" /> Remove</button> }
+        <button type="button" class="btn" @onclick="() => _d = null">@(Editable ? "Cancel" : "Close")</button>
+        @if (Editable) { <button type="submit" form="s3-form" class="btn btn-primary">Save</button> }
+    </Footer>
+</Modal>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.AssessClientBusinessRisk;
+    private BusinessRisk? _d;
+    private Guid? _id;
+    private string? _error, _descError;
+
+    private void New() { _id = null; _d = new BusinessRisk(); _error = _descError = null; }
+
+    private void Edit(BusinessRisk r)
+    {
+        _id = r.Id; _error = _descError = null;
+        _d = new BusinessRisk { Description = r.Description, Likelihood = r.Likelihood, Impact = r.Impact, AffectedAreas = r.AffectedAreas.ToList(), Assertions = r.Assertions.ToList(), Response = r.Response };
+    }
+
+    private void Save()
+    {
+        if (_d is null) return;
+        _descError = string.IsNullOrWhiteSpace(_d.Description) ? "Describe the risk." : null;
+        if (_descError is not null) return;
+        var d = _d;
+        void Apply(BusinessRisk r)
+        {
+            r.Description = d.Description.Trim(); r.Likelihood = d.Likelihood; r.Impact = d.Impact; r.Response = d.Response.Trim();
+            r.AffectedAreas = d.AffectedAreas.ToList(); r.Assertions = d.Assertions.ToList();
+        }
+        _error = _id is { } id
+            ? Do((a, e) => a.UpdateBusinessRisk(e, id, Apply), "Risk updated.")
+            : Do((a, e) => { var r = new BusinessRisk(); Apply(r); a.AddBusinessRisk(e, r); }, "Risk added.");
+        if (_error is null) _d = null;
+    }
+
+    private void Remove()
+    {
+        if (_id is not { } id) return;
+        _error = Do((a, e) => a.RemoveBusinessRisk(e, id), "Risk removed.");
+        if (_error is null) _d = null;
+    }
+}

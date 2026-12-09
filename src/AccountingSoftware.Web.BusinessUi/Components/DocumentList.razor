@@ -1,0 +1,153 @@
+@* List of invoices, bills, expense vouchers or credit notes; hosted by the thin routable pages in Pages/. *@
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>@Title</PageTitle>
+<BizStyles />
+<PageHeader Title="@Title" Subtitle="@Subtitle" Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb(Title) })">
+    <Actions>
+        <DownloadButton Label="Export CSV" FileName="@(Title.ToLowerInvariant().Replace(' ', '-') + ".csv")" ContentType="text/csv" Text="BuildCsv" Class="btn" />
+        @if (_creditNotes)
+        {
+            <a class="btn" href="@(Biz.Prefix + "/document/new?family=vendor&credit=true")">New vendor credit note</a>
+            <a class="btn" href="@(Biz.Prefix + "/document/new?family=employee&credit=true")">New employee credit note</a>
+            <a class="btn btn-primary" href="@(Biz.Prefix + "/document/new?family=customer&credit=true")"><Icon Name="plus" /> New customer credit note</a>
+        }
+        else
+        {
+            <a class="btn" href="@(Biz.Prefix + "/document/new?family=" + FamilyKey + "&credit=true")">New credit note</a>
+            <a class="btn btn-primary" href="@(Biz.Prefix + "/document/new?family=" + FamilyKey)"><Icon Name="plus" /> New @Biz.DocNoun(_family, false).ToLowerInvariant()</a>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <div class="btn-group mb-2" role="group" aria-label="Status filter">
+        @foreach (var (key, label) in Filters)
+        {
+            <button type="button" class="btn @(_filter == key ? "active" : "")" aria-pressed="@(_filter == key ? "true" : "false")" @onclick="() => _filter = key">
+                @label <span class="tab-badge">@Count(key)</span>
+            </button>
+        }
+    </div>
+    <DataTable TItem="DocRow" Items="Visible" PageSize="50" Caption="@Title" SearchText="@(d => d.Number + " " + d.OwnerName + " " + d.Type + " " + d.BillingId + " " + d.Notes)"
+               SearchPlaceholder="Search number, name, reference..." OnRowClick="Open" Key="d => d.Id" EmptyText="No documents match."
+               RowClass="@(d => d.Active ? null : "muted")">
+        <Toolbar>
+            @if (!_creditNotes)
+            {
+                <label class="checkbox"><input type="checkbox" @bind="_includeCredit" /> Include credit notes</label>
+            }
+            <label class="checkbox"><input type="checkbox" @bind="_showInactive" /> Show inactive</label>
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="DocRow" Title="Number" Value="d => d.Number" Width="8em">
+                <Template Context="d"><a href="@Biz.DocUrl(d.Id)" @onclick:stopPropagation>@(d.Number.Length > 0 ? d.Number : "(no number)")</a></Template>
+            </Column>
+            <Column TItem="DocRow" Title="Type" Value="d => d.Type" Width="7em" />
+            <Column TItem="DocRow" Title="@OwnerTitle" Value="d => d.OwnerName" />
+            <Column TItem="DocRow" Title="Opened" Value="d => Money.Date(d.Opened)" InitialSort="desc" Width="7.5em" />
+            <Column TItem="DocRow" Title="Posted" Value="d => Money.Date(d.Posted)" Width="7.5em" />
+            <Column TItem="DocRow" Title="Due" Value="d => Money.Date(d.Due)" Width="7.5em" />
+            <Column TItem="DocRow" Title="Reference" Value="d => d.BillingId" />
+            <Column TItem="DocRow" Title="Total" Numeric SortBy="d => d.Total">
+                <Template Context="d"><MoneyText Value="d.Total" Commodity="d.Currency" ShowCommodity="_multiCurrency" /></Template>
+            </Column>
+            <Column TItem="DocRow" Title="Open" Numeric SortBy="d => d.AmountDue">
+                <Template Context="d"><MoneyText Value="d.AmountDue" Commodity="d.Currency" BlankZero /></Template>
+            </Column>
+            <Column TItem="DocRow" Title="Status" Value="d => d.StatusText" Width="7em">
+                <Template Context="d"><Badge Kind="@d.StatusKind" Text="@d.StatusText" /></Template>
+            </Column>
+        </ChildContent>
+    </DataTable>
+    <p class="muted small mt-2">Open amount of the listed documents: @OpenSummary</p>
+</RequireBook>
+
+@code {
+    private static readonly (string Key, string Label)[] Filters =
+    {
+        ("all", "All"), ("draft", "Unposted"), ("open", "Open"), ("overdue", "Overdue"), ("paid", "Paid"),
+    };
+
+    /// <summary>Document family of the list (customer = invoices, vendor = bills, employee = expense vouchers).</summary>
+    [Parameter] public OwnerType Family { get; set; } = OwnerType.Customer;
+    /// <summary>List the credit notes of all families instead of one family.</summary>
+    [Parameter] public bool CreditNotes { get; set; }
+
+    private OwnerType _family = OwnerType.Customer;
+    private bool _creditNotes, _includeCredit = true, _showInactive, _multiCurrency;
+    private string _filter = "all";
+    private List<DocRow> _all = new();
+
+    private string Title => _creditNotes ? "Credit notes" : Biz.DocPlural(_family);
+    private string FamilyKey => _family.ToString().ToLowerInvariant();
+    private string OwnerTitle => _creditNotes ? "Customer / vendor / employee" : Biz.TypeLabel(_family);
+    private string Subtitle => Scope.Count + " documents, " + Scope.Count(d => d.Status == DocStatus.Overdue) + " overdue";
+
+    private List<DocRow> Scope => _all.Where(d => (_creditNotes || _includeCredit || !d.CreditNote) && (_showInactive || d.Active)).ToList();
+    private IReadOnlyList<DocRow> Visible => Scope.Where(d => Matches(d, _filter)).ToList();
+    private int Count(string key) => Scope.Count(d => Matches(d, key));
+
+    private static bool Matches(DocRow d, string key) => key switch
+    {
+        "draft" => d.Status == DocStatus.Draft,
+        "open" => d.Status is DocStatus.Open or DocStatus.Overdue,
+        "overdue" => d.Status == DocStatus.Overdue,
+        "paid" => d.Status == DocStatus.Paid,
+        _ => true,
+    };
+
+    private string OpenSummary
+    {
+        get
+        {
+            var groups = Visible.Where(d => !d.AmountDue.IsZero).GroupBy(d => d.Currency.UniqueName).ToList();
+            if (groups.Count == 0) return "none";
+            // credit notes reduce what is open
+            return string.Join("; ", groups.Select(g => Money.Format(g.Aggregate(Rational.Zero, (a, d) => d.CreditNote ? a - d.AmountDue : a + d.AmountDue), g.First().Currency, showCommodity: true)));
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        _family = Family; _creditNotes = CreditNotes;
+        base.OnInitialized();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Family != _family || CreditNotes != _creditNotes)
+        {
+            _family = Family; _creditNotes = CreditNotes; _filter = "all";
+            Load();
+        }
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        _all = ReadOr(new List<DocRow>(), book =>
+        {
+            var biz = book.Business();
+            var today = book.Clock.Today();
+            return biz.Invoices.Select(i => Biz.Row(biz, i, today)).Where(d => _creditNotes ? d.CreditNote : d.Family == _family).ToList();
+        });
+        _multiCurrency = _all.Select(d => d.Currency.UniqueName).Distinct().Count() > 1;
+    }
+
+    private void Open(DocRow row) => Nav.NavigateTo(Biz.DocUrl(row.Id));
+
+    private string BuildCsv()
+    {
+        var rows = new List<IEnumerable<string>> { new[] { "Number", "Type", "Owner", "Opened", "Posted", "Due", "Reference", "Currency", "Total", "Open", "Status", "Notes" } };
+        rows.AddRange(Visible.Select(d => (IEnumerable<string>)new[]
+        {
+            d.Number, d.Type, d.OwnerName, Money.Date(d.Opened), Money.Date(d.Posted), Money.Date(d.Due), d.BillingId, d.Currency.Mnemonic,
+            Money.Format(d.Total, d.Currency, group: false), Money.Format(d.AmountDue, d.Currency, group: false), d.StatusText, d.Notes,
+        }));
+        return Biz.Csv(rows);
+    }
+}

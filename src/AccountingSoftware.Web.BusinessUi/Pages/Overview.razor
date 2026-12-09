@@ -1,0 +1,199 @@
+@page "/business"
+@page "/business/overview"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Business</PageTitle>
+<BizStyles />
+<PageHeader Title="Business" Subtitle="Customers, vendors, employees, documents and payments"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Business") })">
+    <Actions>
+        <button type="button" class="btn" @onclick="() => _paying = true" disabled="@(!CanEdit)"><Icon Name="bank" /> Process payment</button>
+        <a class="btn" href="@(Biz.Prefix + "/document/new?family=vendor")">New bill</a>
+        <a class="btn btn-primary" href="@(Biz.Prefix + "/document/new?family=customer")"><Icon Name="plus" /> New invoice</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <div class="stack-lg">
+        @if (_notify && (_duePayable.Count > 0 || _dueReceivable.Count > 0))
+        {
+            <div class="callout" role="status">
+                <Icon Name="calendar" Size="28" />
+                <div>
+                    <h2>Reminder: documents are due</h2>
+                    <p>@Biz.Int(_duePayable.Count) bill(s) or voucher(s) to pay and @Biz.Int(_dueReceivable.Count) invoice(s) to collect are due within @Biz.Int(_dueDays) days
+                        (@Biz.Int(_duePayable.Count(d => d.Status == DocStatus.Overdue) + _dueReceivable.Count(d => d.Status == DocStatus.Overdue)) overdue).</p>
+                </div>
+                <a class="btn btn-primary" href="@(Biz.Prefix + "/due")">Show bills due</a>
+            </div>
+        }
+
+        <div class="grid grid-4">
+            <a class="tile" href="@(Biz.Prefix + "/aging/receivable")">
+                <p class="tile-label">Receivable</p>
+                <p class="tile-value">@Totals(_receivableTotals)</p>
+                <p class="tile-note">@Biz.Int(_counts.OpenInvoices) open invoices, @Biz.Int(_counts.OverdueInvoices) overdue</p>
+            </a>
+            <a class="tile" href="@(Biz.Prefix + "/aging/payable")">
+                <p class="tile-label">Payable</p>
+                <p class="tile-value">@Totals(_payableTotals)</p>
+                <p class="tile-note">@Biz.Int(_counts.OpenBills) open bills and vouchers, @Biz.Int(_counts.OverdueBills) overdue</p>
+            </a>
+            <a class="tile" href="@(Biz.Prefix + "/invoices")">
+                <p class="tile-label">Unposted documents</p>
+                <p class="tile-value">@Biz.Int(_counts.Drafts)</p>
+                <p class="tile-note">Drafts waiting to be posted</p>
+            </a>
+            <a class="tile" href="@(Biz.Prefix + "/customers")">
+                <p class="tile-label">Active partners</p>
+                <p class="tile-value">@Biz.Int(_counts.Customers + _counts.Vendors + _counts.Employees)</p>
+                <p class="tile-note">@Biz.Int(_counts.Customers) customers, @Biz.Int(_counts.Vendors) vendors, @Biz.Int(_counts.Employees) employees, @Biz.Int(_counts.Jobs) jobs</p>
+            </a>
+        </div>
+
+        <div class="grid grid-2">
+            <section class="card">
+                <ErrorPanel Title="The chart could not be drawn">
+                    <BarChart Categories="@BucketNames" Series="@_series" Title="Open amounts by age" AriaLabel="Receivable and payable amounts by age bucket" Height="220" />
+                </ErrorPanel>
+            </section>
+            <section class="card">
+                <div class="card-header"><h2>Go to</h2></div>
+                <div class="quick-links">
+                    @foreach (var (title, href, icon) in Links)
+                    {
+                        <a class="btn" href="@href"><Icon Name="@icon" /> @title</a>
+                    }
+                </div>
+            </section>
+        </div>
+
+        <div class="grid grid-2">
+            <section class="card card-flush">
+                <div class="card-header"><h2>To pay next</h2><span class="spacer"></span><a href="@(Biz.Prefix + "/due")">All bills due</a></div>
+                @DueTable(_duePayable, "Bills and vouchers due", "Nothing to pay within " + Biz.Int(_dueDays) + " days.")
+            </section>
+            <section class="card card-flush">
+                <div class="card-header"><h2>To collect next</h2><span class="spacer"></span><a href="@(Biz.Prefix + "/aging/receivable")">Receivable aging</a></div>
+                @DueTable(_dueReceivable, "Invoices due", "Nothing to collect within " + Biz.Int(_dueDays) + " days.")
+            </section>
+        </div>
+    </div>
+</RequireBook>
+
+<PaymentDialog Visible="_paying" OnClose="() => _paying = false" OnDone="Load" />
+
+@code {
+    private sealed record Counts(int OpenInvoices, int OverdueInvoices, int OpenBills, int OverdueBills, int Drafts, int Customers, int Vendors, int Employees, int Jobs);
+    private sealed record CurrencyTotal(Commodity Currency, Rational Amount);
+
+    private static readonly string[] BucketNames = { "Pre-payment", "Current", "0-30", "31-60", "61-90", "91+" };
+    private static readonly (string Title, string Href, string Icon)[] Links =
+    {
+        ("Customers", Biz.Prefix + "/customers", "people"), ("Invoices", Biz.Prefix + "/invoices", "invoice"),
+        ("Vendors", Biz.Prefix + "/vendors", "people"), ("Bills", Biz.Prefix + "/bills", "invoice"),
+        ("Employees", Biz.Prefix + "/employees", "user"), ("Expense vouchers", Biz.Prefix + "/vouchers", "invoice"),
+        ("Credit notes", Biz.Prefix + "/credit-notes", "invoice"), ("Jobs", Biz.Prefix + "/jobs", "folder"),
+        ("Payments", Biz.Prefix + "/payments", "bank"), ("Bills due", Biz.Prefix + "/due", "calendar"),
+        ("Receivable aging", Biz.Prefix + "/aging/receivable", "report"), ("Payable aging", Biz.Prefix + "/aging/payable", "report"),
+        ("Statements", Biz.Prefix + "/statements", "report"), ("Tax tables", Biz.Prefix + "/tax-tables", "calculator"),
+        ("Billing terms", Biz.Prefix + "/terms", "tag"), ("Company and preferences", Biz.Prefix + "/company", "settings"),
+    };
+
+    private Counts _counts = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private List<CurrencyTotal> _receivableTotals = new(), _payableTotals = new();
+    private List<DocRow> _duePayable = new(), _dueReceivable = new();
+    private List<ChartSeriesModel> _series = new();
+    private bool _notify, _paying;
+    private int _dueDays = 7;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    private static string Totals(List<CurrencyTotal> totals) =>
+        totals.Count == 0 ? "0.00" : string.Join(" + ", totals.Select(t => Money.Format(t.Amount, t.Currency, showCommodity: true)));
+
+    private RenderFragment DueTable(List<DocRow> rows, string caption, string empty) => __builder =>
+    {
+        if (rows.Count == 0)
+        {
+            <p class="muted" style="padding: var(--sp-3)">@empty</p>
+        }
+        else
+        {
+            <table class="table table-dense table-clickable">
+                <caption class="sr-only">@caption</caption>
+                <thead><tr><th scope="col">Due</th><th scope="col">Number</th><th scope="col">Owner</th><th scope="col" class="num">Open</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                    @foreach (var d in rows.Take(8))
+                    {
+                        <tr @key="d.Id" @onclick="() => Nav.NavigateTo(Biz.DocUrl(d.Id))">
+                            <td class="nowrap">@Money.Date(d.Due)</td>
+                            <td><a href="@Biz.DocUrl(d.Id)" @onclick:stopPropagation>@d.Type @d.Number</a></td>
+                            <td>@d.OwnerName</td>
+                            <td class="num"><MoneyText Value="d.AmountDue" Commodity="d.Currency" ShowCommodity /></td>
+                            <td><Badge Kind="@d.StatusKind" Text="@d.StatusText" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (rows.Count > 8)
+            {
+                <p class="muted small" style="padding: var(--sp-2) var(--sp-3)">and @Biz.Int(rows.Count - 8) more</p>
+            }
+        }
+    };
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => ReadOr(false, book =>
+    {
+        var biz = book.Business();
+        var today = book.Clock.Today();
+        _notify = biz.Options.NotifyWhenDue;
+        _dueDays = Math.Clamp(biz.Options.DueDaysInAdvance, 0, 3650);
+
+        int openInv = 0, overInv = 0, openBill = 0, overBill = 0, drafts = 0;
+        foreach (var inv in biz.Invoices)
+        {
+            if (inv.Owner is null || biz.FindOwner(inv.Owner) is null) continue;
+            var status = Biz.StatusOf(biz, inv, today);
+            bool customer = Biz.FamilyOf(biz, inv) == OwnerType.Customer;
+            if (status == DocStatus.Draft) drafts++;
+            else if (status != DocStatus.Paid)
+            {
+                if (customer) { openInv++; if (status == DocStatus.Overdue) overInv++; }
+                else { openBill++; if (status == DocStatus.Overdue) overBill++; }
+            }
+        }
+        _counts = new Counts(openInv, overInv, openBill, overBill, drafts, biz.Customers.Count(c => c.Active), biz.Vendors.Count(v => v.Active),
+            biz.Employees.Count(e => e.Active), biz.Jobs.Count(j => j.Active));
+
+        var series = new List<ChartSeriesModel>();
+        List<CurrencyTotal> Aging(bool receivable, string label)
+        {
+            var report = biz.GetAging(new AgingOptions { Receivable = receivable, IncludeInactive = true });
+            var byCurrency = report.AccountTotals.GroupBy(t => (t.Account.Commodity ?? book.DefaultCurrency).UniqueName).ToList();
+            foreach (var g in byCurrency)
+            {
+                var b = g.Aggregate(AgingBuckets.Empty, (a, t) => a.Add(t.Buckets));
+                string name = byCurrency.Count > 1 ? label + " (" + (g.First().Account.Commodity ?? book.DefaultCurrency).Mnemonic + ")" : label;
+                series.Add(new ChartSeriesModel(name, new[]
+                {
+                    Money.ToChartValue(b.PrePayment), Money.ToChartValue(b.Current), Money.ToChartValue(b.Days0To30),
+                    Money.ToChartValue(b.Days31To60), Money.ToChartValue(b.Days61To90), Money.ToChartValue(b.Days91Plus),
+                }));
+            }
+            return byCurrency.Select(g => new CurrencyTotal(g.First().Account.Commodity ?? book.DefaultCurrency,
+                g.Aggregate(Rational.Zero, (a, t) => a + t.Buckets.Total))).ToList();
+        }
+        _receivableTotals = Aging(true, "Receivable");
+        _payableTotals = Aging(false, "Payable");
+        _series = series;
+
+        _duePayable = biz.GetDocumentsDue(false, _dueDays).Select(i => Biz.Row(biz, i, today)).ToList();
+        _dueReceivable = biz.GetDocumentsDue(true, _dueDays).Select(i => Biz.Row(biz, i, today)).ToList();
+        return true;
+    });
+}

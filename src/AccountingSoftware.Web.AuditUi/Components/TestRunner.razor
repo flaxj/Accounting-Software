@@ -1,0 +1,144 @@
+@* A list of automated procedures of one step: what each does, its planned extent, a Run button, the latest result
+   and the exceptions with their drill-down. Sampled procedures use the sample configuration above the list. *@
+@if (Tests.Any(t => t.Sampled) && Editable)
+{
+    <fieldset class="fieldset au-section">
+        <legend>Sample configuration (procedures marked "sampled")</legend>
+        <div class="au-inline">
+            <label for="@Fid("mode")">Items examined</label>
+            <select id="@Fid("mode")" class="input input-select" @bind="_mode">
+                <option value="planned">Sample of the size planned in the audit program</option>
+                <option value="all">Whole population</option>
+                <option value="custom">Sample of a size I choose</option>
+            </select>
+            @if (_mode == "custom")
+            {
+                <label for="@Fid("size")">Sample size</label>
+                <input id="@Fid("size")" class="input" style="width:90px" inputmode="numeric" @bind="_size" />
+            }
+            @if (_mode != "all")
+            {
+                <label for="@Fid("method")">Selection method</label>
+                <select id="@Fid("method")" class="input input-select" @bind="_method">
+                    @foreach (var m in Enum.GetValues<SamplingMethod>()) { <option value="@m">@L.Of(m)</option> }
+                </select>
+                <label for="@Fid("seed")">Seed</label>
+                <input id="@Fid("seed")" class="input" style="width:120px" inputmode="numeric" @bind="_seed" placeholder="@($"from {Ctx.E.Seed}")" />
+            }
+        </div>
+        <p class="muted small mb-0">The same seed always selects the same items; method and seed are stored with every result. Leave the seed empty to derive it from the engagement seed (@Ctx.E.Seed) and the procedure.</p>
+        @if (_optionError is not null) { <p class="field-error" role="alert">@_optionError</p> }
+    </fieldset>
+}
+<FormError Message="@_error" />
+@if (Editable && RunAll is not null)
+{
+    <div class="au-inline au-section no-print">
+        <button type="button" class="btn btn-primary" @onclick="DoRunAll"><Icon Name="refresh" /> @RunAllLabel</button>
+        <span class="muted small">Running a procedure again replaces its findings and keeps your dispositions.</span>
+    </div>
+}
+@foreach (var t in Tests)
+{
+    var spec = ProcedureCatalog.Find(t.Test);
+    var planned = Ctx.E.Program.Where(p => p.Test == t.Test).ToList();
+    var results = Ctx.E.TestResults.Where(r => r.Test == t.Test).ToList();
+    var findings = Ctx.E.Findings.Where(f => f.Test == t.Test).ToList();
+    int open = findings.Count(f => f.Disposition == FindingDisposition.Open && f.Severity != FindingSeverity.Info);
+    <div class="au-result">
+        <div class="au-result-head">
+            <strong>@L.Test(t.Test)</strong>
+            @if (t.Sampled) { <Badge Kind="info" Text="sampled" /> }
+            @if (planned.Count == 0) { <Badge Kind="neutral" Text="Not in the program" Title="The procedure can still be run; it is not required for the step." /> }
+            else
+            {
+                var st = planned.Any(p => p.Status == ProcedureStatus.Planned) ? ProcedureStatus.Planned : planned.Any(p => p.Status == ProcedureStatus.NotPerformed) ? ProcedureStatus.NotPerformed : ProcedureStatus.Performed;
+                <Badge Kind="@L.Kind(st)" Text="@L.Of(st)" />
+                @if (planned[0].SampleSize is { } n) { <span class="muted small">planned sample @n</span> }
+            }
+            <span class="spacer"></span>
+            @if (Editable && t.Run is not null)
+            {
+                <button type="button" class="btn btn-sm" @onclick="() => DoRun(t)"><Icon Name="refresh" /> @(results.Count == 0 ? "Run" : "Run again")</button>
+            }
+        </div>
+        <p class="small muted mb-0">@(t.Note ?? spec?.Description) @if (spec is not null) { <span>Evidence method: @L.Method(spec.Method).</span> }</p>
+        @foreach (var r in results)
+        {
+            <ResultCard R="r" />
+        }
+        @if (findings.Count > 0)
+        {
+bool expanded = _expanded.Contains(t.Test);
+            <div class="mt-2">
+                <button type="button" class="link" aria-expanded="@(expanded ? "true" : "false")" @onclick="() => Toggle(t.Test)">
+                    @(expanded ? "Hide" : "Show") @findings.Count finding(s)@(open > 0 ? $", {open} awaiting your disposition" : ", all dealt with")
+                </button>
+                @if (expanded)
+                {
+                    <FindingsPanel Items="findings" ShowTest="false" Caption="@("Findings of " + L.Test(t.Test))" PageSize="10" />
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>One automated procedure. Run is null for procedures that are performed through their own form.</summary>
+    public sealed record TestDef(AuditTest Test, bool Sampled, Action<AuditService, AuditEngagement, TestOptions?>? Run, string? Note = null);
+
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter, EditorRequired] public AuditStepId Step { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<TestDef> Tests { get; set; } = Array.Empty<TestDef>();
+    [Parameter] public Action<AuditService, AuditEngagement, TestOptions?>? RunAll { get; set; }
+    [Parameter] public string RunAllLabel { get; set; } = "Run all";
+
+    private string _mode = "planned", _size = "25", _seed = "";
+    private SamplingMethod _method = SamplingMethod.Random;
+    private string? _error, _optionError;
+    private readonly HashSet<AuditTest> _expanded = new();
+
+    private bool Editable => Ctx.StepOpen(Step);
+    private string Fid(string name) => $"tr{(int)Step}-{name}";
+
+    private void Toggle(AuditTest t) { if (!_expanded.Remove(t)) _expanded.Add(t); }
+
+    private bool Options(out TestOptions? options)
+    {
+        options = null; _optionError = null;
+        if (_mode == "all") { options = TestOptions.All; return true; }
+        int? seed = null, size = null;
+        if (_seed.Trim().Length > 0)
+        {
+            if (!int.TryParse(_seed.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int s)) { _optionError = "The seed is a whole number."; return false; }
+            seed = s;
+        }
+        if (_mode == "custom")
+        {
+            if (!int.TryParse(_size.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) || n < 1) { _optionError = "The sample size is a whole number of at least 1."; return false; }
+            size = n;
+        }
+        options = new TestOptions { SampleSize = size, Method = _method, Seed = seed };
+        return true;
+    }
+
+    private void DoRun(TestDef t)
+    {
+        if (t.Run is null) return;
+        // the sample configuration concerns sampled procedures only: stale text in it must not stop the others
+        TestOptions? options = null;
+        if (t.Sampled) { if (!Options(out options)) return; }
+        else _optionError = null;
+        if (Ctx.Act((a, e) => t.Run(a, e, options), L.Test(t.Test) + " performed.")) { _error = null; _expanded.Add(t.Test); }
+        else _error = Ctx.Error;
+    }
+
+    private void DoRunAll()
+    {
+        if (RunAll is null) return;
+        TestOptions? options = null;
+        if (Tests.Any(t => t.Sampled)) { if (!Options(out options)) return; }
+        else _optionError = null;
+        _error = Ctx.Act((a, e) => RunAll(a, e, options), "Procedures performed.") ? null : Ctx.Error;
+    }
+}

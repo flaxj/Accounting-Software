@@ -1,0 +1,71 @@
+@* Number box for quantities, prices, percentages and rates (Rational, up to six decimals, arithmetic allowed). *@
+@inject BookHost Host
+<input type="text" inputmode="decimal" autocomplete="off" id="@Id" class="input input-amount @Class" value="@_text" placeholder="@Placeholder"
+       disabled="@Disabled" aria-label="@AriaLabel" aria-invalid="@(_error is not null ? "true" : null)" title="@_error" @onchange="OnChange" />
+@if (_error is not null && ShowError)
+{
+    <span class="field-error" role="alert">@_error</span>
+}
+
+@code {
+    [Parameter] public Rational Value { get; set; }
+    [Parameter] public EventCallback<Rational> ValueChanged { get; set; }
+    [Parameter] public bool AllowNegative { get; set; }
+    [Parameter] public Rational? Max { get; set; }
+    [Parameter] public bool BlankZero { get; set; }
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public bool ShowError { get; set; } = true;
+    /// <summary>Raised with the message when the text is rejected and with null when the box is valid again, so a form can block saving.</summary>
+    [Parameter] public EventCallback<string?> ErrorChanged { get; set; }
+
+    private string _text = "";
+    private string? _error;
+    private Rational _shown;
+    private bool _hasShown;
+
+    protected override void OnParametersSet()
+    {
+        // While the text is rejected the bound value stays what was last shown; a different value means the owner
+        // reloaded or reset it, so the rejected text is dropped and the new value shown.
+        if (!_hasShown || _shown != Value)
+        {
+            bool hadError = _error is not null;
+            _error = null;
+            _text = BlankZero && Value.IsZero ? "" : Biz.Qty(Value);
+            _shown = Value;
+            _hasShown = true;
+            if (hadError) _ = ErrorChanged.InvokeAsync(null);
+        }
+    }
+
+    private async Task Reject(string message)
+    {
+        _error = message;
+        await ErrorChanged.InvokeAsync(message);
+    }
+
+    private async Task OnChange(ChangeEventArgs e)
+    {
+        _text = (e.Value?.ToString() ?? "").Trim();
+        Rational value = Rational.Zero;
+        if (_text.Length > 0)
+        {
+            var parser = Host.ReadOrDefault(b => ExpressionParser.ForBook(b), new ExpressionParser());
+            var result = parser.Evaluate(_text);
+            if (!result.Success) { await Reject(result.Message ?? "Enter a number."); return; }
+            value = result.Value.Round(6).Reduce();
+        }
+        if (!AllowNegative && value.IsNegative) { await Reject("Enter a value that is not negative."); return; }
+        if (Max is { } max && value > max) { await Reject("Enter a value of at most " + Biz.Qty(max) + "."); return; }
+        bool hadError = _error is not null;
+        _error = null;
+        _text = BlankZero && value.IsZero ? "" : Biz.Qty(value);
+        _shown = value;
+        if (hadError) await ErrorChanged.InvokeAsync(null);
+        await ValueChanged.InvokeAsync(value);
+    }
+}

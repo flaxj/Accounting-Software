@@ -1,0 +1,48 @@
+@* Modal dialog. Visible controls it; OnClose fires for the close button, Escape and a click on the backdrop.
+   Put buttons into <Footer>. Size: sm | md | lg | xl. *@
+@if (Visible)
+{
+    <div class="modal-backdrop" @onclick="BackdropClick">
+        <div class="modal modal-@Size" role="dialog" aria-modal="true" aria-labelledby="@_titleId" tabindex="-1" @ref="_dialog"
+             @onclick:stopPropagation @onkeydown="OnKeyDown">
+            <header class="modal-header">
+                <h2 id="@_titleId">@Title</h2>
+                <button type="button" class="btn btn-icon" aria-label="Close dialog" @onclick="Close"><Icon Name="close" /></button>
+            </header>
+            <div class="modal-body">@ChildContent</div>
+            @if (Footer is not null)
+            {
+                <footer class="modal-footer">@Footer</footer>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string Size { get; set; } = "md";
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>Close when the backdrop is clicked (off for forms that must not be lost by accident).</summary>
+    [Parameter] public bool CloseOnBackdrop { get; set; } = true;
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public RenderFragment? Footer { get; set; }
+
+    private readonly string _titleId = "modal-" + Guid.NewGuid().ToString("N")[..8];
+    private ElementReference _dialog;
+    private bool _wasVisible;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Visible && !_wasVisible)
+        {
+            _wasVisible = true;
+            try { await _dialog.FocusAsync(); } catch (Exception) { /* prerendering or a closed circuit */ }
+        }
+        else if (!Visible) _wasVisible = false;
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+    private Task BackdropClick() => CloseOnBackdrop ? Close() : Task.CompletedTask;
+    private Task OnKeyDown(KeyboardEventArgs e) => e.Key == "Escape" ? Close() : Task.CompletedTask;
+}

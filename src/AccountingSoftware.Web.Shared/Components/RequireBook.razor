@@ -1,0 +1,17 @@
+@* Renders its content only while a book is open; otherwise points the user to the Book page. *@
+@inherits BookComponentBase
+
+@if (HasBook)
+{
+    @ChildContent
+}
+else
+{
+    <EmptyState Icon="book" Title="No book is open" Text="Open a book, create a new one or load the demo company to get started.">
+        <a class="btn btn-primary" href="/book">Go to Book management</a>
+    </EmptyState>
+}
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

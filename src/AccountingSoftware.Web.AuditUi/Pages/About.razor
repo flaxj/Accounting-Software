@@ -1,0 +1,105 @@
+@page "/audit/about"
+@* In-app explanation of the audit process the Financial Audit area follows. *@
+
+<PageTitle>About this audit process - Financial Audit</PageTitle>
+<AuditStyles />
+<PageHeader Title="About this audit process" Subtitle="What a financial audit is, the four phases this application follows and how each of them is carried out here."
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Financial Audit", "/audit/engagements"), new Crumb("About this audit process") })">
+    <Actions><a class="btn btn-primary" href="/audit/engagements">Go to the engagements</a></Actions>
+</PageHeader>
+
+<section class="card au-section">
+    <div class="card-header"><strong>What a financial audit is</strong></div>
+    <p>A financial audit is an independent examination of an entity's financial statements. Its purpose is an opinion on whether the statements are presented fairly, in all material respects,
+        in accordance with the applicable financial reporting framework. The opinion gives <em>reasonable</em>, not absolute, assurance that the statements are free of material misstatement,
+        whether caused by fraud or by error.</p>
+    <p>The auditor does not prepare the statements; management does. The auditor plans the work around risk, gathers evidence, evaluates it and reports. Auditors who come across a suspected
+        contravention of law or regulation have a duty to report it to the regulator.</p>
+    <p class="muted small mb-0">Source: the structure of this area, the names of the phases and of the thirteen steps follow the article
+        <a href="https://en.wikipedia.org/wiki/Financial_audit" target="_blank" rel="noopener noreferrer">Financial audit</a> on Wikipedia
+        (https://en.wikipedia.org/wiki/Financial_audit), section "Stages of an audit". The explanations on this page are a summary in this application's own words.</p>
+</section>
+
+@foreach (var phase in Enum.GetValues<AuditPhase>())
+{
+    <section class="au-phase" aria-label="@AuditWorkflow.PhaseTitle(phase)">
+        <h2><span>@AuditWorkflow.PhaseTitle(phase)</span></h2>
+        <div class="au-pad">
+            <p>@Intro(phase)</p>
+            <ol class="au-list" start="@((int)AuditWorkflow.Steps.First(d => d.Phase == phase).Step)">
+                @foreach (var d in AuditWorkflow.Steps.Where(d => d.Phase == phase))
+                {
+                    <li><strong>@d.Title.</strong> @Explain(d.Step)</li>
+                }
+            </ol>
+        </div>
+    </section>
+}
+
+<div class="grid grid-2">
+    <section class="card au-section">
+        <div class="card-header"><strong>The risk model</strong></div>
+        <p>For every account area the auditor assesses <strong>inherent risk</strong> (how likely a misstatement is before any control) and <strong>control risk</strong> (how likely the client's
+            controls fail to prevent or detect it). Together with the <strong>accepted audit risk</strong> they give the <strong>planned detection risk</strong>:</p>
+        <p class="mono">planned detection risk = accepted audit risk / (inherent risk x control risk)</p>
+        <p class="mb-0">A low planned detection risk means that more evidence is needed: larger samples and more tests of details. <strong>Materiality</strong> is the amount above which a
+            misstatement would influence a reader of the statements; performance materiality, a lower amount, drives the sample sizes, and amounts below the clearly-trivial threshold are not accumulated.</p>
+    </section>
+    <section class="card au-section">
+        <div class="card-header"><strong>Evidence</strong></div>
+        <p>Every step has a working paper with notes, evidence items and a conclusion. Each evidence item names the method by which it was obtained:</p>
+        <ul class="au-list">
+            @foreach (var m in Enum.GetValues<EvidenceMethod>()) { <li>@L.Method(m)</li> }
+        </ul>
+        <p class="mb-0 mt-2">Automated procedures state their population, the items examined, the selection method and the seed, so that a reviewer can repeat them and obtain the same sample.</p>
+    </section>
+    <section class="card au-section">
+        <div class="card-header"><strong>Opinions</strong></div>
+        <dl class="au-kv">
+            <dt><Badge Kind="@L.Kind(OpinionType.Unqualified)" Text="@L.Opinion(OpinionType.Unqualified)" /></dt><dd>The statements are fairly presented; no material misstatement remains uncorrected.</dd>
+            <dt><Badge Kind="@L.Kind(OpinionType.Qualified)" Text="@L.Opinion(OpinionType.Qualified)" /></dt><dd>Fairly presented except for a misstatement that is material but not pervasive.</dd>
+            <dt><Badge Kind="@L.Kind(OpinionType.QualifiedScopeLimitation)" Text="@L.Opinion(OpinionType.QualifiedScopeLimitation)" /></dt><dd>Fairly presented except for the possible effects of a matter the auditor could not examine.</dd>
+            <dt><Badge Kind="@L.Kind(OpinionType.Adverse)" Text="@L.Opinion(OpinionType.Adverse)" /></dt><dd>The statements are not fairly presented: the misstatement is material and pervasive.</dd>
+            <dt><Badge Kind="@L.Kind(OpinionType.Disclaimer)" Text="@L.Opinion(OpinionType.Disclaimer)" /></dt><dd>No opinion: the limitation of scope is pervasive, or the auditor is not independent.</dd>
+        </dl>
+        <p class="mb-0 mt-2">The application recommends an opinion from the facts recorded. The auditor accepts it or overrides it with a written justification.</p>
+    </section>
+    <section class="card au-section">
+        <div class="card-header"><strong>Who does what</strong></div>
+        <ul class="au-list">
+            <li>Only members of the engagement team can change an engagement; everyone else reads it.</li>
+            <li>A step is <strong>prepared</strong> (completed) by one member and <strong>reviewed</strong> by another. The same holds for each procedure of the audit program.</li>
+            <li>A step is <strong>blocked</strong> until the steps it depends on are completed; the workspace says which ones.</li>
+            <li>Findings must be dealt with (explained, misstatement, control deficiency or dismissed) before the opinion is formed.</li>
+            <li>Only the <strong>lead auditor</strong> issues the report, after making the independence declaration. Issuing locks the engagement and stores a hash of the report so that later changes can be detected.</li>
+            <li>Everything that changes the engagement is written to its audit trail with user and time.</li>
+        </ul>
+    </section>
+</div>
+
+@code {
+    private static string Intro(AuditPhase phase) => phase switch
+    {
+        AuditPhase.PhaseI => "The auditor decides whether to take the engagement, gets to know the client and its risks, and designs the work: what to test, how much and when.",
+        AuditPhase.PhaseII => "The auditor tests whether the controls relied on actually operated, and tests the recording of transactions. The results determine how much work remains for the balances.",
+        AuditPhase.PhaseIII => "The auditor examines the balances at period end: first with analytical procedures that look for unexpected relationships, then with tests of details of the balances.",
+        _ => "The auditor brings the evidence together, evaluates the misstatements found against materiality, forms the opinion and issues the report.",
+    };
+
+    private static string Explain(AuditStepId step) => step switch
+    {
+        AuditStepId.AcceptClientAndPerformInitialPlanning => "Acceptance checklist, engagement letter, threats to independence with their safeguards, and the independence declaration of each member of the team.",
+        AuditStepId.UnderstandClientBusinessAndIndustry => "A questionnaire on the external environment, the reporting framework, the nature of the entity, its accounting policies, objectives and strategies, performance measurement and internal control.",
+        AuditStepId.AssessClientBusinessRisk => "A register of business risks, each with its likelihood, impact, the account areas it affects and the planned audit response.",
+        AuditStepId.SetMaterialityAndAssessAcceptedAuditRiskAndInherentRisk => "A materiality calculator on live figures of the book, the accepted audit risk, and the inherent risk of every account area.",
+        AuditStepId.UnderstandInternalControlAndAssessControlRisk => "Documentation of the controls and an evaluation of their design, then the control risk of every area. Control risk below maximum means that the auditor plans to rely on controls.",
+        AuditStepId.DevelopOverallAuditPlanAndAuditProgram => "The plan (scope, approach, timing, staffing) and the audit program: the procedures per area with their nature, timing and extent. The program can be edited.",
+        AuditStepId.PerformTestsOfControls => "Authorization of transactions, account reconciliations, segregation of duties and IT general controls. Deviation rates are compared with the tolerable rate; a failed control cannot be relied on. The step can be skipped by keeping control risk at maximum.",
+        AuditStepId.PerformSubstantiveTestsOfTransactions => "Posting, casting, recomputation, pricing accuracy against the approved price list, cutoff, duplicates, sequence completeness, vouching and tracing, on samples selected with a recorded seed.",
+        AuditStepId.AssessLikelihoodOfMisstatementInFinancialStatements => "From the results of Phase II the likelihood of misstatement is assessed per area. It can be overridden with a justification and sets the extent of the work in Phase III.",
+        AuditStepId.PerformAnalyticalProcedures => "Comparison with the prior period and the budget, common-size analysis, ratios and monthly trends. A fluctuation beyond its threshold is flagged and must be explained.",
+        AuditStepId.PerformTestsOfDetailsOfBalances => "Re-performance of bank reconciliations, external confirmations, aging and allowance, subsequent receipts, search for unrecorded liabilities, vendor statements, physical counts, depreciation, valuation, detail samples, year-end scrutiny and the roll-forward from an interim date.",
+        AuditStepId.AccumulateEvidenceAndFormOverallConclusion => "The summary of misstatements against materiality, limitations of scope, the checklists on subsequent events, going concern and management representations, the check that the evidence is sufficient, and the opinion.",
+        _ => "The report with the paragraphs its opinion requires is previewed, issued by the lead auditor and locked. The report, the management letter and the working-paper file can be downloaded.",
+    };
+}

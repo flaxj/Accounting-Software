@@ -1,0 +1,542 @@
+@page "/ledger/setup"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Book setup wizard</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Book setup wizard" Subtitle="Create a new book, or add accounts to the open one, from account templates with opening balances"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Book setup wizard") })" />
+
+@* This page works without an open book (it can create one), so it is not wrapped in RequireBook. *@
+<div class="stack">
+    <ol class="lg-steps" aria-label="Steps">
+        @for (int i = 1; i <= 4; i++)
+        {
+            <li class="@(i == _step ? "active" : i < _step ? "done" : null)" aria-current="@(i == _step ? "step" : null)">@i.ToString(CultureInfo.InvariantCulture). @StepName(i)</li>
+        }
+    </ol>
+    <FormError Message="@_error" />
+
+    @if (_step == 1)
+    {
+        <div class="card">
+            <h2 class="mt-0">What do you want to set up?</h2>
+            <div class="form lg-wide">
+                <fieldset>
+                    <legend>Target</legend>
+                    <div><label class="checkbox"><input type="radio" name="setup-mode" checked="@(_mode == "new")" @onchange="@(() => _mode = "new")" /> Create a new book</label></div>
+                    <div>
+                        <label class="checkbox"><input type="radio" name="setup-mode" checked="@(_mode == "add")" disabled="@(!CanAdd)" @onchange="@(() => _mode = "add")" />
+                            Add accounts to the open book@(Host.IsOpen ? $" ({Host.BookName})" : "")</label>
+                        @if (!CanAdd)
+                        {
+                            <span class="muted small"> - @(Host.IsOpen ? (Host.IsReadOnly ? "the book is read-only" : $"{User.RoleLabel} cannot change accounts") : "no book is open")</span>
+                        }
+                    </div>
+                </fieldset>
+                @if (_mode == "new")
+                {
+                    <EnterArea Class="form-grid" OnEnter="Next">
+                        <FormField Label="Book name" For="su-name" Required Error="@_nameError" Hint="Also the file name in the data directory."><input id="su-name" class="input" @bind="_name" maxlength="80" autocomplete="off" /></FormField>
+                        <FormField Label="Default currency" For="su-cur" Required>
+                            <select id="su-cur" class="input" @bind="_currency">
+                                @foreach (var c in Currencies)
+                                {
+                                    <option value="@c.Code">@c.Code - @c.Name</option>
+                                }
+                            </select>
+                        </FormField>
+                        <FormField Label="Company or owner name" For="su-company" Hint="Shown on reports and business documents (optional)."><input id="su-company" class="input" @bind="_company" maxlength="120" autocomplete="off" /></FormField>
+                        <FormField Label="Read-only after (days)" For="su-ro" Error="@_roError" Hint="Transactions older than this become read-only; 0 = never. Applied after the opening balances are posted.">
+                            <input id="su-ro" type="number" min="0" max="3650" step="1" class="input" @bind="_readOnlyDays" />
+                        </FormField>
+                    </EnterArea>
+                    <div class="form-row">
+                        <label class="checkbox"><input type="checkbox" @bind="_trading" /> Use trading accounts for multi-currency transactions</label>
+                        <label class="checkbox"><input type="checkbox" @bind="_splitAction" /> Use the split action field as transaction number</label>
+                        <label class="checkbox"><input type="checkbox" @bind="_overwrite" /> Replace an existing book of the same name</label>
+                    </div>
+                    <fieldset>
+                        <legend>Fiscal year end</legend>
+                        <div class="form-row">
+                            <FormField Label="Month" For="su-fym">
+                                <select id="su-fym" class="input" @bind="_fyMonth">
+                                    @for (int m = 1; m <= 12; m++)
+                                    {
+                                        <option value="@m">@CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(m)</option>
+                                    }
+                                </select>
+                            </FormField>
+                            <FormField Label="Day" For="su-fyd"><input id="su-fyd" type="number" min="1" max="31" step="1" class="input" style="width:5rem" @bind="_fyDay" /></FormField>
+                        </div>
+                    </fieldset>
+                    @if (Host.IsOpen)
+                    {
+                        <div class="alert alert-info" role="status"><Icon Name="info" /> <span>The open book (@Host.BookName) is saved and closed when the new book is created.</span></div>
+                    }
+                }
+                else
+                {
+                    <p class="muted mb-0">Accounts of the chosen templates that already exist in @Host.BookName are kept as they are; only missing accounts are created. The currency is @_bookCurrency.</p>
+                }
+            </div>
+        </div>
+    }
+    else if (_step == 2)
+    {
+        <div class="grid grid-2">
+            <div class="card">
+                <h2 class="mt-0">Choose account templates</h2>
+                <div class="lg-actions mb-2">
+                    <button type="button" class="btn btn-sm" @onclick="SelectDefaults">Defaults</button>
+                    <button type="button" class="btn btn-sm" @onclick="SelectAll">Select all</button>
+                    <button type="button" class="btn btn-sm" @onclick="() => _selected.Clear()">Clear</button>
+                    <span class="muted small">@_selected.Count.ToString(CultureInfo.InvariantCulture) selected</span>
+                </div>
+                <div role="group" aria-label="Account templates">
+                    @foreach (var t in _templates)
+                    {
+                        <div class="row" style="align-items:flex-start;gap:var(--sp-2);padding:3px 0">
+                            <input type="checkbox" id="@("tpl-" + t.Id)" checked="@_selected.Contains(t.Id)" @onchange="e => ToggleTemplate(t.Id, (bool)(e.Value ?? false))" />
+                            <div>
+                                <label for="@("tpl-" + t.Id)"><strong>@t.Title</strong></label>
+                                <span class="muted small"> - @t.AccountCount.ToString(CultureInfo.InvariantCulture) accounts</span>
+                                <button type="button" class="link small" @onclick="() => _previewId = t.Id" aria-label="@("Preview " + t.Title)">preview</button>
+                                @if (t.ShortDescription.Length > 0)
+                                {
+                                    <div class="muted small">@t.ShortDescription</div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+                <hr />
+                <p class="muted small">Your own templates (text format of the account-template files) can be added to the list:</p>
+                <FileUpload Accept=".txt,.template,.acct" Label="Add template file..." OnUpload="UploadTemplate" MaxSize="1048576" />
+            </div>
+            <div class="card">
+                <h2 class="mt-0">@(PreviewTemplate?.Title ?? "Template preview")</h2>
+                @if (PreviewTemplate is { } pt)
+                {
+                    <p class="muted">@(pt.LongDescription.Length > 0 ? pt.LongDescription : pt.ShortDescription)</p>
+                    <div class="table-wrap">
+                        <div class="table-scroll" style="max-height:420px;overflow-y:auto">
+                            <table class="table table-dense" aria-label="@("Accounts of " + pt.Title)">
+                                <thead><tr><th scope="col">Account</th><th scope="col">Type</th><th scope="col">Placeholder</th></tr></thead>
+                                <tbody>
+                                    @foreach (var (account, depth) in Flatten(pt))
+                                    {
+                                        <tr>
+                                            <td><span style="padding-left:@((depth * 16).ToString(CultureInfo.InvariantCulture))px" class="@(account.Placeholder ? "lg-placeholder" : null)">@account.Name</span></td>
+                                            <td>@LedgerMaps.TypeName(account.Type)</td>
+                                            <td>@(account.Placeholder ? "yes" : "")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <p class="muted">Choose "preview" next to a template to see its accounts.</p>
+                }
+            </div>
+        </div>
+    }
+    else if (_step == 3)
+    {
+        <div class="card">
+            <h2 class="mt-0">Review accounts and enter opening balances</h2>
+            <div class="form-row mb-2">
+                <FormField Label="Opening balances as of" For="su-odate" Hint="Posted against Equity:Opening Balances."><DateInput Id="su-odate" @bind-Value="_openingDate" /></FormField>
+                <span class="muted">@_nodes.Count(n => !n.Existing).ToString(CultureInfo.InvariantCulture) accounts will be created, @_nodes.Count(n => n.Existing).ToString(CultureInfo.InvariantCulture) already exist. Balances are entered as shown in a register (positive = the account's normal balance), in @CurrencyCode.</span>
+            </div>
+            <div class="table-wrap">
+                <div class="table-scroll" style="max-height:60vh;overflow-y:auto">
+                    <table class="table table-dense" aria-label="Accounts to create">
+                        <thead><tr><th scope="col">Account</th><th scope="col" style="width:9rem">Type</th><th scope="col" style="width:7rem">Placeholder</th><th scope="col" style="width:8rem">Status</th><th scope="col" class="num" style="width:11rem">Opening balance</th></tr></thead>
+                        <tbody>
+                            @foreach (var n in _nodes)
+                            {
+                                <tr @key="n.Path">
+                                    <td><span style="padding-left:@((n.Depth * 16).ToString(CultureInfo.InvariantCulture))px" class="@(n.Placeholder ? "lg-placeholder" : null)" title="@n.Path">@n.Name</span></td>
+                                    <td>@LedgerMaps.TypeName(n.Type)</td>
+                                    <td><input type="checkbox" checked="@n.Placeholder" disabled="@n.Existing" @onchange="e => SetPlaceholder(n, (bool)(e.Value ?? false))" aria-label="@("Placeholder: " + n.Path)" /></td>
+                                    <td>@if (n.Existing) {<Badge Text="Exists" Kind="neutral" />} else {<Badge Text="New" Kind="success" />}</td>
+                                    <td class="num">
+                                        @if (!n.Existing && n.Openable && !n.Placeholder)
+                                        {
+                                            <AmountInput @bind-Value="n.Opening" Fraction="_fraction" AriaLabel="@("Opening balance of " + n.Path)" ErrorChanged="@(e => _bad.Set(n.Path, e))" />
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="card">
+            <h2 class="mt-0">Summary</h2>
+            <dl class="kv">
+                <dt>Target</dt><dd>@(_mode == "new" ? $"New book \"{_name.Trim()}\" in {_currency}" : $"Open book {Host.BookName}")</dd>
+                @if (_mode == "new")
+                {
+                    <dt>Company</dt><dd>@(_company.Trim().Length > 0 ? _company.Trim() : "-")</dd>
+                    <dt>Options</dt><dd>@(_trading ? "trading accounts, " : "")@(_splitAction ? "split action as number, " : "")read-only after @_readOnlyDays.ToString(CultureInfo.InvariantCulture) days, fiscal year ends @CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(Math.Clamp(_fyMonth, 1, 12)) @_fyDay.ToString(CultureInfo.InvariantCulture)</dd>
+                }
+                <dt>Templates</dt><dd>@(_selected.Count == 0 ? "none (empty chart of accounts)" : string.Join(", ", _templates.Where(t => _selected.Contains(t.Id)).Select(t => t.Title)))</dd>
+                <dt>Accounts</dt><dd>@_nodes.Count(n => !n.Existing).ToString(CultureInfo.InvariantCulture) to create, @_nodes.Count(n => n.Existing).ToString(CultureInfo.InvariantCulture) existing</dd>
+                <dt>Opening balances</dt><dd>@Openings.Count.ToString(CultureInfo.InvariantCulture) accounts as of @Money.Date(_openingDate)</dd>
+            </dl>
+            @if (Openings.Count > 0)
+            {
+                <DataTable Items="Openings" PageSize="25" Caption="Opening balances" Key="n => n.Path">
+                    <Column TItem="NodeVm" Title="Account" Value="n => n.Path" />
+                    <Column TItem="NodeVm" Title="Type" Value="n => LedgerMaps.TypeName(n.Type)" />
+                    <Column TItem="NodeVm" Title="Opening balance" Numeric SortBy="n => n.Opening ?? Rational.Zero"><Template Context="n">@Money.Number(n.Opening ?? Rational.Zero, Money.Places(_fraction))</Template></Column>
+                </DataTable>
+            }
+            @if (_done)
+            {
+                <div class="alert alert-success mt-2" role="status"><Icon Name="check" /> <span>@_doneText <a href="/ledger/accounts">Open the chart of accounts</a></span></div>
+            }
+        </div>
+    }
+
+    <div class="lg-actions">
+        <button type="button" class="btn" disabled="@(_step == 1 || _done)" @onclick="Back">Back</button>
+        @if (_step < 4)
+        {
+            <button type="button" class="btn btn-primary" @onclick="Next">Next</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary" disabled="@_done" @onclick="Finish"><Icon Name="check" /> @(_mode == "new" ? "Create the book" : "Create the accounts")</button>
+        }
+        <a class="btn btn-ghost" href="@(Host.IsOpen ? "/ledger/accounts" : "/book")">Cancel</a>
+    </div>
+</div>
+
+@code {
+    private sealed record CurrencyOption(string Code, string Name);
+
+    private sealed class NodeVm
+    {
+        public string Path { get; init; } = "";
+        public string Name { get; init; } = "";
+        public int Depth { get; init; }
+        public AccountType Type { get; init; }
+        public bool Existing { get; init; }
+        public bool Openable { get; init; }
+        public bool Placeholder { get; set; }
+        public Rational? Opening { get; set; }
+    }
+
+    private static readonly Lazy<IReadOnlyList<CurrencyOption>> CurrencyList = new(() =>
+    {
+        var scratch = new Book();
+        return scratch.Read(b => b.Commodities.GetCommodities(Commodity.CurrencyNamespace)
+            .OrderBy(c => c.Mnemonic, StringComparer.Ordinal).Select(c => new CurrencyOption(c.Mnemonic, c.FullName)).ToList());
+    });
+
+    private static IReadOnlyList<CurrencyOption> Currencies => CurrencyList.Value;
+
+    private int _step = 1;
+    private string _mode = "new";
+    private bool _modeChosen;
+    private string? _error, _nameError, _roError;
+    private string _name = "", _currency = "USD", _company = "", _bookCurrency = "";
+    private int _readOnlyDays, _fyMonth = 12, _fyDay = 31;
+    private bool _trading, _splitAction, _overwrite;
+    private List<AccountTemplate> _templates = AccountTemplateService.List().ToList();
+    private readonly HashSet<string> _selected = AccountTemplateService.DefaultSelection().Select(t => t.Id).ToHashSet();
+    private string? _previewId;
+    private List<NodeVm> _nodes = new();
+    private int _fraction = 100;
+    private DateOnly? _openingDate;
+    private bool _done;
+    private string _doneText = "";
+    private readonly InvalidInputs _bad = new();
+    /// <summary>Accounts a failed run could not take back (normally 0: a failed run is undone).</summary>
+    private int _leftOver;
+    /// <summary>Read-only days of a new book whose account setup failed; set once the accounts are created.</summary>
+    private int? _deferredReadOnlyDays;
+
+    private bool CanAdd => Host.IsOpen && !Host.IsReadOnly && User.CanEditLedger;
+    private string CurrencyCode => _mode == "new" ? _currency : _bookCurrency;
+    private AccountTemplate? PreviewTemplate => _templates.FirstOrDefault(t => t.Id == _previewId);
+    private IReadOnlyList<NodeVm> Openings => _nodes.Where(n => !n.Existing && !n.Placeholder && n.Openable && n.Opening is { IsZero: false }).ToList();
+
+    private static string StepName(int step) => step switch { 1 => "Book", 2 => "Templates", 3 => "Accounts and opening balances", _ => "Finish" };
+
+    protected override void OnBookChanged()
+    {
+        _bookCurrency = ReadOr("", book => book.DefaultCurrency.Mnemonic);
+        if (!_modeChosen) { _modeChosen = true; _mode = CanAdd ? "add" : "new"; }
+        if (_mode == "add" && !CanAdd && !_done) { _mode = "new"; _step = 1; }
+        _openingDate ??= Host.IsOpen ? ReadOr<DateOnly?>(null, book => book.Clock.Today()) : SystemClock.Instance.Today();
+    }
+
+    private static IEnumerable<(TemplateAccount Account, int Depth)> Flatten(AccountTemplate template)
+    {
+        static IEnumerable<(TemplateAccount, int)> Walk(TemplateAccount a, int depth)
+        {
+            yield return (a, depth);
+            foreach (var c in a.Children)
+                foreach (var x in Walk(c, depth + 1)) yield return x;
+        }
+        return template.Roots.SelectMany(r => Walk(r, 0));
+    }
+
+    private void ToggleTemplate(string id, bool on) { if (on) _selected.Add(id); else _selected.Remove(id); }
+    private void SelectDefaults() { _selected.Clear(); foreach (var t in AccountTemplateService.DefaultSelection()) _selected.Add(t.Id); }
+    private void SelectAll() { _selected.Clear(); foreach (var t in _templates.Where(t => !t.ExcludeFromSelectAll)) _selected.Add(t.Id); }
+
+    private void UploadTemplate(UploadedFile file)
+    {
+        _error = null;
+        try
+        {
+            var parsed = AccountTemplateService.Parse(file.Text);
+            if (parsed.Count == 0) { _error = $"{file.Name} contains no account template."; return; }
+            foreach (var t in parsed)
+            {
+                _templates.RemoveAll(x => x.Id == t.Id);
+                _templates.Add(t);
+                _selected.Add(t.Id);
+                _previewId = t.Id;
+            }
+            Toasts.Success($"{parsed.Count.ToString(CultureInfo.InvariantCulture)} template(s) added from {file.Name}.");
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex) || ex is FormatException or ArgumentException)
+        {
+            _error = $"{file.Name} could not be read as an account template: {Errors.Friendly(ex)}";
+        }
+    }
+
+    private void SetPlaceholder(NodeVm n, bool value)
+    {
+        n.Placeholder = value;
+        if (value) { n.Opening = null; _bad.Set(n.Path, null); }       // its amount box is gone
+    }
+
+    private void Back()
+    {
+        _error = null;
+        if (_step == 3) _bad.Clear();                                  // the amount boxes are removed with the step
+        if (_step > 1) _step--;
+    }
+
+    private void Next()
+    {
+        _error = null;
+        if (_step == 1)
+        {
+            if (_mode == "new")
+            {
+                _nameError = string.IsNullOrWhiteSpace(_name) ? "Enter a name for the book." : null;
+                _roError = _readOnlyDays is < 0 or > 3650 ? "Enter a number of days from 0 to 3650." : null;
+                if (_nameError is not null || _roError is not null) return;
+                _fyMonth = Math.Clamp(_fyMonth, 1, 12);
+                _fyDay = Math.Clamp(_fyDay, 1, _fyMonth == 2 ? 29 : DateTime.DaysInMonth(2001, _fyMonth));
+                if (!_overwrite && Host.ListBooks().Any(b => string.Equals(b.Name, BookHost.ToFileName(_name), StringComparison.OrdinalIgnoreCase)))
+                {
+                    _nameError = "A book with this name already exists. Choose another name or tick \"Replace an existing book\".";
+                    return;
+                }
+            }
+            else if (!CanAdd) { _error = "No book is open for editing."; return; }
+            _step = 2;
+        }
+        else if (_step == 2)
+        {
+            if (BuildPlan()) _step = 3;
+        }
+        else if (_step == 3)
+        {
+            if (_bad.Any) { _error = InvalidInputs.Message; return; }
+            if (OpeningDateProblem() is { } problem) { _error = problem; return; }
+            _bad.Clear();
+            _step = 4;
+        }
+    }
+
+    /// <summary>
+    /// Why the opening balances cannot be posted at the chosen date, or null. Checked before anything is created:
+    /// the engine posts them as ordinary transactions, which the read-only threshold and the period lock refuse.
+    /// (A new book gets its read-only days only after the opening balances, so it has no such limit.)
+    /// </summary>
+    private string? OpeningDateProblem()
+    {
+        if (Openings.Count == 0) return null;
+        if (_openingDate is not { } date) return "Enter the date of the opening balances.";
+        if (_mode != "add" || !Host.IsOpen) return null;
+        return ReadOr<string?>(null, book =>
+            book.AutoReadOnlyThreshold() is { } threshold && date < threshold
+                ? $"Opening balances cannot be dated {Money.Date(date)}: in this book transactions before {Money.Date(threshold)} are read-only (read-only after {book.AutoReadOnlyDays.ToString(CultureInfo.InvariantCulture)} days). Choose a later date, or change the option under Book first."
+            : PeriodLock.IsLocked(book, date)
+                ? $"Opening balances cannot be dated {Money.Date(date)}: the accounting period is closed through {Money.Date(PeriodLock.GetLockDate(book))}. Choose a later date."
+            : null);
+    }
+
+    private List<AccountTemplate> SelectedTemplates() => _templates.Where(t => _selected.Contains(t.Id)).ToList();
+
+    private static List<NodeVm> ToNodes(HierarchyPlan plan)
+    {
+        var list = new List<NodeVm>();
+        void Walk(HierarchyNode n, int depth)
+        {
+            bool existing = n.Disposition == AccountDisposition.UseExisting;
+            bool openable = !existing && n.Type is not (AccountType.Equity or AccountType.Trading) && plan.Currency.IsCurrency;
+            list.Add(new NodeVm { Path = n.FullPath, Name = n.Name, Depth = depth, Type = n.Type, Existing = existing, Openable = openable, Placeholder = n.Placeholder });
+            foreach (var c in n.Children) Walk(c, depth + 1);
+        }
+        foreach (var root in plan.Roots) Walk(root, 0);
+        return list;
+    }
+
+    /// <summary>Merges the chosen templates with the target book (a scratch book for a new one) into the review list.</summary>
+    private bool BuildPlan()
+    {
+        var templates = SelectedTemplates();
+        try
+        {
+            List<NodeVm> nodes;
+            if (_mode == "new")
+            {
+                var scratch = new Book(null, _currency);
+                nodes = scratch.Read(b => { _fraction = b.DefaultCurrency.Fraction; return ToNodes(AccountTemplateService.Merge(b, templates)); });
+            }
+            else
+            {
+                nodes = Read(book => { _fraction = book.DefaultCurrency.Fraction; return ToNodes(AccountTemplateService.Merge(book, templates)); });
+            }
+            // keep what the user already entered when coming back to this step
+            var previous = _nodes.ToDictionary(n => n.Path);
+            foreach (var n in nodes)
+                if (!n.Existing && previous.TryGetValue(n.Path, out var old)) { n.Placeholder = old.Placeholder; n.Opening = n.Placeholder ? null : old.Opening; }
+            _nodes = nodes;
+            return true;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _error = Errors.Friendly(ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Creates the accounts and posts the opening balances. The engine creates every account before it posts, so a
+    /// failing opening transaction would leave the accounts behind without their balances (and the wizard cannot
+    /// enter balances for existing accounts): a failed run is therefore undone here.
+    /// </summary>
+    private HierarchyResult Apply(Book book)
+    {
+        var before = book.Accounts.Select(a => a.Id).ToHashSet();
+        _leftOver = 0;
+        try
+        {
+            var plan = AccountTemplateService.Merge(book, SelectedTemplates());
+            foreach (var vm in _nodes)
+            {
+                var node = plan.Find(vm.Path);
+                if (node is null || node.Disposition == AccountDisposition.UseExisting) continue;
+                if (node.Placeholder != vm.Placeholder) node.Placeholder = vm.Placeholder;
+                if (!vm.Placeholder && vm.Opening is { IsZero: false } opening && node.CanHaveOpeningBalance) node.OpeningBalance = opening;
+            }
+            return AccountTemplateService.Apply(plan, _openingDate);
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            try
+            {
+                // the top-most new accounts; deleting one removes its new sub-accounts and the opening transactions posted so far
+                var created = book.Accounts.Where(a => !before.Contains(a.Id) && (a.Parent is not { IsRoot: false } p || before.Contains(p.Id))).ToList();
+                foreach (var a in created)
+                    if (!a.IsDeleted) book.DeleteAccount(a, new AccountDeletion { DeleteWholeTransactions = true, OverrideReadOnly = true });
+            }
+            catch (Exception undo) when (Errors.IsExpected(undo)) { /* reported through _leftOver */ }
+            _leftOver = book.Accounts.Count(a => !before.Contains(a.Id));
+            throw;
+        }
+    }
+
+    private string FailureNote() => _leftOver == 0
+        ? "Nothing was added. Correct the problem (Back) and try again."
+        : $"{_leftOver.ToString(CultureInfo.InvariantCulture)} accounts were added before the error and could not be taken back; check the chart of accounts and enter missing opening balances in the registers.";
+
+    private void Finish()
+    {
+        _error = null;
+        if (_bad.Any) { _error = InvalidInputs.Message; return; }
+        if (OpeningDateProblem() is { } problem) { _error = problem; return; }
+        if (_mode == "new")
+        {
+            int readOnlyDays = Math.Clamp(_readOnlyDays, 0, 3650);
+            try
+            {
+                // created without the read-only threshold: opening balances are usually dated before it (start of the
+                // year) and the engine posts them as ordinary transactions. The option is set right after them.
+                Host.NewBook(new NewBookRequest
+                {
+                    Name = _name.Trim(), Currency = _currency, CompanyName = _company.Trim(), UseTradingAccounts = _trading,
+                    AutoReadOnlyDays = 0, Overwrite = _overwrite,
+                }, User.Name);
+            }
+            catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); return; }
+
+            try
+            {
+                var result = User.Execute(book =>
+                {
+                    // options first: the opening transactions are then already written under the final settings
+                    if (_splitAction) book.UseSplitActionForNum = true;
+                    AccountingPeriods.SetFiscalYearEnd(book, new FiscalYearEnd(_fyMonth, _fyDay));
+                    var counts = Counts(Apply(book));
+                    if (readOnlyDays > 0) book.AutoReadOnlyDays = readOnlyDays;
+                    return counts;
+                });
+                Host.Save(User.Name);
+                _doneText = $"The book \"{Host.BookName}\" was created with {result.Created.ToString(CultureInfo.InvariantCulture)} accounts and {result.Openings.ToString(CultureInfo.InvariantCulture)} opening balances.";
+            }
+            catch (Exception ex) when (Errors.IsExpected(ex))
+            {
+                _error = $"The book \"{Host.BookName}\" was created, but its accounts could not be set up: {Errors.Friendly(ex)} {FailureNote()}";
+                _mode = "add";                                         // the book exists now: the next attempt adds to it
+                _deferredReadOnlyDays = readOnlyDays > 0 ? readOnlyDays : null;
+                return;
+            }
+        }
+        else
+        {
+            if (!CanAdd) { _error = "No book is open for editing."; return; }
+            try
+            {
+                int? deferred = _deferredReadOnlyDays;
+                var result = User.Execute(book =>
+                {
+                    var counts = Counts(Apply(book));
+                    if (deferred is { } days && book.AutoReadOnlyDays == 0) book.AutoReadOnlyDays = days;
+                    return counts;
+                });
+                _deferredReadOnlyDays = null;
+                if (deferred is not null)                              // the retry of a new book: save it as the first attempt would have
+                {
+                    try { Host.Save(User.Name); }
+                    catch (Exception ex) when (Errors.IsExpected(ex)) { Toasts.Warning("The accounts were added, but the book could not be saved: " + Errors.Friendly(ex)); }
+                }
+                _doneText = $"{result.Created.ToString(CultureInfo.InvariantCulture)} accounts and {result.Openings.ToString(CultureInfo.InvariantCulture)} opening balances were added to {Host.BookName}.";
+            }
+            catch (Exception ex) when (Errors.IsExpected(ex)) { _error = $"{Errors.Friendly(ex)} {FailureNote()}"; return; }
+        }
+        _done = true;
+        Toasts.Success(_doneText);
+    }
+
+    private static (int Created, int Openings) Counts(HierarchyResult result) => (result.CreatedAccounts.Count, result.OpeningTransactions.Count);
+}

@@ -1,0 +1,159 @@
+@page "/insights/reports/tax-setup"
+@inherits BookComponentBase
+
+<PageTitle>Tax setup</PageTitle>
+<PageHeader Title="Tax setup" Subtitle="The tax entity of the book and the tax code of each account, as used by the tax schedule report and the TXF export."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Tax reports", Ui.Reports + "/tax"), new Crumb("Tax setup") })">
+    <Actions><a class="btn" href="@(Ui.Reports + "/tax")"><Icon Name="report" /> Tax reports</a></Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack-lg">
+        <FormError Message="@Error" />
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only." : "Your role cannot change the tax setup.")</span></div>
+        }
+
+        <form class="form card" @onsubmit="SaveEntity" @onsubmit:preventDefault novalidate>
+            <h2>Tax entity</h2>
+            <div class="form-row">
+                <FormField Label="Name on the tax return" For="tax-name">
+                    <input id="tax-name" class="input" @bind="_taxName" maxlength="120" disabled="@(!CanEdit)" />
+                </FormField>
+                <FormField Label="Entity type" For="tax-entity" Hint="Decides which tax codes the accounts can use.">
+                    <select id="tax-entity" class="input input-select" @bind="_entityType" disabled="@(!CanEdit)">
+                        <option value="">(not specified: individual)</option>
+                        @foreach (var kv in TaxCodeTable.EntityTypes)
+                        {
+                            <option value="@kv.Key">@kv.Key - @kv.Value</option>
+                        }
+                    </select>
+                </FormField>
+                <button type="submit" class="btn btn-primary" disabled="@(!CanEdit)">Save tax entity</button>
+            </div>
+        </form>
+
+        <section class="card card-flush" aria-labelledby="tax-accounts-heading">
+            <div class="card-header">
+                <h2 id="tax-accounts-heading">Accounts</h2>
+                <label class="checkbox"><input type="checkbox" @bind="_onlyTax" /> Only tax-related accounts</label>
+            </div>
+            <DataTable TItem="Row" Items="Shown" PageSize="50" Caption="Tax information of the accounts" SearchText="@(a => a.Name + " " + a.Code + " " + a.Described)" Key="@(a => a.Id)"
+                       SearchPlaceholder="Filter accounts..." OnRowClick="Open" EmptyText="No account matches.">
+                <Column TItem="Row" Title="Account" Value="@(a => a.Name)" />
+                <Column TItem="Row" Title="Type" Value="@(a => a.Type.ToString())" />
+                <Column TItem="Row" Title="Tax-related" Value="@(a => a.TaxRelated ? "Yes" : "No")">
+                    <Template Context="a">@if (a.TaxRelated) { <Badge Kind="success" Text="Yes" /> } else { <span class="muted">No</span> }</Template>
+                </Column>
+                <Column TItem="Row" Title="Tax code" Value="@(a => a.Code)" />
+                <Column TItem="Row" Title="Form and line" Value="@(a => a.Described)" />
+                <Column TItem="Row" Title="Copy" Value="@(a => a.Copy)" Numeric />
+                <Column TItem="Row" Title="Edit" Sortable="false" Align="right">
+                    <Template Context="a"><button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => Open(a)" @onclick:stopPropagation aria-label="@("Edit tax information of " + a.Name)">Edit</button></Template>
+                </Column>
+            </DataTable>
+        </section>
+    </div>
+
+    <Modal Visible="@(_edit is not null)" Title="@("Tax information: " + _edit?.Name)" OnClose="() => _edit = null">
+        <ChildContent>
+            <form class="form" @onsubmit="SaveAccount" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_editError" />
+                <label class="checkbox"><input type="checkbox" @bind="_editRelated" /> Tax-related account</label>
+                <FormField Label="Tax code" For="tax-code" Hint="@(_codes.Count == 0 ? "No tax codes exist for this account type and entity type." : "Codes of the " + _editGroup + " group.")">
+                    <select id="tax-code" class="input input-select" @bind="_editCode">
+                        <option value="">(none)</option>
+                        @foreach (var c in _codes)
+                        {
+                            <option value="@c.Code">@c.Code - @c.Form: @c.Description</option>
+                        }
+                    </select>
+                </FormField>
+                <div class="form-grid">
+                    <FormField Label="Payer name" For="tax-payer">
+                        <select id="tax-payer" class="input input-select" @bind="_editPayer">
+                            <option value="">(default of the tax code)</option>
+                            <option value="None">No payer</option>
+                            <option value="Current">This account's name</option>
+                            <option value="Parent">The parent account's name</option>
+                        </select>
+                    </FormField>
+                    <FormField Label="Form copy number" For="tax-copy" Error="@_copyError">
+                        <input id="tax-copy" class="input" type="number" min="1" max="99" step="1" @bind="_editCopy" />
+                    </FormField>
+                </div>
+                <button type="submit" class="sr-only" tabindex="-1">Save</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _edit = null">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveAccount">Save</button>
+        </Footer>
+    </Modal>
+</RequireBook>
+
+@code {
+    private sealed record Row(Guid Id, string Name, AccountType Type, bool TaxRelated, string Code, string Described, string Payer, int Copy);
+    private sealed record CodeItem(string Code, string Form, string Description);
+
+    private List<Row> _rows = new();
+    private string _taxName = "", _entityType = "";
+    private bool _onlyTax, _entityLoaded;
+    private readonly BookIdentity _loadedFrom = new();      // the book the tax entity form was filled from
+
+    private Row? _edit;
+    private bool _editRelated;
+    private string _editCode = "", _editPayer = "", _editGroup = "";
+    private int _editCopy = 1;
+    private string? _editError, _copyError;
+    private List<CodeItem> _codes = new();
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private IReadOnlyList<Row> Shown => _onlyTax ? _rows.Where(r => r.TaxRelated || r.Code.Length > 0).ToList() : _rows;
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr(new List<Row>(), book => Balances.TreeOrder(book).Where(a => !a.IsRoot)
+            .Select(a => new Row(a.Id, a.FullName, a.Type, a.TaxRelated, TaxInfo.GetCode(a), TaxInfo.Describe(a),
+                TaxInfo.GetPayerNameSource(a)?.ToString() ?? "", TaxInfo.GetCopyNumber(a))).ToList());
+        if (!Host.IsOpen) { _entityLoaded = false; _edit = null; return; }
+        // keep what the user is typing, unless another book was opened meanwhile (one Changed, IsOpen stays true)
+        if (_entityLoaded && _loadedFrom.IsCurrent(Host)) return;
+        if (_entityLoaded) _edit = null;            // the account dialog belonged to the previous book
+        _entityLoaded = true;
+        _loadedFrom.Remember(Host);
+        (_taxName, _entityType) = Read(book => (TaxInfo.GetTaxName(book), TaxInfo.GetEntityType(book)));
+    }
+
+    private void SaveEntity()
+    {
+        if (!CanEdit) return;
+        Try(book => { TaxInfo.SetTaxName(book, _taxName.Trim()); TaxInfo.SetEntityType(book, _entityType); book.MarkDirty(); }, "Tax entity saved.");
+    }
+
+    private void Open(Row row)
+    {
+        if (!CanEdit) return;
+        _edit = row;
+        _editRelated = row.TaxRelated;
+        _editCode = row.Code;
+        _editPayer = row.Payer;
+        _editCopy = row.Copy;
+        _editError = _copyError = null;
+        var group = TaxCodeTable.GroupOf(row.Type);
+        _editGroup = Ui.Humanize(group.ToString()).ToLowerInvariant();
+        _codes = TaxCodeTable.Default.For(ReadOr("", TaxInfo.GetEntityType), group).Select(c => new CodeItem(c.Code, c.Form, c.Description)).ToList();
+        if (row.Code.Length > 0 && _codes.All(c => c.Code != row.Code)) _codes.Insert(0, new CodeItem(row.Code, "unknown", "code of another entity type"));
+    }
+
+    private void SaveAccount()
+    {
+        if (_edit is not { } row) return;
+        _copyError = _editCopy < 1 || _editCopy > 99 ? "Enter a copy number from 1 to 99." : null;
+        if (_copyError is not null) return;
+        PayerNameSource? payer = Enum.TryParse<PayerNameSource>(_editPayer, out var p) ? p : null;
+        if (Try(book => { TaxInfo.Set(book.GetAccount(row.Id), _editRelated, _editCode, payer, _editCopy); book.MarkDirty(); }, "Tax information saved.")) _edit = null;
+        else _editError = Error;
+    }
+}

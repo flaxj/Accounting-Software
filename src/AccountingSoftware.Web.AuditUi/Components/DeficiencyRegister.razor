@@ -1,0 +1,56 @@
+@* Register of control deficiencies (they go into the management letter): list and add. *@
+<DataTable TItem="ControlDeficiency" Items="Ctx.E.ControlDeficiencies" PageSize="25" Caption="Control deficiencies" Key="d => d.Id" EmptyText="No control deficiencies recorded.">
+    <Toolbar>
+        @if (Ctx.CanEdit) { <button type="button" class="btn btn-sm btn-primary" @onclick="New"><Icon Name="plus" /> Add control deficiency</button> }
+    </Toolbar>
+    <ChildContent>
+        <Column TItem="ControlDeficiency" Title="Area" Value="@(d => d.Area == AccountArea.None ? "Entity level" : L.Area(d.Area))" />
+        <Column TItem="ControlDeficiency" Title="Deficiency" Value="d => d.Description" />
+        <Column TItem="ControlDeficiency" Title="Implication" Value="d => d.Implication" />
+        <Column TItem="ControlDeficiency" Title="Recommendation" Value="d => d.Recommendation" />
+        <Column TItem="ControlDeficiency" Title="Severity" SortBy="d => (int)d.Severity"><Template Context="d"><Badge Kind="@L.Kind(d.Severity)" Text="@L.Of(d.Severity)" /></Template></Column>
+        <Column TItem="ControlDeficiency" Title="Source" Value="@(d => d.SourceTest is { } t ? L.Test(t) : "Auditor")" />
+    </ChildContent>
+</DataTable>
+<p class="muted small mt-2">Deficiencies are reported to management in the management letter, which is downloadable from the report page.</p>
+
+<Modal Visible="@(_d is not null)" Title="Add control deficiency" Size="lg" OnClose="() => _d = null" CloseOnBackdrop="false">
+    <ChildContent>
+        @if (_d is { } d)
+        {
+            <FormError Message="@_dlgError" />
+            <form id="dr-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+                <div class="form-grid">
+                    <FormField Label="Area" For="dr-area"><select id="dr-area" class="input input-select" @bind="d.Area"><option value="@AccountArea.None">Entity level</option>@foreach (var a in Enum.GetValues<AccountArea>().Where(a => a != AccountArea.None)) { <option value="@a">@L.Area(a)</option> }</select></FormField>
+                    <FormField Label="Severity" For="dr-sev"><select id="dr-sev" class="input input-select" @bind="d.Severity">@foreach (var x in Enum.GetValues<FindingSeverity>().Where(x => x != FindingSeverity.Info)) { <option value="@x">@L.Of(x)</option> }</select></FormField>
+                </div>
+                <FormField Label="Deficiency" For="dr-desc" Required Error="@_descError"><textarea id="dr-desc" class="input" rows="2" @bind="d.Description"></textarea></FormField>
+                <FormField Label="Implication" For="dr-imp"><textarea id="dr-imp" class="input" rows="2" @bind="d.Implication"></textarea></FormField>
+                <FormField Label="Recommendation" For="dr-rec"><textarea id="dr-rec" class="input" rows="2" @bind="d.Recommendation"></textarea></FormField>
+            </form>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _d = null">Cancel</button>
+        <button type="submit" form="dr-form" class="btn btn-primary">Add</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    private ControlDeficiency? _d;
+    private string? _dlgError, _descError;
+
+    private void New() { _d = new ControlDeficiency(); _dlgError = _descError = null; }
+
+    private void Save()
+    {
+        if (_d is not { } d) return;
+        _descError = string.IsNullOrWhiteSpace(d.Description) ? "Describe the deficiency." : null;
+        if (_descError is not null) return;
+        var item = new ControlDeficiency { Area = d.Area, Severity = d.Severity, Description = d.Description.Trim(), Implication = d.Implication.Trim(), Recommendation = d.Recommendation.Trim() };
+        bool ok = Ctx.Act((a, e) => a.AddControlDeficiency(e, item), "Control deficiency added.");
+        _dlgError = ok ? null : Ctx.Error;
+        if (ok) _d = null;
+    }
+}

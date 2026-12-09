@@ -1,0 +1,134 @@
+@* ReportView with paging: a report section with more rows than the page size (general ledger, transaction
+   report) is shown one page at a time so thousands of rows never reach the browser at once. "All rows" turns the
+   paging off, for printing. Exports always contain the whole report. *@
+@if (Result is not null)
+{
+    @if (_large.Count > 0)
+    {
+        <div class="table-toolbar no-print" role="group" aria-label="Report paging">
+            @foreach (var s in _large)
+            {
+                int pages = PageCount(s), page = PageOf(s);
+                <span class="row">
+                    <span class="muted">@(string.IsNullOrEmpty(s.Title) ? Ui.Humanize(s.Id) : s.Title): @s.Rows.Count.ToString("#,0", CultureInfo.InvariantCulture) rows</span>
+                    @if (!_all)
+                    {
+                        <button type="button" class="btn btn-sm" disabled="@(page == 0)" @onclick="() => Go(s, 0)" aria-label="First page">First</button>
+                        <button type="button" class="btn btn-sm" disabled="@(page == 0)" @onclick="() => Go(s, page - 1)" aria-label="Previous page">Previous</button>
+                        <span>Page @(page + 1) of @pages</span>
+                        <button type="button" class="btn btn-sm" disabled="@(page >= pages - 1)" @onclick="() => Go(s, page + 1)" aria-label="Next page">Next</button>
+                        <button type="button" class="btn btn-sm" disabled="@(page >= pages - 1)" @onclick="() => Go(s, pages - 1)" aria-label="Last page">Last</button>
+                    }
+                </span>
+            }
+            <span class="spacer"></span>
+            <label class="pager-size">Rows per page
+                <select class="input input-select" value="@PageSize" @onchange="SetSize" disabled="@_all">
+                    @foreach (int n in new[] { 100, 250, 500, 1000 })
+                    {
+                        <option value="@n" selected="@(n == PageSize)">@n</option>
+                    }
+                </select>
+            </label>
+            <label class="checkbox" title="Show every row, for example before printing"><input type="checkbox" checked="@_all" @onchange="e => { _all = e.Value is true; Build(); }" /> All rows</label>
+        </div>
+    }
+    @if (!_all && _large.Count > 0)
+    {
+        @* the paging toolbar is not printed: say on paper that the rows are a part of the report *@
+        <div class="print-only">
+            @foreach (var s in _large)
+            {
+                int first = PageOf(s) * PageSize + 1, last = Math.Min(s.Rows.Count, first + PageSize - 1);
+                <p><strong>Incomplete print:</strong> @(string.IsNullOrEmpty(s.Title) ? Ui.Humanize(s.Id) : s.Title) shows rows @first.ToString("#,0", CultureInfo.InvariantCulture) to @last.ToString("#,0", CultureInfo.InvariantCulture) of @s.Rows.Count.ToString("#,0", CultureInfo.InvariantCulture). Use the Print button of the report or tick "All rows" to print everything.</p>
+            }
+        </div>
+    }
+    <ReportView Result="_view" OnLink="OnLink" ShowOptions="ShowOptions" />
+}
+
+@code {
+    [Parameter, EditorRequired] public ReportResult? Result { get; set; }
+    [Parameter] public EventCallback<Guid> OnLink { get; set; }
+    [Parameter] public bool ShowOptions { get; set; }
+    [Parameter] public int PageSize { get; set; } = 250;
+    /// <summary>Change this value to send the reader back to page 1 (the options changed). A new result alone
+    /// (the book changed or was saved) keeps the current page, clamped to the new number of pages.</summary>
+    [Parameter] public int ResetKey { get; set; }
+
+    private ReportResult? _source, _view;
+    private readonly List<ReportSection> _large = new();
+    private readonly Dictionary<string, int> _pages = new();
+    private bool _all;
+    private int _resetKey;
+    private string? _reportId;
+
+    protected override void OnParametersSet()
+    {
+        bool reset = _resetKey != ResetKey || _reportId != Result?.ReportId;
+        if (ReferenceEquals(_source, Result) && !reset) return;
+        _source = Result;
+        _resetKey = ResetKey;
+        _reportId = Result?.ReportId;
+        if (reset) _pages.Clear();
+        Build();
+    }
+
+    /// <summary>Turns the paging off (as the "All rows" box does), for printing the whole report.</summary>
+    public void ShowAllRows()
+    {
+        if (_all || _large.Count == 0) return;
+        _all = true;
+        Build();
+        StateHasChanged();
+    }
+
+    private int PageCount(ReportSection s) => Math.Max(1, (s.Rows.Count + PageSize - 1) / PageSize);
+    private int PageOf(ReportSection s) => Math.Min(_pages.GetValueOrDefault(s.Id), PageCount(s) - 1);
+
+    private void Go(ReportSection s, int page) { _pages[s.Id] = Math.Clamp(page, 0, PageCount(s) - 1); Build(); }
+
+    private void SetSize(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int n) && n > 0) PageSize = n;
+        _pages.Clear();
+        Build();
+    }
+
+    private void Build()
+    {
+        _large.Clear();
+        if (Result is null) { _view = null; return; }
+        Collect(Result.Sections);
+        if (_large.Count == 0) { _view = Result; return; }
+        var view = new ReportResult
+        {
+            ReportId = Result.ReportId, GeneratedAt = Result.GeneratedAt, Title = Result.Title, Subtitle = Result.Subtitle,
+            Currency = Result.Currency, Header = Result.Header, Data = Result.Data, OptionSummary = Result.OptionSummary,
+        };
+        view.Notices.AddRange(Result.Notices);
+        view.Sections.AddRange(Result.Sections.Select(Slice));
+        _view = view;
+    }
+
+    private void Collect(IEnumerable<ReportSection> sections)
+    {
+        foreach (var s in sections)
+        {
+            if (s.Rows.Count > PageSize) _large.Add(s);
+            Collect(s.Children);
+        }
+    }
+
+    private ReportSection Slice(ReportSection s)
+    {
+        bool cut = !_all && s.Rows.Count > PageSize;
+        if (!cut && s.Children.Count == 0) return s;
+        var copy = new ReportSection { Id = s.Id, Title = s.Title, Chart = s.Chart, LayoutColumns = s.LayoutColumns, ColumnSpan = s.ColumnSpan };
+        copy.Columns.AddRange(s.Columns);
+        copy.Text.AddRange(s.Text);
+        copy.Rows.AddRange(cut ? s.Rows.Skip(PageOf(s) * PageSize).Take(PageSize) : s.Rows);
+        copy.Children.AddRange(s.Children.Select(Slice));
+        return copy;
+    }
+}

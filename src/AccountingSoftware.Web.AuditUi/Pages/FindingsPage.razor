@@ -1,0 +1,23 @@
+@page "/audit/findings"
+@page "/audit/engagements/{Id:guid}/findings"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="findings" OnSelect="@((Guid id) => SelectEngagement(id, "findings"))"
+                 Title="Findings register" Subtitle="Every exception raised by the procedures, with the underlying transaction or document and the auditor's disposition.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            var e = c.E;
+            var real = e.Findings.Where(f => f.Severity != FindingSeverity.Info).ToList();
+            <div class="grid grid-4 au-section">
+                <div class="tile"><div class="tile-label">Findings</div><div class="tile-value">@e.Findings.Count</div><div class="tile-note">@(e.Findings.Count - real.Count) informational</div></div>
+                <div class="tile"><div class="tile-label">Awaiting disposition</div><div class="tile-value">@real.Count(f => f.Disposition == FindingDisposition.Open)</div><div class="tile-note">must be resolved before the opinion</div></div>
+                <div class="tile"><div class="tile-label">Misstatements</div><div class="tile-value">@real.Count(f => f.Disposition == FindingDisposition.Misstatement)</div><div class="tile-note">carried to the <a href="@c.Href("misstatements")">summary of misstatements</a></div></div>
+                <div class="tile"><div class="tile-label">Control deficiencies</div><div class="tile-value">@real.Count(f => f.Disposition == FindingDisposition.ControlDeficiency)</div><div class="tile-note">reported in the management letter</div></div>
+            </div>
+            <section class="card card-flush au-section">
+                <FindingsPanel Items="e.Findings" Caption="Findings register" EmptyText="No findings yet. Findings are raised when the procedures of Phase II and Phase III are run." />
+            </section>
+        }
+    </ChildContent>
+</EngagementShell>

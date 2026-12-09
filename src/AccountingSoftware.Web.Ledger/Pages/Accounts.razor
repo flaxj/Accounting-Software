@@ -1,0 +1,1056 @@
+@page "/ledger/accounts"
+@inherits BookComponentBase
+
+<PageTitle>Chart of accounts</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Chart of accounts" Subtitle="@_subtitle"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Chart of accounts") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="() => OpenNew(null)"><Icon Name="plus" /> New account</button>
+        <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="() => OpenRenumber(null)">Renumber codes...</button>
+        <button type="button" class="btn" disabled="@(!CanEdit || _duplicates == 0)" title="@(_duplicates == 0 ? "No sibling accounts share a name" : "Merge sibling accounts that share a name")" @onclick="OpenMergeDuplicates">Merge duplicates@(_duplicates > 0 ? $" ({_duplicates.ToString(CultureInfo.InvariantCulture)})" : "")</button>
+        <DownloadButton Label="Export CSV" FileName="chart-of-accounts.csv" Text="BuildCsv" />
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        <div class="grid grid-auto">
+            @foreach (var g in _groups)
+            {
+                <div class="tile"><div class="tile-label">@g.Label</div><div class="tile-value"><MoneyText Value="g.Total" Commodity="_default" /></div><div class="tile-note">@g.Note</div></div>
+            }
+        </div>
+
+        <div class="table-wrap">
+            <div class="table-toolbar no-print">
+                <label class="table-search"><Icon Name="search" /><input class="input" type="search" placeholder="Filter by name, code or description" @bind="_filter" @bind:event="oninput" @bind:after="ResetPage" aria-label="Filter accounts" /></label>
+                <label class="checkbox"><input type="checkbox" @bind="_showHidden" @bind:after="ResetPage" /> Show hidden</label>
+                <label class="checkbox"><input type="checkbox" @bind="_showPlaceholders" @bind:after="ResetPage" /> Show placeholders</label>
+                <label class="checkbox"><input type="checkbox" @bind="_hideZero" @bind:after="ResetPage" /> Hide zero balances</label>
+                <label class="lg-inline">Type
+                    <select class="input" @bind="_typeFilter" @bind:after="ResetPage" aria-label="Filter by account type">
+                        <option value="">All types</option>
+                        @foreach (var t in _typesInUse)
+                        {
+                            <option value="@t.ToString()">@LedgerMaps.TypeName(t)</option>
+                        }
+                    </select>
+                </label>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-sm" @onclick="ExpandAll">Expand all</button>
+                <button type="button" class="btn btn-sm" @onclick="CollapseAll">Collapse all</button>
+            </div>
+            <div class="table-scroll">
+                <table class="table table-dense" aria-label="Chart of accounts">
+                    <thead>
+                        <tr>
+                            <th scope="col">Account</th>
+                            <th scope="col" style="width:6rem">Code</th>
+                            <th scope="col" style="width:8rem">Type</th>
+                            <th scope="col">Description</th>
+                            <th scope="col" style="width:4rem">Cmdty</th>
+                            <th scope="col" class="num" style="width:9rem">Balance</th>
+                            <th scope="col" class="num" style="width:10rem">Total incl. sub-accounts</th>
+                            <th scope="col" style="width:13rem" class="no-print">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (Visible.Count == 0)
+                        {
+                            <tr class="table-empty"><td colspan="8">@(_nodes.Count == 0 ? "This book has no accounts yet. Create one, or use the book setup wizard to add accounts from templates." : "No account matches the filter.")</td></tr>
+                        }
+                        @foreach (var n in Visible.Skip(_page * PageSize).Take(PageSize))
+                        {
+                            <tr @key="n.Id" class="@(n.Hidden ? "lg-hidden" : null)">
+                                <td>
+                                    <span class="lg-tree-name" style="@(Flat ? null : $"padding-left:{(n.Depth * 16).ToString(CultureInfo.InvariantCulture)}px")">
+                                        @if (n.HasChildren && !Flat)
+                                        {
+                                            bool open = !_collapsed.Contains(n.Id);
+                                            <button type="button" class="lg-tree-toggle" aria-expanded="@(open ? "true" : "false")" aria-label="@((open ? "Collapse " : "Expand ") + n.Name)" @onclick="() => Toggle(n.Id)"><Icon Name="@(open ? "chevron-down" : "chevron-right")" Size="14" /></button>
+                                        }
+                                        else
+                                        {
+                                            <span class="lg-tree-spacer"></span>
+                                        }
+                                        @if (n.Color.Length > 0)
+                                        {
+                                            <span class="lg-swatch" style="background:@n.Color" aria-hidden="true"></span>
+                                        }
+                                        <a href="@($"/ledger/register/{n.Id}")" class="@(n.Placeholder ? "lg-placeholder" : null)" title="Open the register">@(Flat ? n.FullName : n.Name)</a>
+                                        @if (n.Placeholder) {<Badge Text="Placeholder" Kind="neutral" />}
+                                        @if (n.Hidden) {<Badge Text="Hidden" Kind="neutral" />}
+                                        @if (n.Duplicates > 0) {<Badge Text="Duplicate names" Kind="warning" Title="Sub-accounts with the same name" />}
+                                    </span>
+                                </td>
+                                <td class="mono">@n.Code</td>
+                                <td>@LedgerMaps.TypeName(n.Type)</td>
+                                <td>@n.Description</td>
+                                <td>@n.Commodity?.Mnemonic</td>
+                                <td class="num"><MoneyText Value="n.Balance" Commodity="n.Commodity" BlankZero="n.Placeholder" /></td>
+                                <td class="num">@if (n.HasChildren) {<MoneyText Value="n.Total" Commodity="n.TotalCommodity" ShowCommodity="n.TotalForeign" />}</td>
+                                <td class="no-print nowrap">
+                                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(n.Id)" aria-label="@("Edit " + n.Name)">Edit</button>
+                                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenNew(n.Id)" aria-label="@("New sub-account of " + n.Name)" title="New sub-account"><Icon Name="plus" Size="12" /></button>
+                                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenMerge(n.Id)" aria-label="@("Merge " + n.Name + " into another account")">Merge</button>
+                                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenDelete(n.Id)" aria-label="@("Delete " + n.Name)" title="Delete"><Icon Name="trash" Size="12" /></button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="table-pager no-print">
+                <span class="pager-info">@Visible.Count.ToString(CultureInfo.InvariantCulture) of @_nodes.Count.ToString(CultureInfo.InvariantCulture) accounts shown</span>
+                @if (Visible.Count > PageSize)
+                {
+                    <button type="button" class="btn btn-sm" disabled="@(_page <= 0)" @onclick="() => _page--">&lsaquo; Prev</button>
+                    <span>Page @((_page + 1).ToString(CultureInfo.InvariantCulture)) of @(PageCount.ToString(CultureInfo.InvariantCulture))</span>
+                    <button type="button" class="btn btn-sm" disabled="@(_page >= PageCount - 1)" @onclick="() => _page++">Next &rsaquo;</button>
+                }
+            </div>
+        </div>
+
+        @if (_byType.Count > 0)
+        {
+            <div class="card card-flush">
+                <div class="card-header"><h2>Totals by account type (@(_default?.Mnemonic))</h2></div>
+                <DataTable Items="_byType" PageSize="0" Caption="Totals by account type" Key="t => t.Type">
+                    <Column TItem="TypeTotal" Title="Type" Value="t => LedgerMaps.TypeName(t.Type)" Sortable="false" />
+                    <Column TItem="TypeTotal" Title="Accounts" Numeric Value="t => t.Count" />
+                    <Column TItem="TypeTotal" Title="Total" Numeric SortBy="t => t.Total"><Template Context="t"><MoneyText Value="t.Total" Commodity="_default" /></Template></Column>
+                </DataTable>
+            </div>
+        }
+    </div>
+
+    @* ---- new / edit account ---- *@
+    <Modal Visible="_formOpen" Title="@(_form.Id is null ? "New account" : "Edit account")" Size="lg" OnClose="() => _formOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form lg-wide">
+                <FormError Message="@_formError" />
+                <EnterArea Class="form-grid" OnEnter="SaveForm">
+                    <FormField Label="Account name" For="acc-name" Required Error="@_nameError"><input id="acc-name" class="input" @bind="_form.Name" maxlength="120" autocomplete="off" /></FormField>
+                    <FormField Label="Account code" For="acc-code"><input id="acc-code" class="input" @bind="_form.Code" maxlength="40" autocomplete="off" /></FormField>
+                    <FormField Label="Description" For="acc-desc"><input id="acc-desc" class="input" @bind="_form.Description" maxlength="200" autocomplete="off" /></FormField>
+                    <FormField Label="Account type" For="acc-type" Required Hint="@(_form.Id is null ? null : "Only compatible types are offered for an existing account.")">
+                        <select id="acc-type" class="input" @bind="_form.Type">
+                            @foreach (var t in _form.Types)
+                            {
+                                <option value="@t">@LedgerMaps.TypeName(t)</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="Commodity" For="acc-cmdty" Hint="@(_form.HasSplits ? "Cannot be changed: the account has transactions." : "Currency or security the account is kept in.")">
+                        <CommodityPicker Id="acc-cmdty" Value="@_form.Commodity" ValueChanged="FormCommodityChanged" Kind="CommodityKind.All" Disabled="_form.HasSplits" />
+                    </FormField>
+                    <FormField Label="Smallest fraction" For="acc-scu" Hint="Leave empty to use the commodity's fraction (for example 100 = two decimals)." Error="@_scuError">
+                        <input id="acc-scu" class="input" inputmode="numeric" @bind="_form.Scu" disabled="@_form.HasSplits" autocomplete="off" />
+                    </FormField>
+                    <FormField Label="Colour" For="acc-color" Hint="Optional CSS colour, e.g. #3366cc."><input id="acc-color" class="input" @bind="_form.Color" maxlength="30" autocomplete="off" /></FormField>
+                </EnterArea>
+                <FormField Label="Parent account" For="acc-parent" Hint="Leave empty for a top-level account. Moving an account keeps its transactions.">
+                    <AccountPicker Id="acc-parent" @bind-Value="_form.ParentId" AllowPlaceholder IncludeHidden Placeholder="(top level)" Filter="ParentFilter" />
+                </FormField>
+                <div class="form-row">
+                    <label class="checkbox"><input type="checkbox" @bind="_form.Placeholder" /> Placeholder (no transactions, only sub-accounts)</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_form.Hidden" /> Hidden</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_form.TaxRelated" /> Tax related</label>
+                    @if (_form.Type == AccountType.Equity)
+                    {
+                        <label class="checkbox"><input type="checkbox" @bind="_form.OpeningBalanceAccount" /> Opening-balances account</label>
+                    }
+                </div>
+                <FormField Label="Notes" For="acc-notes"><textarea id="acc-notes" class="input" rows="2" @bind="_form.Notes" maxlength="2000"></textarea></FormField>
+                @if (_form.CanOpen)
+                {
+                    <fieldset>
+                        <legend>Opening balance (optional)</legend>
+                        <EnterArea Class="form-grid" OnEnter="SaveForm">
+                            <FormField Label="Balance" For="acc-open" Hint="As shown in the register (positive = normal balance); posted against Equity:Opening Balances.">
+                                <AmountInput Id="acc-open" @bind-Value="_form.Opening" Fraction="_form.Fraction" ErrorChanged="@(e => _formBad.Set("opening", e))" />
+                            </FormField>
+                            <FormField Label="As of" For="acc-opendate" Error="@_openDateError"><DateInput Id="acc-opendate" @bind-Value="_form.OpeningDate" /></FormField>
+                        </EnterArea>
+                    </fieldset>
+                }
+                else if (_form.Id is null)
+                {
+                    <p class="muted small mb-0">No opening balance can be entered here: equity, trading, placeholder and non-currency accounts cannot have one.</p>
+                }
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _formOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="SaveForm">@(_form.Id is null ? "Create account" : "Save")</button>
+        </Footer>
+    </Modal>
+
+    @* ---- delete ---- *@
+    <Modal Visible="_del is not null" Title="Delete account" Size="md" OnClose="() => _del = null" CloseOnBackdrop="false">
+        <ChildContent>
+            @if (_del is { } d)
+            {
+                <div class="form">
+                    <FormError Message="@_delError" />
+                    <p class="mt-0">Delete <strong>@d.Name</strong>? It has @d.Splits.ToString(CultureInfo.InvariantCulture) splits in @d.OwnTxns.Count.ToString(CultureInfo.InvariantCulture) transactions, @d.Children.ToString(CultureInfo.InvariantCulture) sub-accounts
+                        and @d.ChildSplits.ToString(CultureInfo.InvariantCulture) splits in @d.ChildTxns.Count.ToString(CultureInfo.InvariantCulture) transactions of sub-accounts.</p>
+                    @if (d.Splits > 0)
+                    {
+                        <fieldset>
+                            <legend>Transactions of this account</legend>
+                            <div><label class="checkbox"><input type="radio" name="del-splits" checked="@(d.SplitMode == "move")" @onchange="@(() => SetSplitMode(d, "move"))" /> Move them to another account</label></div>
+                            @if (d.SplitMode == "move")
+                            {
+                                <AccountPicker @bind-Value="d.MoveSplitsTo" Filter="a => a.Id != d.Id" AriaLabel="Move transactions to" />
+                            }
+                            <div><label class="checkbox"><input type="radio" name="del-splits" checked="@(d.SplitMode == "delete")" @onchange="@(() => SetSplitMode(d, "delete"))" /> Delete the whole transactions (including their splits in other accounts)</label></div>
+                            <div><label class="checkbox"><input type="radio" name="del-splits" checked="@(d.SplitMode == "strip")" @onchange="@(() => SetSplitMode(d, "strip"))" /> Remove only this account's splits (the transactions become unbalanced and get an Imbalance split)</label></div>
+                        </fieldset>
+                    }
+                    @if (d.Children > 0)
+                    {
+                        <fieldset>
+                            <legend>Sub-accounts</legend>
+                            <div><label class="checkbox"><input type="radio" name="del-children" checked="@(d.ChildMode == "move")" @onchange="@(() => d.ChildMode = "move")" /> Move them to another parent</label></div>
+                            @if (d.ChildMode == "move")
+                            {
+                                <AccountPicker @bind-Value="d.MoveChildrenTo" AllowPlaceholder Filter="a => a.Id != d.Id" AriaLabel="Move sub-accounts to" />
+                            }
+                            <div><label class="checkbox"><input type="radio" name="del-children" checked="@(d.ChildMode == "delete")" @onchange="@(() => d.ChildMode = "delete")" /> Delete them too</label></div>
+                        </fieldset>
+                        @if (d.ChildMode == "delete" && d.ChildSplits > 0)
+                        {
+                            bool ownRemoves = d.Splits > 0 && d.SplitMode != "move";
+                            <fieldset>
+                                <legend>Transactions of the sub-accounts</legend>
+                                <div><label class="checkbox"><input type="radio" name="del-childsplits" checked="@(d.ChildSplitMode == "move")" @onchange="@(() => d.ChildSplitMode = "move")" /> Move them to another account</label></div>
+                                @if (d.ChildSplitMode == "move")
+                                {
+                                    <AccountPicker @bind-Value="d.MoveChildSplitsTo" Filter="a => a.Id != d.Id && !a.Ancestors().Any(x => x.Id == d.Id)" AriaLabel="Move sub-account transactions to"
+                                                   Placeholder="@(d.Splits > 0 && d.SplitMode == "move" ? "(the account chosen above)" : "Choose an account...")" />
+                                }
+                                <div><label class="checkbox"><input type="radio" name="del-childsplits" checked="@(d.ChildSplitMode == "delete")" disabled="@(ownRemoves && d.SplitMode != "delete")" @onchange="@(() => d.ChildSplitMode = "delete")" /> Delete the whole transactions (including their splits in other accounts)</label></div>
+                                <div><label class="checkbox"><input type="radio" name="del-childsplits" checked="@(d.ChildSplitMode == "strip")" disabled="@(ownRemoves && d.SplitMode != "strip")" @onchange="@(() => d.ChildSplitMode = "strip")" /> Remove only the sub-accounts' splits (the transactions become unbalanced and get an Imbalance split)</label></div>
+                                @if (ownRemoves)
+                                {
+                                    <p class="muted small mb-0">Deleting whole transactions and removing only splits cannot be combined: the choice made for this account also applies here.</p>
+                                }
+                            </fieldset>
+                        }
+                    }
+                    @if (DeleteWarning(d) is { } warning)
+                    {
+                        <div class="alert alert-warning" role="status"><Icon Name="warning" /> <span>@warning</span></div>
+                    }
+                    <label class="checkbox"><input type="checkbox" @bind="d.Override" disabled="@(!User.CanApprove)" /> Override read-only transactions and the closed period (approver or administrator; recorded in the journal)</label>
+                </div>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _del = null">Cancel</button>
+            <button type="button" class="btn btn-danger" @onclick="DoDelete">Delete account</button>
+        </Footer>
+    </Modal>
+
+    @* ---- merge into another account ---- *@
+    <Modal Visible="_merge is not null" Title="Merge account" Size="md" OnClose="() => _merge = null" CloseOnBackdrop="false">
+        <ChildContent>
+            @if (_merge is { } m)
+            {
+                <div class="form">
+                    <FormError Message="@_mergeError" />
+                    <p class="mt-0">All transactions and sub-accounts of <strong>@m.Name</strong> are moved to the account chosen below; then <strong>@m.Name</strong> is removed.
+                        Scheduled transactions, tax tables, invoices and other records that use it are re-pointed to the target.</p>
+                    <FormField Label="Merge into" For="merge-target" Required Hint="@($"Only {LedgerMaps.TypeName(m.Type)} accounts in the same commodity are offered.")">
+                        <AccountPicker Id="merge-target" @bind-Value="m.Target" AllowPlaceholder IncludeHidden
+                                       Filter="a => a.Id != m.Id && a.Type == m.Type && !a.Ancestors().Any(x => x.Id == m.Id) && (a.Commodity?.UniqueName ?? string.Empty) == m.Commodity" />
+                    </FormField>
+                    <label class="checkbox"><input type="checkbox" @bind="m.Override" disabled="@(!User.CanApprove)" /> Override read-only transactions and the closed period</label>
+                </div>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _merge = null">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="DoMerge">Merge</button>
+        </Footer>
+    </Modal>
+
+    @* ---- merge duplicate siblings ---- *@
+    <Modal Visible="_dupOpen" Title="Merge duplicate accounts" Size="md" OnClose="() => _dupOpen = false">
+        <ChildContent>
+            <div class="form">
+                <FormError Message="@_dupError" />
+                <p class="mt-0">Sibling accounts that are identical (name, code, description, colour, notes, type and commodity) are merged into the first one: their transactions and sub-accounts move over and the duplicates are removed.</p>
+                @if (_dupList.Count == 0)
+                {
+                    <p class="muted">No identical sibling accounts found.</p>
+                }
+                else
+                {
+                    <p class="mb-0"><strong>Will be merged</strong></p>
+                    <ul>
+                        @foreach (var line in _dupList)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+                }
+                @if (_dupAlignable.Count > 0)
+                {
+                    <p class="mb-0"><strong>Same name, but different details</strong></p>
+                    <ul>
+                        @foreach (var line in _dupAlignable)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+                    <label class="checkbox"><input type="checkbox" @bind="_dupAlign" /> Merge these too: code, description, colour and notes are taken from the first account of that name</label>
+                }
+                @if (_dupBlocked.Count > 0)
+                {
+                    <p class="mb-0"><strong>Cannot be merged automatically</strong> (different type or commodity)</p>
+                    <ul>
+                        @foreach (var line in _dupBlocked)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+                    <p class="muted small">Change the type of one of them, or rename it; an account can also be merged into any account of its type with its Merge button.</p>
+                }
+                <label class="checkbox"><input type="checkbox" @bind="_dupOverride" disabled="@(!User.CanApprove)" /> Override read-only transactions and the closed period</label>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _dupOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" disabled="@(_dupList.Count == 0 && !(_dupAlign && _dupAlignable.Count > 0))" @onclick="DoMergeDuplicates">Merge duplicates</button>
+        </Footer>
+    </Modal>
+
+    @* ---- renumber ---- *@
+    <Modal Visible="_renOpen" Title="Renumber sub-account codes" Size="md" OnClose="() => _renOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form">
+                <FormError Message="@_renError" />
+                <FormField Label="Parent account" For="ren-parent" Hint="Its direct sub-accounts get new codes in their sort order. Empty = the top-level accounts.">
+                    <AccountPicker Id="ren-parent" Value="_renParent" ValueChanged="RenParentChanged" AllowPlaceholder IncludeHidden Placeholder="(top level)" />
+                </FormField>
+                <EnterArea Class="form-grid" OnEnter="DoRenumber">
+                    <FormField Label="Prefix" For="ren-prefix" Hint="Codes become prefix-number; empty = number only."><input id="ren-prefix" class="input" @bind="_renPrefix" @bind:after="PreviewRenumber" maxlength="30" autocomplete="off" /></FormField>
+                    <FormField Label="Interval" For="ren-interval" Error="@_renIntervalError"><input id="ren-interval" type="number" min="1" step="1" class="input" @bind="_renInterval" @bind:after="PreviewRenumber" /></FormField>
+                    <FormField Label="Digits" For="ren-digits" Hint="Minimum number of digits (0 = as many as needed)."><input id="ren-digits" type="number" min="0" max="12" step="1" class="input" @bind="_renDigits" @bind:after="PreviewRenumber" /></FormField>
+                </EnterArea>
+                <p class="mb-0"><strong>Preview</strong> (@_renPreview.Count.ToString(CultureInfo.InvariantCulture) accounts)</p>
+                <div class="table-wrap">
+                    <div class="table-scroll" style="max-height:220px;overflow-y:auto">
+                        <table class="table table-dense" aria-label="New codes">
+                            <thead><tr><th scope="col">Account</th><th scope="col">Current code</th><th scope="col">New code</th></tr></thead>
+                            <tbody>
+                                @foreach (var r in _renPreview)
+                                {
+                                    <tr><td>@r.Name</td><td class="mono">@r.Old</td><td class="mono">@r.New</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _renOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" disabled="@(_renPreview.Count == 0)" @onclick="DoRenumber">Renumber</button>
+        </Footer>
+    </Modal>
+</RequireBook>
+
+@code {
+    /// <summary>Opens the edit dialog of this account on arrival (link from a register).</summary>
+    [SupplyParameterFromQuery(Name = "edit")] public Guid? Edit { get; set; }
+
+    private sealed record Node(Guid Id, Guid? ParentId, string Name, string FullName, string Code, AccountType Type, string Description,
+        Commodity? Commodity, bool Placeholder, bool Hidden, int Depth, bool HasChildren, Rational Balance, Rational Total,
+        Commodity? TotalCommodity, bool TotalForeign, string Color, int Duplicates);
+    private sealed record TypeGroup(string Label, Rational Total, string Note);
+    private sealed record TypeTotal(AccountType Type, int Count, Rational Total);
+    private sealed record RenRow(string Name, string Old, string New);
+
+    private sealed class Form
+    {
+        public Guid? Id { get; set; }
+        public string Name { get; set; } = "";
+        public string Code { get; set; } = "";
+        public string Description { get; set; } = "";
+        public string Notes { get; set; } = "";
+        public string Color { get; set; } = "";
+        public string Scu { get; set; } = "";
+        public AccountType Type { get; set; } = AccountType.Asset;
+        public IReadOnlyList<AccountType> Types { get; set; } = AccountTypeRules.CreatableTypes;
+        public Guid? ParentId { get; set; }
+        public string? Commodity { get; set; }
+        public bool Placeholder { get; set; }
+        public bool Hidden { get; set; }
+        public bool TaxRelated { get; set; }
+        public bool OpeningBalanceAccount { get; set; }
+        public bool HasSplits { get; set; }
+        public Rational? Opening { get; set; }
+        public DateOnly? OpeningDate { get; set; }
+        public bool CommodityIsCurrency { get; set; } = true;
+        public int Fraction { get; set; } = 100;
+
+        /// <summary>The engine posts opening balances only for new currency accounts that are not equity, trading or placeholders.</summary>
+        public bool CanOpen => Id is null && Type is not (AccountType.Equity or AccountType.Trading) && !Placeholder && CommodityIsCurrency;
+    }
+
+    private sealed class Del
+    {
+        public Guid Id { get; set; }
+        public string Name { get; set; } = "";
+        public int Splits { get; set; }
+        public int Children { get; set; }
+        public int ChildSplits { get; set; }
+        public HashSet<Guid> OwnTxns { get; set; } = new();
+        public HashSet<Guid> ChildTxns { get; set; } = new();
+        public string SplitMode { get; set; } = "move";
+        public string ChildMode { get; set; } = "move";
+        /// <summary>What happens to the sub-accounts' splits when the sub-accounts are deleted too: "move", "delete" (whole transactions) or "strip".</summary>
+        public string ChildSplitMode { get; set; } = "move";
+        public Guid? MoveSplitsTo { get; set; }
+        public Guid? MoveChildrenTo { get; set; }
+        public Guid? MoveChildSplitsTo { get; set; }
+        public bool Override { get; set; }
+
+        public bool OwnRemoves => Splits > 0 && SplitMode != "move";
+        public bool ChildRemoves => Children > 0 && ChildMode == "delete" && ChildSplits > 0 && ChildSplitMode != "move";
+        /// <summary>Where the sub-accounts' splits go: the chosen account, else the target of this account's own splits.</summary>
+        public Guid? ChildSplitTarget => MoveChildSplitsTo ?? (Splits > 0 && SplitMode == "move" ? MoveSplitsTo : null);
+    }
+
+    private sealed class MergeForm
+    {
+        public Guid Id { get; set; }
+        public string Name { get; set; } = "";
+        public AccountType Type { get; set; }
+        public string Commodity { get; set; } = "";
+        public Guid? Target { get; set; }
+        public bool Override { get; set; }
+    }
+
+    private const int PageSize = 200;
+    private List<Node> _nodes = new();
+    private List<Node>? _visible;
+    private IReadOnlyList<TypeGroup> _groups = Array.Empty<TypeGroup>();
+    private IReadOnlyList<TypeTotal> _byType = Array.Empty<TypeTotal>();
+    private IReadOnlyList<AccountType> _typesInUse = Array.Empty<AccountType>();
+    private Commodity? _default;
+    private string _subtitle = "";
+    private int _duplicates;
+    private readonly HashSet<Guid> _collapsed = new();
+    private string _filter = "", _typeFilter = "";
+    private bool _showHidden, _showPlaceholders = true, _hideZero;
+    private int _page;
+    private Guid? _editHandled;
+
+    private bool _formOpen;
+    private Form _form = new();
+    private string? _formError, _nameError, _scuError, _openDateError;
+    private readonly InvalidInputs _formBad = new();
+    private Del? _del;
+    private string? _delError;
+    private MergeForm? _merge;
+    private string? _mergeError;
+    private bool _dupOpen, _dupOverride, _dupAlign;
+    private string? _dupError;
+    private IReadOnlyList<string> _dupList = Array.Empty<string>(), _dupAlignable = Array.Empty<string>(), _dupBlocked = Array.Empty<string>();
+    private bool _renOpen;
+    private Guid? _renParent;
+    private string _renPrefix = "";
+    private int _renInterval = 10, _renDigits;
+    private string? _renError, _renIntervalError;
+    private IReadOnlyList<RenRow> _renPreview = Array.Empty<RenRow>();
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private bool Flat => _filter.Trim().Length > 0 || _typeFilter.Length > 0 || _hideZero || !_showPlaceholders;
+    private int PageCount => Math.Max(1, (Visible.Count + PageSize - 1) / PageSize);
+
+    private List<Node> Visible => _visible ??= ComputeVisible();
+
+    private List<Node> ComputeVisible()
+    {
+        string f = _filter.Trim();
+        var hiddenParents = new HashSet<Guid>();
+        var result = new List<Node>();
+        foreach (var n in _nodes)                                      // depth-first order: parents come before children
+        {
+            if (!_showHidden && n.Hidden) continue;
+            if (!Flat && n.ParentId is { } p && (hiddenParents.Contains(p) || _collapsed.Contains(p))) { hiddenParents.Add(n.Id); continue; }
+            if (!_showPlaceholders && n.Placeholder) continue;
+            if (_hideZero && n.Balance.IsZero && (!n.HasChildren || n.Total.IsZero)) continue;
+            if (_typeFilter.Length > 0 && n.Type.ToString() != _typeFilter) continue;
+            if (f.Length > 0 && !(n.FullName.Contains(f, StringComparison.OrdinalIgnoreCase) || n.Code.Contains(f, StringComparison.OrdinalIgnoreCase)
+                || n.Description.Contains(f, StringComparison.OrdinalIgnoreCase))) continue;
+            result.Add(n);
+        }
+        return result;
+    }
+
+    private void ResetPage() { _visible = null; _page = 0; }
+    private void Toggle(Guid id) { if (!_collapsed.Remove(id)) _collapsed.Add(id); _visible = null; }
+    private void ExpandAll() { _collapsed.Clear(); _visible = null; }
+    private void CollapseAll() { foreach (var n in _nodes.Where(n => n.HasChildren)) _collapsed.Add(n.Id); ResetPage(); }
+
+    protected override void OnBookChanged() => Load();
+
+    protected override void OnParametersSet()
+    {
+        if (Edit is { } id && _editHandled != id && Host.IsOpen)
+        {
+            _editHandled = id;
+            if (_nodes.Any(n => n.Id == id)) OpenEdit(id);
+        }
+    }
+
+    private void Load()
+    {
+        _visible = null;
+        if (!Host.IsOpen) { _nodes = new(); _groups = Array.Empty<TypeGroup>(); _byType = Array.Empty<TypeTotal>(); return; }
+        Read(book =>
+        {
+            var def = book.DefaultCurrency;
+            _default = def;
+            var nodes = new List<Node>();
+            var sums = new Dictionary<AccountType, (int Count, Rational Total)>();
+            int duplicates = book.Root.Children.GroupBy(c => c.Name).Sum(g => g.Count() - 1);
+            void Walk(Account parent, int depth)
+            {
+                foreach (var a in parent.SortedChildren())
+                {
+                    bool leaf = a.Children.Count == 0;
+                    var totalCommodity = a.Commodity is { IsCurrency: true } own ? own : def;
+                    var total = leaf ? a.Balance : a.GetBalance(new BalanceQuery { IncludeDescendants = true, ReportCurrency = totalCommodity });
+                    int dup = a.Children.GroupBy(c => c.Name).Sum(g => g.Count() - 1);
+                    duplicates += dup;
+                    nodes.Add(new Node(a.Id, a.Parent is { IsRoot: false } p ? p.Id : null, a.Name, a.FullName, a.Code, a.Type, a.Description, a.Commodity,
+                        a.Placeholder, a.IsEffectivelyHidden, depth, !leaf, a.ToDisplaySign(a.Balance), a.ToDisplaySign(total),
+                        leaf ? a.Commodity : totalCommodity, !leaf && a.Commodity is { } ac && !ac.Equiv(totalCommodity), a.Color, dup));
+                    var inDefault = Rational.Zero;
+                    if (a.Commodity is { } c && !a.Balance.IsZero && !book.Prices.TryConvert(a.Balance, c, def, out inDefault)) inDefault = Rational.Zero;
+                    var s = sums.TryGetValue(a.Type, out var old) ? old : (0, Rational.Zero);
+                    sums[a.Type] = (s.Item1 + 1, s.Item2 + inDefault);
+                    Walk(a, depth + 1);
+                }
+            }
+            Walk(book.Root, 0);
+            _nodes = nodes;
+            _duplicates = duplicates;
+            _typesInUse = sums.Keys.OrderBy(AccountTypeRules.SortIndex).ToList();
+
+            Rational Fund(AccountType f) => sums.Where(kv => AccountTypeRules.Fundamental(kv.Key) == f).Aggregate(Rational.Zero, (x, kv) => x + kv.Value.Total);
+            var assets = Fund(AccountType.Asset);
+            var liabilities = Fund(AccountType.Liability).Negate();
+            _groups = new[]
+            {
+                new TypeGroup("Assets", assets, "bank, cash, receivables, investments"),
+                new TypeGroup("Liabilities", liabilities, "credit cards, payables, loans"),
+                new TypeGroup("Net assets", assets - liabilities, "assets less liabilities"),
+                new TypeGroup("Equity", Fund(AccountType.Equity).Negate(), "incl. opening balances"),
+                new TypeGroup("Income", Fund(AccountType.Income).Negate(), "not yet closed to equity"),
+                new TypeGroup("Expenses", Fund(AccountType.Expense), "not yet closed to equity"),
+            };
+            _byType = sums.OrderBy(kv => AccountTypeRules.SortIndex(kv.Key))
+                .Select(kv => new TypeTotal(kv.Key, kv.Value.Count,
+                    AccountTypeRules.Fundamental(kv.Key) is AccountType.Asset or AccountType.Expense or AccountType.None ? kv.Value.Total : kv.Value.Total.Negate()))
+                .ToList();
+            _subtitle = $"{nodes.Count.ToString(CultureInfo.InvariantCulture)} accounts - totals in {def.Mnemonic} at the latest prices";
+            return 0;
+        });
+        if (_page > PageCount - 1) _page = PageCount - 1;
+    }
+
+    private string BuildCsv()
+    {
+        static string Q(string s) => "\"" + s.Replace("\"", "\"\"") + "\"";
+        var sb = new System.Text.StringBuilder("Account,Code,Type,Description,Commodity,Placeholder,Hidden,Balance,Total\r\n");
+        foreach (var n in _nodes)
+            sb.Append(Q(n.FullName)).Append(',').Append(Q(n.Code)).Append(',').Append(n.Type).Append(',').Append(Q(n.Description)).Append(',')
+              .Append(n.Commodity?.Mnemonic).Append(',').Append(n.Placeholder ? "yes" : "no").Append(',').Append(n.Hidden ? "yes" : "no").Append(',')
+              .Append(Money.Format(n.Balance, n.Commodity, group: false)).Append(',').Append(Money.Format(n.Total, n.TotalCommodity, group: false)).Append("\r\n");
+        return sb.ToString();
+    }
+
+    // ---- new / edit
+
+    private bool ParentFilter(Account a) => _form.Id is not { } id || (a.Id != id && !a.Ancestors().Any(x => x.Id == id));
+
+    private void FormCommodityChanged(string? name)
+    {
+        _form.Commodity = name;
+        (_form.CommodityIsCurrency, _form.Fraction) = ReadOr((true, 100), book =>
+            name is { Length: > 0 } && book.Commodities.LookupUnique(name) is { } c ? (c.IsCurrency, c.Fraction) : (true, book.DefaultCurrency.Fraction));
+    }
+
+    private void OpenNew(Guid? parentId)
+    {
+        _formError = _nameError = _scuError = _openDateError = null;
+        _formBad.Clear();
+        _form = ReadOr(new Form(), book =>
+        {
+            var parent = parentId is { } id ? book.FindAccount(id) : null;
+            var types = AccountTypeRules.CreatableTypes.Where(t => parent is null || AccountTypeRules.CanBeChildOf(t, parent.Type)).ToList();
+            var commodity = parent?.Commodity ?? book.DefaultCurrency;
+            return new Form
+            {
+                CommodityIsCurrency = commodity.IsCurrency, Fraction = commodity.Fraction,
+                ParentId = parent?.Id, Types = types,
+                Type = parent is not null && types.Contains(parent.Type) ? parent.Type : types.Count > 0 ? types[0] : AccountType.Asset,
+                Commodity = commodity.UniqueName, OpeningDate = book.Clock.Today(),
+            };
+        });
+        _formOpen = true;
+    }
+
+    private void OpenEdit(Guid id)
+    {
+        _formError = _nameError = _scuError = _openDateError = null;
+        _formBad.Clear();
+        var form = ReadOr<Form?>(null, book =>
+        {
+            if (book.FindAccount(id) is not { } a) return null;
+            return new Form
+            {
+                Id = a.Id, Name = a.Name, Code = a.Code, Description = a.Description, Notes = a.Notes, Color = a.Color,
+                Scu = a.HasNonStandardScu ? a.Scu.ToString(CultureInfo.InvariantCulture) : "",
+                Type = a.Type, Types = AccountTypeRules.CreatableTypes.Where(t => t == a.Type || AccountTypeRules.CanConvert(a.Type, t)).ToList(),
+                ParentId = a.Parent is { IsRoot: false } p ? p.Id : null, Commodity = a.Commodity?.UniqueName,
+                Placeholder = a.Placeholder, Hidden = a.Hidden, TaxRelated = a.TaxRelated, OpeningBalanceAccount = a.IsOpeningBalance, HasSplits = a.HasSplits,
+            };
+        });
+        if (form is null) { Toasts.Warning("The account no longer exists."); return; }
+        _form = form;
+        _formOpen = true;
+    }
+
+    private void SaveForm()
+    {
+        var f = _form;
+        _nameError = string.IsNullOrWhiteSpace(f.Name) ? "Enter a name." : null;
+        int? scu = null;
+        _scuError = null;
+        if (!string.IsNullOrWhiteSpace(f.Scu))
+        {
+            if (int.TryParse(f.Scu.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0) scu = parsed;
+            else _scuError = "Enter a positive whole number, or leave it empty.";
+        }
+        // the opening balance: only when its fields are shown; everything that can refuse it is checked before the account is created
+        _openDateError = null;
+        if (!f.CanOpen) _formBad.Clear();                              // the amount box is not shown
+        Rational? opening = f.CanOpen && f.Opening is { IsZero: false } entered ? entered : null;
+        if (f.CanOpen && _formBad.Any) { _formError = InvalidInputs.Message; return; }
+        if (opening is not null)
+        {
+            var openingDate = f.OpeningDate;
+            _openDateError = ReadOr<string?>(null, book =>
+            {
+                var date = openingDate ?? book.Clock.Today();
+                return book.AutoReadOnlyThreshold() is { } threshold && date < threshold
+                        ? $"Transactions before {Money.Date(threshold)} are read-only in this book; choose a later date."
+                    : PeriodLock.IsLocked(book, date)
+                        ? $"The accounting period is closed through {Money.Date(PeriodLock.GetLockDate(book))}; choose a later date."
+                    : null;
+            });
+        }
+        if (_nameError is not null || _scuError is not null || _openDateError is not null) return;
+
+        _formError = Errors.Try(() => User.Execute(book =>
+        {
+            var parent = f.ParentId is { } pid ? book.GetAccount(pid) : book.Root;
+            var commodity = f.Commodity is { Length: > 0 } cn ? book.Commodities.LookupUnique(cn) : null;
+            string name = f.Name.Trim();
+            Account a;
+            if (f.Id is null)
+            {
+                if (parent.FindChild(name) is not null)
+                    throw new AccountingException(ErrorCode.Duplicate, $"There is already an account named '{name}' at that place.");
+                if (opening is not null)
+                {
+                    // checked again inside the gate, before anything is created
+                    if (commodity is { IsCurrency: false })
+                        throw new AccountingException(ErrorCode.InvalidArgument, "An opening balance can only be entered for an account kept in a currency.");
+                    var date = f.OpeningDate ?? book.Clock.Today();
+                    if (book.AutoReadOnlyThreshold() is { } threshold && date < threshold)
+                        throw new AccountingException(ErrorCode.ReadOnly, $"The opening balance cannot be dated {Money.Date(date)}: transactions before {Money.Date(threshold)} are read-only in this book.");
+                    if (PeriodLock.IsLocked(book, date))
+                        throw new AccountingException(ErrorCode.ReadOnly, $"The opening balance cannot be dated {Money.Date(date)}: the accounting period is closed through {Money.Date(PeriodLock.GetLockDate(book))}.");
+                }
+                a = book.CreateAccount(name, f.Type, commodity, parent.IsRoot ? null : parent, f.Code.Trim(), f.Description.Trim());
+                if (scu is not null) a.SetNonStandardScu(scu);
+            }
+            else
+            {
+                a = book.GetAccount(f.Id.Value);
+                if (parent.Children.Any(c => !ReferenceEquals(c, a) && c.Name == name))
+                    throw new AccountingException(ErrorCode.Duplicate, $"There is already an account named '{name}' at that place.");
+                // rule-checked changes first, so a refusal leaves the account untouched
+                ChangeTypeAndParent(a, f.Type, parent);
+                if (commodity is not null && !ReferenceEquals(a.Commodity, commodity)) a.Commodity = commodity;
+                if ((a.HasNonStandardScu ? a.Scu : (int?)null) != scu) a.SetNonStandardScu(scu);
+                if (a.Name != name) a.Name = name;
+                if (a.Code != f.Code.Trim()) a.Code = f.Code.Trim();
+                if (a.Description != f.Description.Trim()) a.Description = f.Description.Trim();
+            }
+            if (a.Notes != f.Notes.Trim()) a.Notes = f.Notes.Trim();
+            if (a.Color != f.Color.Trim()) a.Color = f.Color.Trim();
+            if (a.Placeholder != f.Placeholder) a.Placeholder = f.Placeholder;
+            if (a.Hidden != f.Hidden) a.Hidden = f.Hidden;
+            if (a.TaxRelated != f.TaxRelated) a.TaxRelated = f.TaxRelated;
+            if (a.Type == AccountType.Equity && a.IsOpeningBalance != f.OpeningBalanceAccount) a.IsOpeningBalance = f.OpeningBalanceAccount;
+            if (f.Id is null && opening is { } balance)
+            {
+                try { OpeningBalances.Post(a, balance, f.OpeningDate); }
+                catch (Exception ex) when (Errors.IsExpected(ex))
+                {
+                    // safety net: do not leave the account behind without its balance (a retry would report a duplicate name)
+                    try { book.DeleteAccount(a); } catch (Exception undo) when (Errors.IsExpected(undo)) { }
+                    throw;
+                }
+            }
+        }));
+        if (_formError is not null) return;
+        _formOpen = false;
+        Toasts.Success(f.Id is null ? "Account created." : "Account saved.");
+    }
+
+    /// <summary>
+    /// Changes the type and the parent of an account. The engine checks each change against the account as it is
+    /// (a new type against the current parent, a new parent against the current type), so an Asset account below
+    /// Assets could never become an Expense account below Expenses: neither step is valid on its own. When both
+    /// change, the result is validated first and the steps are made in an order the engine accepts, if necessary
+    /// through the top level (which takes every type).
+    /// </summary>
+    private static void ChangeTypeAndParent(Account a, AccountType type, Account parent)
+    {
+        bool typeChanges = a.Type != type, parentChanges = !ReferenceEquals(a.Parent, parent);
+        if (!typeChanges || !parentChanges)
+        {
+            if (typeChanges) a.SetType(type);
+            if (parentChanges) a.MoveTo(parent);
+            return;
+        }
+        // refuse before anything is changed
+        if (!AccountTypeRules.CanConvert(a.Type, type))
+            throw new AccountingException(ErrorCode.IncompatibleAccountType, $"An account of type {LedgerMaps.TypeName(a.Type)} cannot become {LedgerMaps.TypeName(type)}.");
+        if (ReferenceEquals(parent, a) || a.IsAncestorOf(parent))
+            throw new AccountingException(ErrorCode.InvalidArgument, "An account cannot be moved under itself.");
+        if (!AccountTypeRules.CanBeChildOf(type, parent.Type))
+            throw new AccountingException(ErrorCode.IncompatibleAccountType, $"{LedgerMaps.TypeName(type)} account '{a.Name}' cannot be placed under {parent.FullName} ({LedgerMaps.TypeName(parent.Type)}).");
+        if (a.Children.FirstOrDefault(c => !AccountTypeRules.CanBeChildOf(c.Type, type)) is { } child)
+            throw new AccountingException(ErrorCode.IncompatibleAccountType, $"Sub-account '{child.Name}' ({LedgerMaps.TypeName(child.Type)}) is not allowed under type {LedgerMaps.TypeName(type)}.");
+
+        if (a.Parent is null || AccountTypeRules.CanBeChildOf(type, a.Parent.Type)) { a.SetType(type); a.MoveTo(parent); }
+        else if (AccountTypeRules.CanBeChildOf(a.Type, parent.Type)) { a.MoveTo(parent); a.SetType(type); }
+        else { a.MoveTo(a.Book.Root); a.SetType(type); a.MoveTo(parent); }
+    }
+
+    // ---- delete
+
+    private void OpenDelete(Guid id)
+    {
+        _delError = null;
+        _del = ReadOr<Del?>(null, book => book.FindAccount(id) is { } a
+            ? new Del
+            {
+                Id = a.Id, Name = a.FullName, Splits = a.Splits.Count, Children = a.Children.Count, ChildSplits = a.Descendants().Sum(x => x.Splits.Count),
+                OwnTxns = a.Splits.Select(s => s.Transaction.Id).ToHashSet(),
+                ChildTxns = a.Descendants().SelectMany(x => x.Splits).Select(s => s.Transaction.Id).ToHashSet(),
+                MoveChildrenTo = a.Parent is { IsRoot: false } p ? p.Id : null,
+            }
+            : null);
+    }
+
+    /// <summary>The engine has one switch for "whole transactions or only the splits": keep the sub-account choice in line with the account's.</summary>
+    private static void SetSplitMode(Del d, string mode)
+    {
+        d.SplitMode = mode;
+        if (mode != "move" && d.ChildSplitMode != "move") d.ChildSplitMode = mode;
+    }
+
+    /// <summary>States what the chosen options destroy, with the number of transactions.</summary>
+    private static string? DeleteWarning(Del d)
+    {
+        var whole = new HashSet<Guid>();
+        var stripped = new HashSet<Guid>();
+        if (d.OwnRemoves) (d.SplitMode == "delete" ? whole : stripped).UnionWith(d.OwnTxns);
+        if (d.ChildRemoves) (d.ChildSplitMode == "delete" ? whole : stripped).UnionWith(d.ChildTxns);
+        if (whole.Count == 0 && stripped.Count == 0) return null;
+        var parts = new List<string>();
+        if (whole.Count > 0) parts.Add($"{whole.Count.ToString(CultureInfo.InvariantCulture)} transactions will be deleted completely, including their splits in other accounts.");
+        if (stripped.Count > 0) parts.Add($"{stripped.Count.ToString(CultureInfo.InvariantCulture)} transactions lose their splits in the deleted accounts and are re-balanced through an Imbalance account.");
+        return string.Join(" ", parts);
+    }
+
+    private void DoDelete()
+    {
+        if (_del is not { } d) return;
+        bool childSplits = d.Children > 0 && d.ChildMode == "delete" && d.ChildSplits > 0;
+        _delError = d.Splits > 0 && d.SplitMode == "move" && d.MoveSplitsTo is null ? "Choose the account the transactions move to."
+            : d.Children > 0 && d.ChildMode == "move" && d.MoveChildrenTo is null ? "Choose the new parent of the sub-accounts (or delete them too)."
+            : childSplits && d.ChildSplitMode == "move" && d.ChildSplitTarget is null ? "Choose the account the sub-accounts' transactions move to (or delete them)."
+            : d.OwnRemoves && d.ChildRemoves && d.SplitMode != d.ChildSplitMode ? "Deleting whole transactions and removing only splits cannot be combined; choose the same for the account and its sub-accounts."
+            : null;
+        if (_delError is not null) return;
+        bool over = d.Override && User.CanApprove;
+        _delError = Errors.Try(() => User.Execute(book =>
+        {
+            var a = book.GetAccount(d.Id);
+            var plan = new AccountDeletion
+            {
+                MoveSplitsTo = d.Splits > 0 && d.SplitMode == "move" ? book.GetAccount(d.MoveSplitsTo!.Value) : null,
+                MoveChildrenTo = d.Children > 0 && d.ChildMode == "move" ? book.GetAccount(d.MoveChildrenTo!.Value) : null,
+                // the engine applies MoveSplitsTo to the account itself only: the sub-accounts need their own target
+                MoveChildSplitsTo = childSplits && d.ChildSplitMode == "move" ? book.GetAccount(d.ChildSplitTarget!.Value) : null,
+                DeleteWholeTransactions = d.OwnRemoves ? d.SplitMode == "delete" : !d.ChildRemoves || d.ChildSplitMode == "delete",
+                OverrideReadOnly = over,
+            };
+            var lockDate = PeriodLock.GetLockDate(book);
+            LedgerMaps.WithOverride(book, lockDate ?? default, over && lockDate is not null, "account deleted: " + a.FullName, () => book.DeleteAccount(a, plan));
+        }));
+        if (_delError is not null) return;
+        Toasts.Success($"Account {d.Name} deleted.");
+        _del = null;
+    }
+
+    // ---- merge
+
+    private void OpenMerge(Guid id)
+    {
+        _mergeError = null;
+        var node = _nodes.FirstOrDefault(n => n.Id == id);
+        if (node is not null) _merge = new MergeForm { Id = id, Name = node.FullName, Type = node.Type, Commodity = node.Commodity?.UniqueName ?? "" };
+    }
+
+    private void DoMerge()
+    {
+        if (_merge is not { } m) return;
+        if (m.Target is not { } target) { _mergeError = "Choose the account to merge into."; return; }
+        bool over = m.Override && User.CanApprove;
+        _mergeError = Errors.Try(() => User.Execute(book =>
+        {
+            var a = book.GetAccount(m.Id);
+            var t = book.GetAccount(target);
+            if (ReferenceEquals(a, t)) throw new AccountingException(ErrorCode.InvalidArgument, "Choose another account to merge into.");
+            if (a.IsAncestorOf(t)) throw new AccountingException(ErrorCode.InvalidArgument, "An account cannot be merged into one of its own sub-accounts.");
+            if (a.Type != t.Type)
+                throw new AccountingException(ErrorCode.IncompatibleAccountType,
+                    $"Only accounts of the same type can be merged: {a.FullName} is {LedgerMaps.TypeName(a.Type)}, {t.FullName} is {LedgerMaps.TypeName(t.Type)}. Change the type of one of them first.");
+            if (!SameCommodity(a, t))
+                throw new AccountingException(ErrorCode.InvalidArgument, $"{a.FullName} ({a.Commodity?.Mnemonic}) and {t.FullName} ({t.Commodity?.Mnemonic}) are kept in different commodities and cannot be merged.");
+            var txns = a.Splits.Select(s => s.Transaction).Distinct().ToList();
+            if (t.Placeholder && txns.Count > 0)
+                throw new AccountingException(ErrorCode.InvalidArgument, $"{t.FullName} is a placeholder and cannot take the transactions of {a.FullName}.");
+            var lockDate = PeriodLock.GetLockDate(book);
+            if (!over)
+            {
+                // refuse before anything is changed
+                if (txns.FirstOrDefault(x => x.IsReadOnly) is { } readOnly)
+                    throw new AccountingException(ErrorCode.ReadOnly, $"{a.FullName} has read-only transactions ({readOnly.EffectiveReadOnlyReason}); merging it needs the override.");
+                if (lockDate is { } closed && txns.Any(x => x.PostedDate <= closed))
+                    throw new AccountingException(ErrorCode.ReadOnly, $"{a.FullName} has transactions in the closed period (through {Money.Date(closed)}); merging it needs the override.");
+            }
+            LedgerMaps.WithOverride(book, lockDate ?? default, over && lockDate is not null, $"account merged: {a.FullName} into {t.FullName}", () => MergeInto(a, t, over));
+        }));
+        if (_mergeError is not null) return;
+        Toasts.Success($"{m.Name} merged.");
+        _merge = null;
+    }
+
+    private static bool SameCommodity(Account a, Account b) => a.Commodity is null ? b.Commodity is null : b.Commodity is not null && a.Commodity.Equiv(b.Commodity);
+
+    /// <summary>The engine's test for duplicate siblings (Account.MergeDuplicateChildren).</summary>
+    private static bool Identical(Account a, Account b) => a.Name == b.Name && a.Code == b.Code && a.Description == b.Description
+        && a.Color == b.Color && a.Notes == b.Notes && a.Type == b.Type && SameCommodity(a, b);
+
+    /// <summary>
+    /// Merges <paramref name="a"/> into <paramref name="t"/> through the kernel's merge path, the only one that tells
+    /// the modules which account takes over (AccountDeleting/Removed with MergedInto), so that they re-point their
+    /// references instead of vetoing. The kernel offers it only for identical siblings (MergeDuplicateChildren):
+    /// the doomed account is therefore made a later sibling of the target with the target's name and details.
+    /// </summary>
+    private static void MergeInto(Account a, Account t, bool over)
+    {
+        var parent = t.Parent ?? throw new AccountingException(ErrorCode.InvalidState, "The root account cannot be a merge target.");
+        var original = (Parent: a.Parent, a.Name, a.Code, a.Description, a.Color, a.Notes);
+        try
+        {
+            // the first of two identical siblings survives: put the doomed account behind the target (MoveTo appends)
+            if (ReferenceEquals(a.Parent, parent)) a.MoveTo(t);
+            a.MoveTo(parent);
+            if (a.Name != t.Name) a.Name = t.Name;
+            if (a.Code != t.Code) a.Code = t.Code;
+            if (a.Description != t.Description) a.Description = t.Description;
+            if (a.Color != t.Color) a.Color = t.Color;
+            if (a.Notes != t.Notes) a.Notes = t.Notes;
+            parent.MergeDuplicateChildren(over);
+            if (!a.IsDeleted || t.IsDeleted) throw new AccountingException(ErrorCode.InvalidState, "The accounts could not be merged.");
+        }
+        catch
+        {
+            if (!a.IsDeleted)
+            {
+                // put the account back as it was (a veto or a read-only transaction stopped the merge)
+                try
+                {
+                    if (a.Name != original.Name) a.Name = original.Name;
+                    if (a.Code != original.Code) a.Code = original.Code;
+                    if (a.Description != original.Description) a.Description = original.Description;
+                    if (a.Color != original.Color) a.Color = original.Color;
+                    if (a.Notes != original.Notes) a.Notes = original.Notes;
+                    if (original.Parent is { } back && !ReferenceEquals(a.Parent, back)) a.MoveTo(back);
+                }
+                catch (AccountingException) { /* the original error is the one to report */ }
+            }
+            throw;
+        }
+    }
+
+    private static string Differences(Account first, Account other)
+    {
+        var d = new List<string>();
+        if (first.Code != other.Code) d.Add("code");
+        if (first.Description != other.Description) d.Add("description");
+        if (first.Color != other.Color) d.Add("colour");
+        if (first.Notes != other.Notes) d.Add("notes");
+        if (first.Type != other.Type) d.Add("type");
+        if (!SameCommodity(first, other)) d.Add("commodity");
+        return string.Join(", ", d);
+    }
+
+    private void OpenMergeDuplicates()
+    {
+        _dupError = null; _dupOverride = false; _dupAlign = false;
+        (_dupList, _dupAlignable, _dupBlocked) = ReadOr((new List<string>(), new List<string>(), new List<string>()), book =>
+        {
+            var same = new List<string>(); var alignable = new List<string>(); var blocked = new List<string>();
+            foreach (var p in new[] { book.Root }.Concat(book.Accounts))
+            {
+                string place = p.IsRoot ? "(top level)" : p.FullName;
+                foreach (var g in p.Children.GroupBy(c => c.Name).Where(g => g.Count() > 1))
+                {
+                    var first = g.First();
+                    int identical = g.Skip(1).Count(x => Identical(first, x));
+                    if (identical > 0) same.Add($"{place}: {(identical + 1).ToString(CultureInfo.InvariantCulture)} identical accounts named \"{g.Key}\"");
+                    foreach (var x in g.Skip(1).Where(x => !Identical(first, x)))
+                    {
+                        string line = $"{place}: \"{g.Key}\"{(x.Code.Length > 0 ? " (code " + x.Code + ")" : "")} differs in {Differences(first, x)}";
+                        if (x.Type == first.Type && SameCommodity(first, x)) alignable.Add(line); else blocked.Add(line);
+                    }
+                }
+            }
+            return (same, alignable, blocked);
+        });
+        _dupOpen = true;
+    }
+
+    /// <summary>Gives same-named siblings of equal type and commodity the details of the first one, so that the engine treats them as duplicates.</summary>
+    private static void AlignDuplicates(Account parent)
+    {
+        foreach (var g in parent.Children.GroupBy(c => c.Name).Where(g => g.Count() > 1).ToList())
+        {
+            var first = g.First();
+            foreach (var x in g.Skip(1))
+            {
+                if (x.Type != first.Type || !SameCommodity(first, x)) continue;
+                if (x.Code != first.Code) x.Code = first.Code;
+                if (x.Description != first.Description) x.Description = first.Description;
+                if (x.Color != first.Color) x.Color = first.Color;
+                if (x.Notes != first.Notes) x.Notes = first.Notes;
+            }
+        }
+    }
+
+    private void DoMergeDuplicates()
+    {
+        bool over = _dupOverride && User.CanApprove;
+        bool align = _dupAlign;
+        int merged = 0;
+        _dupError = Errors.Try(() => User.Execute(book =>
+        {
+            var lockDate = PeriodLock.GetLockDate(book);
+            LedgerMaps.WithOverride(book, lockDate ?? default, over && lockDate is not null, "duplicate accounts merged", () =>
+            {
+                // repeat until stable: merging two parents can create new duplicates below them
+                for (int pass = 0; pass < 20; pass++)
+                {
+                    int before = merged;
+                    foreach (var p in new[] { book.Root }.Concat(book.Accounts).ToList())
+                    {
+                        if (p.IsDeleted) continue;
+                        if (align) AlignDuplicates(p);
+                        merged += p.MergeDuplicateChildren(over);
+                    }
+                    if (merged == before) break;
+                }
+            });
+        }));
+        if (_dupError is not null) return;
+        _dupOpen = false;
+        if (merged > 0) Toasts.Success($"{merged.ToString(CultureInfo.InvariantCulture)} duplicate accounts merged.");
+        else Toasts.Warning("No accounts were merged: the accounts that share a name differ in code, description, colour, notes, type or commodity.");
+    }
+
+    // ---- renumber
+
+    private void OpenRenumber(Guid? parentId)
+    {
+        _renError = _renIntervalError = null;
+        _renParent = parentId; _renInterval = 10; _renDigits = 0;
+        _renPrefix = ReadOr("", book => parentId is { } id ? book.FindAccount(id)?.Code ?? "" : "");
+        PreviewRenumber();
+        _renOpen = true;
+    }
+
+    private void RenParentChanged(Guid? id)
+    {
+        _renParent = id;
+        _renPrefix = ReadOr("", book => id is { } x ? book.FindAccount(x)?.Code ?? "" : "");
+        PreviewRenumber();
+    }
+
+    private void PreviewRenumber()
+    {
+        _renIntervalError = _renInterval <= 0 ? "The interval must be at least 1." : null;
+        int interval = _renInterval <= 0 ? 10 : _renInterval;
+        string prefix = _renPrefix.Trim();
+        int minDigits = Math.Clamp(_renDigits, 0, 12);
+        var parentId = _renParent;
+        _renPreview = ReadOr<IReadOnlyList<RenRow>>(Array.Empty<RenRow>(), book =>
+        {
+            var parent = parentId is { } id ? book.FindAccount(id) : book.Root;
+            if (parent is null) return Array.Empty<RenRow>();
+            var children = parent.SortedChildren();
+            int digits = Math.Max(minDigits, AccountRenumberer.MinimumDigits(children.Count, interval));
+            return children.Select((c, i) =>
+            {
+                string number = ((long)interval * (i + 1)).ToString(CultureInfo.InvariantCulture).PadLeft(digits, '0');
+                return new RenRow(c.Name, c.Code, prefix.Length == 0 ? number : $"{prefix}-{number}");
+            }).ToList();
+        });
+    }
+
+    private void DoRenumber()
+    {
+        if (_renInterval <= 0) { _renIntervalError = "The interval must be at least 1."; return; }
+        string prefix = _renPrefix.Trim();
+        int interval = _renInterval, digits = Math.Clamp(_renDigits, 0, 12);
+        var parentId = _renParent;
+        int count = 0;
+        _renError = Errors.Try(() => User.Execute(book =>
+        {
+            var parent = parentId is { } id ? book.GetAccount(id) : book.Root;
+            count = AccountRenumberer.Renumber(parent, prefix, interval, digits).Count;
+        }));
+        if (_renError is not null) return;
+        _renOpen = false;
+        Toasts.Success($"{count.ToString(CultureInfo.InvariantCulture)} account codes renumbered.");
+    }
+}

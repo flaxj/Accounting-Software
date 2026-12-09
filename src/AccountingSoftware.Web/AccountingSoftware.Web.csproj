@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountingSoftware.Web.Shared\AccountingSoftware.Web.Shared.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Web.Ledger\AccountingSoftware.Web.Ledger.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Web.BusinessUi\AccountingSoftware.Web.BusinessUi.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Web.Banking\AccountingSoftware.Web.Banking.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Web.Insights\AccountingSoftware.Web.Insights.csproj" />
+    <ProjectReference Include="..\AccountingSoftware.Web.AuditUi\AccountingSoftware.Web.AuditUi.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+</Project>

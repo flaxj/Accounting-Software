@@ -1,0 +1,25 @@
+@page "/Error"
+@attribute [ExcludeFromInteractiveRouting]
+@using System.Diagnostics
+
+<PageTitle>Error</PageTitle>
+<PageHeader Title="Something went wrong" Subtitle="The request could not be completed." />
+<div class="alert alert-danger" role="alert">
+    <Icon Name="warning" />
+    <div>
+        <p>The application ran into an unexpected problem while handling this request. Your book file is not affected.</p>
+        @if (!string.IsNullOrEmpty(RequestId))
+        {
+            <p class="muted">Request ID: <code>@RequestId</code></p>
+        }
+        <p><a class="btn" href="/">Back to the dashboard</a></p>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    private string? RequestId { get; set; }
+
+    protected override void OnInitialized() => RequestId = Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

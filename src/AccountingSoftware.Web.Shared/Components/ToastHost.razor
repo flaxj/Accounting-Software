@@ -1,0 +1,56 @@
+@* Renders the toasts of the circuit's ToastService. Placed once, in the layout. *@
+@implements IDisposable
+@inject ToastService Toasts
+
+<div class="toast-host no-print" aria-live="polite" aria-atomic="false">
+    @foreach (var t in Toasts.Toasts)
+    {
+        <div class="toast toast-@t.Level.ToString().ToLowerInvariant()" role="@(t.Level == ToastLevel.Error ? "alert" : "status")" @key="t.Id">
+            <Icon Name="@IconOf(t.Level)" />
+            <span class="toast-message">@t.Message</span>
+            <button type="button" class="btn btn-icon" aria-label="Dismiss notification" @onclick="() => Toasts.Dismiss(t.Id)"><Icon Name="close" Size="12" /></button>
+        </div>
+    }
+</div>
+
+@code {
+    private readonly Dictionary<Guid, CancellationTokenSource> _timers = new();
+
+    protected override void OnInitialized() => Toasts.Changed += OnChanged;
+
+    private void OnChanged() => _ = InvokeAsync(() =>
+    {
+        foreach (var t in Toasts.Toasts)
+        {
+            if (t.Seconds <= 0 || _timers.ContainsKey(t.Id)) continue;
+            var cts = new CancellationTokenSource();
+            _timers[t.Id] = cts;
+            _ = DismissLater(t, cts.Token);
+        }
+        StateHasChanged();
+    });
+
+    private async Task DismissLater(Toast toast, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(toast.Seconds), token);
+            Toasts.Dismiss(toast.Id);
+        }
+        catch (TaskCanceledException) { }
+        finally { _timers.Remove(toast.Id); }
+    }
+
+    private static string IconOf(ToastLevel level) => level switch
+    {
+        ToastLevel.Success => "check",
+        ToastLevel.Warning or ToastLevel.Error => "warning",
+        _ => "info",
+    };
+
+    public void Dispose()
+    {
+        Toasts.Changed -= OnChanged;
+        foreach (var cts in _timers.Values) cts.Cancel();
+    }
+}

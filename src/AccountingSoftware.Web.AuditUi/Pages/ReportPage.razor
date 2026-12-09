@@ -1,0 +1,13 @@
+@page "/audit/report"
+@page "/audit/engagements/{Id:guid}/report"
+@inherits AuditPageBase
+
+<EngagementShell Ctx="Ctx" Engagements="Engagements" Sub="report" OnSelect="@((Guid id) => SelectEngagement(id, "report"))"
+                 Title="Audit report" Subtitle="Preview, issue and verify the auditor's report; download the report, the management letter and the working-paper file.">
+    <ChildContent>
+        @if (Ctx is { } c)
+        {
+            <ReportPanel @key="c.Id" />
+        }
+    </ChildContent>
+</EngagementShell>

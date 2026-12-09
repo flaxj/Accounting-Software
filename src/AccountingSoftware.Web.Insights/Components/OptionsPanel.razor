@@ -1,0 +1,47 @@
+@* The full options dialog of a report, generated from its typed option definitions: one tab per option page,
+   value editors first, then the on/off flags. *@
+@if (Options is not null)
+{
+    var pages = Options.Definitions.Select(d => d.Page).Distinct().ToList();
+    <div class="options-panel card">
+        <Tabs @bind-Active="_page" AriaLabel="Report option pages">
+            @foreach (var pg in pages)
+            {
+                var defs = Options.Definitions.Where(d => d.Page == pg).ToList();
+                <Tab Id="@(IdPrefix + "-page-" + pages.IndexOf(pg))" Title="@pg">
+                    <div class="stack" style="padding-top: var(--sp-3)">
+                        @if (defs.Any(d => d.Kind != OptionKind.Flag))
+                        {
+                            <div class="form-grid">
+                                @foreach (var def in defs.Where(d => d.Kind != OptionKind.Flag))
+                                {
+                                    <div @key="def.Key" style="@(def.Kind == OptionKind.Accounts ? "grid-column: 1 / -1" : null)">
+                                        <OptionEditor Options="Options" Def="def" OnChanged="OnChanged" IdPrefix="@IdPrefix" Disabled="Disabled" />
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @if (defs.Any(d => d.Kind == OptionKind.Flag))
+                        {
+                            <div class="form-grid" style="gap: var(--sp-1) var(--sp-4)">
+                                @foreach (var def in defs.Where(d => d.Kind == OptionKind.Flag))
+                                {
+                                    <OptionEditor @key="def.Key" Options="Options" Def="def" OnChanged="OnChanged" IdPrefix="@IdPrefix" Disabled="Disabled" />
+                                }
+                            </div>
+                        }
+                    </div>
+                </Tab>
+            }
+        </Tabs>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public ReportOptions? Options { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public string IdPrefix { get; set; } = "opt";
+    [Parameter] public bool Disabled { get; set; }
+
+    private string? _page;
+}

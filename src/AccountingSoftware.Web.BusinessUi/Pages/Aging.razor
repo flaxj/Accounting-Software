@@ -1,0 +1,217 @@
+@page "/business/aging/{Kind}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>@Title</PageTitle>
+<BizStyles />
+<PageHeader Title="@Title" Subtitle="@("As of " + Money.Date(_reportDate ?? _today))"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb(Title) })">
+    <Actions>
+        <DownloadButton Label="Export CSV" FileName="@((_receivable ? "receivable" : "payable") + "-aging.csv")" ContentType="text/csv" Text="BuildCsv" Class="btn" />
+        <button type="button" class="btn" onclick="window.print()"><Icon Name="print" /> Print</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@(_loadError ?? Error)" />
+    <div class="biz-filter no-print">
+        <FormField Label="Report date" For="aging-date"><DateInput Id="aging-date" Value="_reportDate" ValueChanged="DateChanged" /></FormField>
+        <FormField Label="Age by" For="aging-by">
+            <select id="aging-by" class="input input-select" value="@(_byDue ? "due" : "post")" @onchange="ByChanged">
+                <option value="due">Due date</option>
+                <option value="post">Posting date</option>
+            </select>
+        </FormField>
+        <FormField Label="Sort by" For="aging-sort">
+            <select id="aging-sort" class="input input-select" value="@_sort.ToString()" @onchange="SortChanged">
+                <option value="@AgingSort.Name">Name</option>
+                <option value="@AgingSort.Total">Total</option>
+                <option value="@AgingSort.OldestBucket">Oldest bucket first</option>
+            </select>
+        </FormField>
+        <label class="checkbox"><input type="checkbox" checked="@_descending" @onchange="e => { _descending = e.Value is true; Load(); }" /> Descending</label>
+        <label class="checkbox"><input type="checkbox" checked="@_zero" @onchange="e => { _zero = e.Value is true; Load(); }" /> Show zero balances</label>
+        <label class="checkbox"><input type="checkbox" checked="@_inactive" @onchange="e => { _inactive = e.Value is true; Load(); }" /> Include inactive</label>
+    </div>
+
+    @if (_totals.Count > 0)
+    {
+        <div class="grid grid-2 mb-4">
+            <section class="card">
+                <div class="card-header"><h2>Totals</h2></div>
+                <table class="table table-dense">
+                    <caption class="sr-only">Totals by account</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Account</th><th scope="col" class="num">Pre-payment</th><th scope="col" class="num">Current</th><th scope="col" class="num">0-30</th>
+                            <th scope="col" class="num">31-60</th><th scope="col" class="num">61-90</th><th scope="col" class="num">91+</th><th scope="col" class="num">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var t in _totals)
+                        {
+                            <tr>
+                                <th scope="row">@t.Account (@t.Currency.Mnemonic)</th>
+                                <td class="num"><MoneyText Value="t.B.PrePayment" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="t.B.Current" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="t.B.Days0To30" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="t.B.Days31To60" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="t.B.Days61To90" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num"><MoneyText Value="t.B.Days91Plus" Commodity="t.Currency" BlankZero /></td>
+                                <td class="num strong"><MoneyText Value="t.B.Total" Commodity="t.Currency" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </section>
+            <section class="card">
+                <ErrorPanel Title="The chart could not be drawn">
+                    <BarChart Categories="@BucketNames" Series="@_series" Title="Open amounts by age" AriaLabel="@(Title + ": open amounts by age bucket")" Height="200" />
+                </ErrorPanel>
+            </section>
+        </div>
+    }
+
+    <DataTable TItem="Row" Items="_rows" PageSize="50" Caption="@Title" SearchText="@(r => r.Number + " " + r.Name)" SearchPlaceholder="Search name or number..."
+               OnRowClick="r => Nav.NavigateTo(Biz.OwnerUrl(r.OwnerKey))" EmptyText="@(_receivable ? "Nobody owes anything on this date." : "Nothing is owed on this date.")"
+               RowClass="@(r => r.Active ? null : "muted")">
+        <Column TItem="Row" Title="Number" Value="r => r.Number" Width="7em" />
+        <Column TItem="Row" Title="@(_receivable ? "Customer" : "Vendor / employee")" Value="r => r.Name">
+            <Template Context="r"><a href="@Biz.OwnerUrl(r.OwnerKey)" @onclick:stopPropagation>@r.Name</a>@if (!r.Active) {<span class="muted"> (inactive)</span>}</Template>
+        </Column>
+        @if (_totals.Count > 1)
+        {
+            <Column TItem="Row" Title="Account" Value="r => r.Account" />
+        }
+        <Column TItem="Row" Title="Pre-payment" Numeric SortBy="r => r.B.PrePayment"><Template Context="r"><MoneyText Value="r.B.PrePayment" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="Current" Numeric SortBy="r => r.B.Current"><Template Context="r"><MoneyText Value="r.B.Current" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="0-30 days" Numeric SortBy="r => r.B.Days0To30"><Template Context="r"><MoneyText Value="r.B.Days0To30" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="31-60 days" Numeric SortBy="r => r.B.Days31To60"><Template Context="r"><MoneyText Value="r.B.Days31To60" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="61-90 days" Numeric SortBy="r => r.B.Days61To90"><Template Context="r"><MoneyText Value="r.B.Days61To90" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="91+ days" Numeric SortBy="r => r.B.Days91Plus"><Template Context="r"><MoneyText Value="r.B.Days91Plus" Commodity="r.Currency" BlankZero /></Template></Column>
+        <Column TItem="Row" Title="Total" Numeric SortBy="r => r.B.Total"><Template Context="r"><strong><MoneyText Value="r.B.Total" Commodity="r.Currency" /></strong></Template></Column>
+        <Column TItem="Row" Title="Statement" Sortable="false" Width="6em">
+            <Template Context="r"><a href="@(Biz.Prefix + "/statements?owner=" + Uri.EscapeDataString(r.OwnerKey))" @onclick:stopPropagation>Statement</a></Template>
+        </Column>
+    </DataTable>
+    <p class="muted small mt-2">Amounts are positive when @(_receivable ? "owed by the customer" : "owed to the vendor or employee"); pre-payments are negative.
+        A document is aged from its @(_byDue ? "due" : "posting") date in 30-day steps.</p>
+
+    @if (_unprocessed.Count > 0)
+    {
+        <section class="card card-flush mt-4">
+            <div class="card-header"><h2>Not processed through documents or payments</h2><span class="spacer"></span><Badge Kind="warning" Text="@(Biz.Int(_unprocessed.Count) + " entries")" /></div>
+            <p class="muted" style="padding: 0 var(--sp-3)">These ledger entries sit in the @(_receivable ? "receivable" : "payable") accounts but belong to no document or payment, so they are not aged.</p>
+            <DataTable TItem="Loose" Items="_unprocessed" PageSize="25" Caption="Unprocessed entries" Key="u => u.SplitId">
+                <Column TItem="Loose" Title="Date" Value="u => Money.Date(u.Date)" InitialSort="asc" />
+                <Column TItem="Loose" Title="Account" Value="u => u.Account" />
+                <Column TItem="Loose" Title="Description" Value="u => u.Description" />
+                <Column TItem="Loose" Title="Amount" Numeric SortBy="u => u.Amount"><Template Context="u"><MoneyText Value="u.Amount" Commodity="u.Currency" /></Template></Column>
+            </DataTable>
+        </section>
+    }
+</RequireBook>
+
+@code {
+    [Parameter] public string Kind { get; set; } = "receivable";
+
+    private sealed record Row(string OwnerKey, string Number, string Name, string Account, Commodity Currency, bool Active, AgingBuckets B);
+    private sealed record Total(string Account, Commodity Currency, AgingBuckets B);
+    private sealed record Loose(Guid SplitId, DateOnly Date, string Account, string Description, Rational Amount, Commodity Currency);
+
+    private static readonly string[] BucketNames = { "Pre-payment", "Current", "0-30", "31-60", "61-90", "91+" };
+
+    private bool _receivable = true, _byDue = true, _zero, _inactive, _descending;
+    private AgingSort _sort = AgingSort.Name;
+    private DateOnly? _reportDate;
+    private DateOnly _today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private List<Row> _rows = new();
+    private List<Total> _totals = new();
+    private List<Loose> _unprocessed = new();
+    private List<ChartSeriesModel> _series = new();
+    private string? _loadError;
+
+    private string Title => _receivable ? "Receivable aging" : "Payable aging";
+
+    protected override void OnParametersSet()
+    {
+        bool receivable = !string.Equals(Kind, "payable", StringComparison.OrdinalIgnoreCase);
+        if (receivable != _receivable) { _receivable = receivable; Load(); }
+    }
+
+    protected override void OnInitialized()
+    {
+        _receivable = !string.Equals(Kind, "payable", StringComparison.OrdinalIgnoreCase);
+        base.OnInitialized();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void DateChanged(DateOnly? date)
+    {
+        _reportDate = date;
+        Load();
+    }
+
+    private void ByChanged(ChangeEventArgs e)
+    {
+        _byDue = e.Value?.ToString() != "post";
+        Load();
+    }
+
+    private void SortChanged(ChangeEventArgs e)
+    {
+        _sort = Enum.TryParse<AgingSort>(e.Value?.ToString(), out var s) ? s : AgingSort.Name;
+        Load();
+    }
+
+    private void Load()
+    {
+        _loadError = null;
+        try
+        {
+            ReadOr(false, book =>
+            {
+                var biz = book.Business();
+                _today = book.Clock.Today();
+                var report = biz.GetAging(new AgingOptions
+                {
+                    Receivable = _receivable, ReportDate = _reportDate, ByDueDate = _byDue, ShowZeroBalances = _zero, IncludeInactive = _inactive,
+                    Sort = _sort, Descending = _descending,
+                });
+                _rows = report.Rows.Select(r => new Row(Biz.Key(r.Owner), r.OwnerNumber, r.OwnerName, r.Account.FullName, r.Account.Commodity ?? book.DefaultCurrency, r.Active, r.Buckets)).ToList();
+                _totals = report.AccountTotals.Select(t => new Total(t.Account.FullName, t.Account.Commodity ?? book.DefaultCurrency, t.Buckets)).ToList();
+                _unprocessed = report.Unprocessed.Select(s => new Loose(s.Id, s.Transaction.PostedDate, s.Account?.FullName ?? "", s.Transaction.Description,
+                    s.Account is { } a ? a.ToDisplaySign(s.Amount) : s.Amount, s.Account?.Commodity ?? book.DefaultCurrency)).ToList();
+                _series = _totals.Select(t => new ChartSeriesModel(t.Account + " (" + t.Currency.Mnemonic + ")", new[]
+                {
+                    Money.ToChartValue(t.B.PrePayment), Money.ToChartValue(t.B.Current), Money.ToChartValue(t.B.Days0To30),
+                    Money.ToChartValue(t.B.Days31To60), Money.ToChartValue(t.B.Days61To90), Money.ToChartValue(t.B.Days91Plus),
+                })).ToList();
+                return true;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _loadError = Errors.Friendly(ex);
+            _rows = new(); _totals = new(); _unprocessed = new(); _series = new();
+        }
+    }
+
+    private string BuildCsv()
+    {
+        var rows = new List<IEnumerable<string>> { new[] { "Number", "Name", "Account", "Currency", "Pre-payment", "Current", "0-30", "31-60", "61-90", "91+", "Total" } };
+        string F(Rational v, Commodity c) => Money.Format(v, c, group: false);
+        rows.AddRange(_rows.Select(r => (IEnumerable<string>)new[]
+        {
+            r.Number, r.Name, r.Account, r.Currency.Mnemonic, F(r.B.PrePayment, r.Currency), F(r.B.Current, r.Currency), F(r.B.Days0To30, r.Currency),
+            F(r.B.Days31To60, r.Currency), F(r.B.Days61To90, r.Currency), F(r.B.Days91Plus, r.Currency), F(r.B.Total, r.Currency),
+        }));
+        rows.AddRange(_totals.Select(t => (IEnumerable<string>)new[]
+        {
+            "", "Total", t.Account, t.Currency.Mnemonic, F(t.B.PrePayment, t.Currency), F(t.B.Current, t.Currency), F(t.B.Days0To30, t.Currency),
+            F(t.B.Days31To60, t.Currency), F(t.B.Days61To90, t.Currency), F(t.B.Days91Plus, t.Currency), F(t.B.Total, t.Currency),
+        }));
+        return Biz.Csv(rows);
+    }
+}

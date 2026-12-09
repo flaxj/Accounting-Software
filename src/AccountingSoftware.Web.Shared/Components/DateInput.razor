@@ -1,0 +1,65 @@
+@* Date box bound to DateOnly?. The browser's date control always exchanges ISO yyyy-MM-dd, so it is culture-safe.
+   A date outside Min..Max (or text that is no date) is not passed on: the bound value stays, the box is marked
+   invalid and a message below it says which dates are allowed. *@
+<input type="date" id="@Id" class="input input-date @Class" value="@Money.Date(Value)" min="@Money.Date(Min)" max="@Money.Date(Max)"
+       required="@Required" disabled="@Disabled" aria-invalid="@(_invalid ? "true" : null)" aria-label="@AriaLabel" @onchange="OnChange" />
+@if (_message is not null)
+{
+    <span class="field-error" role="alert">@_message</span>
+}
+
+@code {
+    [Parameter] public DateOnly? Value { get; set; }
+    [Parameter] public EventCallback<DateOnly?> ValueChanged { get; set; }
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public DateOnly? Min { get; set; }
+    [Parameter] public DateOnly? Max { get; set; }
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private bool _invalid;
+    private string? _message;
+    private DateOnly? _valueWhenRefused;
+
+    protected override void OnParametersSet()
+    {
+        // the owner moved the value after a refused entry: the message no longer describes what the box shows
+        if (_message is not null && Value != _valueWhenRefused) { _message = null; _invalid = false; }
+    }
+
+    private async Task OnChange(ChangeEventArgs e)
+    {
+        string text = e.Value?.ToString() ?? "";
+        if (text.Length == 0)
+        {
+            _invalid = Required;
+            _message = null;
+            await ValueChanged.InvokeAsync(null);
+        }
+        else if (!Money.TryParseDate(text, out var date))
+        {
+            Refuse("Enter a date as yyyy-mm-dd.");
+        }
+        else if ((Min is { } min && date < min) || (Max is { } max && date > max))
+        {
+            Refuse(Min is not null && Max is not null ? $"Choose a date from {Money.Date(Min)} to {Money.Date(Max)}."
+                : Min is not null ? $"Choose a date on or after {Money.Date(Min)}."
+                : $"Choose a date on or before {Money.Date(Max)}.");
+        }
+        else
+        {
+            _invalid = false;
+            _message = null;
+            await ValueChanged.InvokeAsync(date);
+        }
+    }
+
+    private void Refuse(string message)
+    {
+        _invalid = true;
+        _message = message;
+        _valueWhenRefused = Value;
+    }
+}

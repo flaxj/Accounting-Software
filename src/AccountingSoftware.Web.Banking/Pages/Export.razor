@@ -1,0 +1,141 @@
+@page "/banking/export"
+@inherits BankingPage
+
+<PageTitle>Export</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Export to CSV" Subtitle="The account tree and the transactions of chosen accounts as CSV files"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Export") })" />
+
+<RequireBook>
+    <FormError Message="@Error" />
+
+    <fieldset class="fieldset mb-4">
+        <legend>CSV options</legend>
+        <div class="bk-toolbar mb-0">
+            <div class="field">
+                <label for="exp-sep">Separator</label>
+                <select id="exp-sep" class="input" @bind="_separator">
+                    <option value=",">Comma</option>
+                    <option value=";">Semicolon</option>
+                    <option value="@("\t")">Tab</option>
+                    <option value="|">Pipe</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="exp-date">Date format</label>
+                <select id="exp-date" class="input" @bind="_dateFormat">
+                    <option value="yyyy-MM-dd">2026-12-31 (ISO)</option>
+                    <option value="dd/MM/yyyy">31/12/2026</option>
+                    <option value="MM/dd/yyyy">12/31/2026</option>
+                    <option value="dd.MM.yyyy">31.12.2026</option>
+                </select>
+            </div>
+            <label class="checkbox"><input type="checkbox" @bind="_quoteAll" /> Quote every field</label>
+        </div>
+    </fieldset>
+
+    <div class="grid grid-2">
+        <section class="card" aria-labelledby="exp-tree-h">
+            <h2 class="mt-0" id="exp-tree-h">Account tree</h2>
+            <p class="muted">Every account with type, full name, code, description, colour, notes, commodity and flags (@Bk.Int(_accountCount) account(s)). The file can be imported into another book.</p>
+            <div class="form-actions">
+                <DownloadButton Label="Download account tree" FileName="accounts.csv" ContentType="text/csv" Text="AccountTree" Class="btn-primary" />
+                <a class="btn" href="@AreaNav.ImportAccounts">Import an account file</a>
+            </div>
+        </section>
+
+        <section class="card" aria-labelledby="exp-txn-h">
+            <h2 class="mt-0" id="exp-txn-h">Transactions</h2>
+            <div class="form">
+                <div class="form-grid">
+                    <FormField Label="From" For="exp-from" Hint="Empty: from the first transaction.">
+                        <DateInput Id="exp-from" Value="_from" ValueChanged="d => { _from = d; _rangeError = null; }" />
+                    </FormField>
+                    <FormField Label="To" For="exp-to" Hint="Empty: to the last transaction." Error="@_rangeError">
+                        <DateInput Id="exp-to" Value="_to" ValueChanged="d => { _to = d; _rangeError = null; }" />
+                    </FormField>
+                </div>
+                <FormField Label="Layout" For="exp-layout">
+                    <select id="exp-layout" class="input" @bind="_layout">
+                        <option value="multi">One line per split (complete, can be imported again)</option>
+                        <option value="simple">One line per transaction (simple)</option>
+                    </select>
+                </FormField>
+                <label class="checkbox"><input type="checkbox" @bind="_subaccounts" /> Include the sub-accounts of the selected accounts</label>
+            </div>
+        </section>
+    </div>
+
+    <h2>Accounts to export</h2>
+    <DataTable TItem="Row" Items="_rows" PageSize="25" Caption="Accounts whose transactions are exported" Key="r => r.Id" SearchText="r => r.Name + ' ' + r.Type"
+               SearchPlaceholder="Filter accounts..." Selectable @bind-SelectedItems="_selected" EmptyText="The book has no accounts.">
+        <Toolbar>
+            <button type="button" class="btn btn-sm" @onclick="() => _selected = _rows.ToList()">Select all</button>
+            <button type="button" class="btn btn-sm" @onclick="() => _selected = Array.Empty<Row>()">Select none</button>
+            <span class="muted">@Bk.Int(_selected.Count) selected</span>
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="Row" Title="Account" Value="r => r.Name" InitialSort="asc" />
+            <Column TItem="Row" Title="Type" Value="r => r.Type" />
+            <Column TItem="Row" Title="Splits" Numeric Value="r => Bk.Int(r.Splits)" SortBy="r => r.Splits" />
+        </ChildContent>
+    </DataTable>
+    <div class="form-actions">
+        <DownloadButton Label="@($"Download transactions of {Bk.Int(_selected.Count)} account(s)")" FileName="transactions.csv" ContentType="text/csv" Text="Transactions"
+                        Disabled="@(_selected.Count == 0)" Class="btn-primary" />
+        @if (_selected.Count == 0)
+        {
+            <span class="muted">Select at least one account.</span>
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Type, int Splits);
+
+    private string _separator = ",", _dateFormat = "yyyy-MM-dd", _layout = "multi";
+    private bool _quoteAll, _subaccounts;
+    private DateOnly? _from, _to;
+    private string? _rangeError;
+    private int _accountCount;
+    private List<Row> _rows = new();
+    private IReadOnlyCollection<Row> _selected = Array.Empty<Row>();
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr(new List<Row>(), book => book.Accounts.Where(a => a.Type != AccountType.Root)
+            .Select(a => new Row(a.Id, a.FullName, Bk.TypeName(a.Type), a.Splits.Count)).ToList());
+        _accountCount = _rows.Count;
+        _selected = _rows.Where(r => _selected.Any(s => s.Id == r.Id)).ToList();
+    }
+
+    private CsvExportOptions Options() => new() { Separator = _separator, QuoteAll = _quoteAll, DateFormat = _dateFormat };
+
+    private string AccountTree() => Read(book => CsvExporter.ExportAccountTree(book, Options()));
+
+    private string Transactions()
+    {
+        // the download button is a child component: its click does not re-render this page, so every change of the
+        // message (shown and removed) has to be rendered from here
+        string? before = _rangeError;
+        _rangeError = _from is { } f && _to is { } t && t < f ? "The end date is before the start date." : null;
+        if (_rangeError != before) StateHasChanged();
+        if (_rangeError is not null) throw new AccountingException(ErrorCode.InvalidArgument, _rangeError);
+        var ids = _selected.Select(s => s.Id).ToList();
+        bool simple = _layout == "simple", subs = _subaccounts;
+        return Read(book =>
+        {
+            var accounts = new List<Account>();
+            var seen = new HashSet<Guid>();
+            void Add(Account a)
+            {
+                if (seen.Add(a.Id)) accounts.Add(a);
+                if (subs) foreach (var c in a.Children) Add(c);
+            }
+            foreach (var id in ids)
+                if (book.FindAccount(id) is { } a) Add(a);
+            return CsvExporter.ExportTransactions(book, accounts, _from, _to, simple, Options());
+        });
+    }
+}

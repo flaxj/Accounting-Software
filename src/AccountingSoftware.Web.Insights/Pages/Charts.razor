@@ -1,0 +1,63 @@
+@page "/insights/charts"
+@page "/insights/charts/{Id}"
+@inject BookHost Host
+
+<PageTitle>Charts</PageTitle>
+<PageHeader Title="@("Charts: " + Current.Label)" Subtitle="Net worth, income and expense over time, and category breakdowns."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Charts") })" />
+
+<RequireBook>
+    <div class="grid no-print mb-4" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr))">
+        @foreach (var group in Ui.ChartReports.GroupBy(c => c.Group))
+        {
+            <div class="card">
+                <h2 class="small muted mb-2">@group.Key</h2>
+                <ReportSwitch Items="@group.Select(c => new ReportSwitch.Item(c.Id, c.Label, Ui.Charts + "/" + c.Id)).ToList()" Active="@Current.Id" AriaLabel="@group.Key" />
+            </div>
+        }
+    </div>
+    <ReportWorkspace @key="Current.Id" ReportId="@Current.Id" QuickKeys="@Keys" Configure="Configure">
+        <Summary Context="r">
+            @if (r.Data is TimeSeriesData ts && ts.Dates.Count > 0)
+            {
+                <div class="grid grid-4">
+                    @foreach (var s in ts.Series.Take(4))
+                    {
+                        <StatTile Label="@(s.Name + " (last point)")" Amount="s.Values[^1]" Commodity="ts.Currency" Note="@("At " + Money.Date(ts.Dates[^1]))" />
+                    }
+                </div>
+            }
+            else if (r.Data is AccountingSoftware.Reports.ChartReports.PieData pie)
+            {
+                <div class="grid grid-3">
+                    <StatTile Label="Total" Amount="pie.Total" Commodity="pie.Currency" />
+                    <StatTile Label="Categories" Text="@pie.Slices.Count.ToString(CultureInfo.InvariantCulture)" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys =
+    {
+        "from", "to", "step", "accounts", "currency", "chartKind", "stacked", "levels", "averaging", "showTable", "showComponents", "showNet", "percentage",
+        "maxSeries", "maxSlices", "showTotal", "showPercent",
+    };
+
+    [Parameter] public string? Id { get; set; }
+
+    /// <summary>
+    /// Page defaults. The security pie starts at the depth of the deepest security account
+    /// (Assets:Investments:Broker:Stock:ACME), so every holding is a slice of its own; the option can still be
+    /// changed. (The engine now also shows accounts below the level limit, so this is a convenience, not a fix.)
+    /// </summary>
+    private void Configure(ReportOptions options)
+    {
+        if (Current.Id != "securities-piechart" || !options.Has("levels")) return;
+        int depth = Host.ReadOrDefault(book => book.Accounts.Where(a => a.Type is AccountType.Stock or AccountType.Mutual).Select(a => a.Depth).DefaultIfEmpty(2).Max(), 2);
+        options.Set("levels", Math.Clamp(depth, 2, 20));
+    }
+
+    private (string Id, string Label, string Group) Current => Ui.ChartReports.FirstOrDefault(c => c.Id == Id) is { Id: not null } found ? found : Ui.ChartReports[0];
+}

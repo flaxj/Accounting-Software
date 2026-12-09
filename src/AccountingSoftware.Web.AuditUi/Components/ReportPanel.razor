@@ -1,0 +1,252 @@
+@* The audit report: what still prevents issuing, required paragraphs, preview, issue and lock (lead auditor only),
+   verification of the hash, downloads (report as HTML and text, management letter, working-paper file). *@
+@{
+    var e = Ctx.E;
+    var blockers = Ctx.V.IssueBlockers;
+    string slug = Slug(e.ClientName) + "-" + e.PeriodEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+}
+
+@if (e.Report is { } rep)
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Audit report issued</strong> <Badge Kind="@L.Kind(rep.Opinion)" Text="@L.Opinion(rep.Opinion)" /> <Badge Kind="neutral" Text="Engagement locked" Icon="lock" /></div>
+        <dl class="au-kv">
+            <dt>Report date</dt><dd>@Money.Date(rep.ReportDate)</dd>
+            <dt>Signed by</dt><dd>@rep.SignedBy</dd>
+            <dt>Issued by</dt><dd>@Ctx.UserLabel(rep.IssuedBy), @Money.DateTime(rep.IssuedAt)</dd>
+            <dt>SHA-256 of the report text</dt><dd class="mono" style="word-break:break-all">@rep.Hash</dd>
+            <dt>Integrity</dt>
+            <dd>
+                @if (Ctx.V.ReportValid == true) { <Badge Kind="success" Icon="check" Text="Verified: the stored report matches its hash" /> }
+                else if (Ctx.V.ReportValid == false) { <Badge Kind="danger" Icon="warning" Text="FAILED: the stored report was changed after it was issued" /> }
+                <button type="button" class="btn btn-sm" @onclick="Verify">Verify hash now</button>
+                @if (_verified is { } v) { <span class="@(v ? "au-ok" : "au-bad")" role="status"> @(v ? "Verified " : "Verification failed ") @Money.DateTime(_verifiedAt)</span> }
+            </dd>
+        </dl>
+    </section>
+}
+else
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Readiness to issue</strong>
+            <Badge Kind="@(blockers.Count == 0 ? "success" : "warning")" Text="@(blockers.Count == 0 ? "Ready to issue" : $"{blockers.Count} matter(s) outstanding")" /></div>
+        @if (blockers.Count > 0)
+        {
+            <ul class="au-list">@foreach (string b in blockers) { <li>@b</li> }</ul>
+            <p class="muted small mt-2">Every step must be completed by its preparer and reviewed by another member of the team. Open the <a href="@Ctx.Href()">workspace</a> to see the steps.</p>
+        }
+        else { <p class="mb-0">Every step is completed and reviewed, the opinion is formed and no suspected contravention is pending.</p> }
+    </section>
+}
+
+@if (e.Opinion is { } op)
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Paragraphs the report must contain</strong> <Badge Kind="@L.Kind(e.Report?.Opinion ?? op.Selected)" Text="@L.Opinion(e.Report?.Opinion ?? op.Selected)" /></div>
+        <ul class="au-list">
+            @foreach (var (name, present) in Paragraphs(e.Report?.Opinion ?? op.Selected))
+            {
+                <li>@name @if (_text is not null) { <Badge Kind="@(present ? "success" : "danger")" Text="@(present ? "present" : "missing")" /> }</li>
+            }
+        </ul>
+    </section>
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>@(e.Report is null ? "Report preview" : "Report as issued")</strong>
+        <span class="spacer"></span>
+        @if (_text is not null)
+        {
+            <span class="au-inline no-print">
+                <DownloadButton Label="Report (HTML)" FileName="@($"audit-report-{slug}.html")" ContentType="text/html" Text="@(() => _html ?? "")" />
+                <DownloadButton Label="Report (text)" FileName="@($"audit-report-{slug}.txt")" ContentType="text/plain" Text="@(() => _text ?? "")" />
+            </span>
+        }
+    </div>
+    @if (e.Opinion is null) { <p class="muted mb-0">The report can be previewed once the opinion is formed in step 12.</p> }
+    else if (_previewError is not null) { <FormError Message="@_previewError" /> }
+    else if (_text is not null)
+    {
+        @if (e.Report is null)
+        {
+            <div class="au-inline au-section no-print">
+                <label for="rp-date">Report date</label>
+                <DateInput Id="rp-date" Value="_date" ValueChanged="SetDate" />
+                <span class="muted small">Draft: not issued. The preview is regenerated whenever the engagement changes.</span>
+            </div>
+        }
+        <Tabs @bind-Active="_tab" AriaLabel="Report formats">
+            <Tab Id="html" Title="Formatted">
+                <iframe class="au-frame" title="Audit report" sandbox="" srcdoc="@_html"></iframe>
+            </Tab>
+            <Tab Id="text" Title="Plain text"><pre class="au-mono" tabindex="0">@_text</pre></Tab>
+        </Tabs>
+    }
+</section>
+
+@if (e.Report is null && e.Opinion is not null)
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Issue and lock</strong></div>
+        <FormError Message="@_issueError" />
+        @if (!Ctx.IsLead)
+        {
+            <p class="mb-0">Only the lead auditor, @Ctx.UserLabel(e.LeadAuditor), issues the audit report. You are signed in as @Ctx.UserName.</p>
+        }
+        else if (Ctx.HostReadOnly) { <p class="mb-0">The book is read-only.</p> }
+        else
+        {
+            <p>Issuing stores the report, the management letter and the SHA-256 hash of the report text, completes the last step and <strong>locks the engagement for good</strong>: nothing can be changed afterwards.</p>
+            <button type="button" class="btn btn-primary" disabled="@(blockers.Count > 0)" title="@(blockers.Count > 0 ? "See 'Readiness to issue' above" : null)" @onclick="() => _confirm = true">
+                <Icon Name="lock" /> Issue the audit report dated @Money.Date(_date ?? Ctx.V.Today)</button>
+        }
+    </section>
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>Management letter and working papers</strong></div>
+    <div class="au-inline au-section no-print">
+        <DownloadButton Label="Management letter (text)" FileName="@($"management-letter-{slug}.txt")" ContentType="text/plain" Text="@(() => _letter ?? "")" Disabled="@(_letter is null)" />
+        <DownloadButton Label="Working-paper file (JSON)" FileName="@($"working-papers-{slug}.json")" ContentType="application/json" Text="WorkingPapers" />
+        <button type="button" class="btn btn-sm" @onclick="() => _showLetter = !_showLetter">@(_showLetter ? "Hide" : "Show") the management letter</button>
+    </div>
+    <p class="muted small mb-0">The management letter reports the control deficiencies (@e.ControlDeficiencies.Count) with recommendations. The working-paper file contains the engagement with every step, working paper, test result, finding, misstatement, the opinion, the report and the audit trail.</p>
+    @if (_showLetter && _letter is not null) { <pre class="au-mono mt-2" tabindex="0">@_letter</pre> }
+</section>
+
+<ConfirmDialog Visible="_confirm" Title="Issue the audit report" ConfirmText="Issue and lock" Danger OnConfirm="Issue" OnCancel="() => _confirm = false"
+               Message="@($"Issue the audit report on {e.ClientName} with the opinion '{(e.Opinion is { } o2 ? L.Opinion(o2.Selected) : "")}', dated {Money.Date(_date ?? Ctx.V.Today)}? The engagement is locked permanently.")" />
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+
+    private string? _html, _text, _letter, _previewError, _issueError, _tab;
+    private DateOnly? _date;
+    private bool _confirm, _showLetter;
+    private bool? _verified;
+    private DateTimeOffset _verifiedAt;
+    private long _version = -1;
+    private Guid _loadedId;
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version && _loadedId == Ctx.Id) return;
+        _version = Ctx.V.Version; _loadedId = Ctx.Id;
+        _date ??= Ctx.V.Today;
+        Load();
+    }
+
+    private void Load()
+    {
+        _previewError = null; _html = _text = null;
+        var e = Ctx.E;
+        try
+        {
+            if (e.Report is { } r) { _html = r.Html; _text = r.Text; _letter = r.ManagementLetter; }
+            else
+            {
+                _letter = Ctx.Query((a, x) => a.GetManagementLetter(x));
+                if (e.Opinion is not null)
+                {
+                    var date = _date;
+                    var doc = Ctx.Query((a, x) => a.PreviewReport(x, date));
+                    _html = doc.Html; _text = doc.Text;
+                }
+            }
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _previewError = Errors.Friendly(ex); }
+    }
+
+    private void SetDate(DateOnly? date) { _date = date ?? Ctx.V.Today; Load(); }
+
+    private string WorkingPapers()
+    {
+        try { return Ctx.Query((a, x) => a.ExportWorkingPapers(x)); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { return "{ \"error\": \"" + Errors.Friendly(ex).Replace("\"", "'", StringComparison.Ordinal) + "\" }"; }
+    }
+
+    private void Verify()
+    {
+        try { _verified = Ctx.Query((a, x) => a.VerifyReport(x)); _verifiedAt = DateTimeOffset.Now; }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _issueError = Errors.Friendly(ex); }
+    }
+
+    private void Issue()
+    {
+        _confirm = false;
+        var date = _date;
+        _issueError = Ctx.Act((a, x) => a.IssueReport(x, date), "Audit report issued. The engagement is locked.") ? null : Ctx.Error;
+    }
+
+    /// <summary>
+    /// The sections the report must contain for this opinion and engagement, checked against the plain-text report:
+    /// a section counts as present when its heading stands on a line of its own (the text version prints headings in
+    /// capitals), and the required statements inside the basis section are looked for after that heading.
+    /// </summary>
+    private IEnumerable<(string Name, bool Present)> Paragraphs(OpinionType opinion)
+    {
+        var e = Ctx.E;
+        var lines = (_text ?? "").Split('\n').Select(l => l.Trim()).ToList();
+        bool Heading(string heading) => lines.Any(l => l.Equals(heading, StringComparison.OrdinalIgnoreCase) && l == l.ToUpperInvariant());
+        // the paragraphs between a heading and the next heading (a line all in capitals)
+        string Body(string heading)
+        {
+            int at = lines.FindIndex(l => l.Equals(heading, StringComparison.OrdinalIgnoreCase) && l == l.ToUpperInvariant());
+            if (at < 0) return "";
+            var body = lines.Skip(at + 1).TakeWhile(l => l.Length == 0 || l != l.ToUpperInvariant() || !l.Any(char.IsLetter));
+            return string.Join("\n", body);
+        }
+        // compared with white space collapsed: a multi-line text is printed over several lines
+        static string Flat(string text) => string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        bool Says(string heading, string text) => Flat(text).Length > 0 && Flat(Body(heading)).Contains(Flat(text), StringComparison.Ordinal);
+
+        var (opinionHeading, basisHeading) = opinion switch
+        {
+            OpinionType.Unqualified => ("Opinion", "Basis for Opinion"),
+            OpinionType.Adverse => ("Adverse Opinion", "Basis for Adverse Opinion"),
+            OpinionType.Disclaimer => ("Disclaimer of Opinion", "Basis for Disclaimer of Opinion"),
+            _ => ("Qualified Opinion", "Basis for Qualified Opinion"),
+        };
+        var op = e.Opinion;
+        string signer = e.Report?.SignedBy ?? e.Team.FirstOrDefault(m => m.User == e.LeadAuditor)?.Name ?? e.LeadAuditor;
+
+        yield return ("Title: Independent Auditor's Report", lines.Count > 0 && lines.FirstOrDefault(l => l.Length > 0) == "INDEPENDENT AUDITOR'S REPORT");
+        yield return ($"Addressee ({(e.Addressee.Length > 0 ? e.Addressee : "not set in the engagement settings")})", e.Addressee.Length > 0 && lines.Contains(("To " + AuditText.AfterTo(e.Addressee)).Trim()));
+        yield return ($"Section \"{opinionHeading}\"", Heading(opinionHeading));
+        yield return ($"Section \"{basisHeading}\"", Heading(basisHeading));
+        if (op is not null)
+        {
+            switch (opinion)
+            {
+                case OpinionType.Qualified or OpinionType.QualifiedScopeLimitation:
+                    yield return ("The matter giving rise to the qualification, described in the basis section", Says(basisHeading, op.BasisForModification));
+                    break;
+                case OpinionType.Adverse:
+                    yield return ("Nature of the misstatement, stated in the basis section", Says(basisHeading, "Nature of the misstatement: " + op.MisstatementNature) && op.MisstatementNature.Trim().Length > 0);
+                    yield return ("Size of the misstatement, stated in the basis section", op.MisstatementSize is not null && Body(basisHeading).Contains("Size of the misstatement: ", StringComparison.Ordinal));
+                    break;
+                case OpinionType.Disclaimer:
+                    yield return ("Reasons for the disclaimer, stated in the basis section", Says(basisHeading, "Reasons for the disclaimer: " + op.DisclaimerReasons) && op.DisclaimerReasons.Trim().Length > 0);
+                    break;
+            }
+            if (op.Overridden) yield return ("Section \"Auditor's Judgement\" (the recommendation was overridden)", Heading("Auditor's Judgement"));
+        }
+        if (e.ReportingBasis is ReportingBasis.CashBasis or ReportingBasis.OtherBasis)
+            yield return ($"Section \"Basis of Accounting\" ({L.Of(e.ReportingBasis).ToLowerInvariant()})", Heading("Basis of Accounting"));
+        yield return ("Section \"Responsibilities of Management for the Financial Statements\"", Heading("Responsibilities of Management for the Financial Statements"));
+        yield return ("Section \"Auditor's Responsibilities for the Audit of the Financial Statements\"", Heading("Auditor's Responsibilities for the Audit of the Financial Statements"));
+        yield return ("Section \"Independence Declaration\"", Heading("Independence Declaration") && Body("Independence Declaration").Trim().Length > 0);
+        yield return ($"Section \"Report on Other Legal and Regulatory Requirements\" (suspected contraventions reported to {(e.Regulator.Length > 0 ? e.Regulator : "the regulator")})",
+            Heading("Report on Other Legal and Regulatory Requirements") && Body("Report on Other Legal and Regulatory Requirements").Trim().Length > 0);
+        yield return ("Appendix: key findings (materiality, summary of misstatements, limitations of scope, tests of controls)", Heading("Appendix: Key Findings"));
+        yield return ($"Signature of the lead auditor ({signer}), firm and date of the report", signer.Length > 0 && lines.Contains(signer.Trim()) && lines.Any(l => l.StartsWith("Date: ", StringComparison.Ordinal)));
+    }
+
+    private static string Slug(string name)
+    {
+        var chars = name.Trim().ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray();
+        string s = new string(chars).Trim('-');
+        while (s.Contains("--", StringComparison.Ordinal)) s = s.Replace("--", "-", StringComparison.Ordinal);
+        return s.Length == 0 ? "audit" : s;
+    }
+}

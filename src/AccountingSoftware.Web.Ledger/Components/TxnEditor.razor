@@ -1,0 +1,512 @@
+@* Transaction editor: new transaction or edit of an existing one. Basic mode is the one-line register entry
+   (transfer account, debit, credit); split mode is the multi-split journal form with currency, exchange rates,
+   notes and document references. Quick-fill copies the last transaction with the same description. *@
+@inherits BookComponentBase
+
+<div class="lg-editor" role="group" aria-label="@(_draft.Id is null ? "New transaction" : "Edit transaction")">
+    @if (_message is not null)
+    {
+        <FormError Message="@_message" />
+    }
+    @if (_draft.WasReadOnly)
+    {
+        <div class="alert alert-warning" role="status"><Icon Name="lock" /> <span>This transaction is read-only: @_draft.ReadOnlyReason</span></div>
+    }
+
+    @if (_basic && Anchor is { } anchor && Other is { } other)
+    {
+        <EnterArea @key="_gen" Class="lg-basic" OnEnter="() => Save()">
+            <div class="lg-mini"><label for="@(_id)-date">Date</label><DateInput Id="@(_id + "-date")" @bind-Value="_draft.Date" Required Disabled="Locked" /></div>
+            <div class="lg-mini">
+                <label for="@(_id)-num">Num</label>
+                <div class="lg-numbox">
+                    <input id="@(_id)-num" class="input" @bind="_draft.Num" maxlength="30" disabled="@Locked" autocomplete="off" />
+                    <button type="button" class="btn btn-icon" title="Next number" aria-label="Use the next number" disabled="@Locked" @onclick="NextNumber"><Icon Name="plus" Size="12" /></button>
+                </div>
+            </div>
+            <div class="lg-mini">
+                <label for="@(_id)-desc">Description</label>
+                <input id="@(_id)-desc" class="input" list="@(_id)-hints" value="@_draft.Description" maxlength="200" disabled="@Locked" autocomplete="off"
+                       @oninput="DescriptionInput" @onchange="DescriptionChanged" />
+            </div>
+            <div class="lg-mini" @onkeyup:stopPropagation>
+                <label for="@(_id)-transfer">Transfer</label>
+                <AccountPicker Id="@(_id + "-transfer")" Value="other.AccountId" ValueChanged="id => AccountChanged(other, id)" Disabled="Locked" Placeholder="Transfer account..." />
+            </div>
+            <div class="lg-mini"><label for="@(_id)-debit">@DebitLabel</label><AmountInput Id="@(_id + "-debit")" Value="anchor.Debit" ValueChanged="v => SetDebit(anchor, v)" Commodity="_draft.Currency" AllowNegative="false" Disabled="Locked" ErrorChanged="@(e => _bad.Set("basic:d", e))" /></div>
+            <div class="lg-mini"><label for="@(_id)-credit">@CreditLabel</label><AmountInput Id="@(_id + "-credit")" Value="anchor.Credit" ValueChanged="v => SetCredit(anchor, v)" Commodity="_draft.Currency" AllowNegative="false" Disabled="Locked" ErrorChanged="@(e => _bad.Set("basic:c", e))" /></div>
+        </EnterArea>
+    }
+    else
+    {
+        <EnterArea Class="lg-editor-head" OnEnter="() => Save()">
+            <div class="lg-mini"><label for="@(_id)-date">Date</label><DateInput Id="@(_id + "-date")" @bind-Value="_draft.Date" Required Disabled="Locked" /></div>
+            <div class="lg-mini">
+                <label for="@(_id)-num">Num</label>
+                <div class="lg-numbox">
+                    <input id="@(_id)-num" class="input" @bind="_draft.Num" maxlength="30" disabled="@Locked" autocomplete="off" />
+                    @if (RegisterAccountId is not null)
+                    {
+                        <button type="button" class="btn btn-icon" title="Next number" aria-label="Use the next number" disabled="@Locked" @onclick="NextNumber"><Icon Name="plus" Size="12" /></button>
+                    }
+                </div>
+            </div>
+            <div class="lg-mini">
+                <label for="@(_id)-desc">Description</label>
+                <input id="@(_id)-desc" class="input" list="@(_id)-hints" value="@_draft.Description" maxlength="200" disabled="@Locked" autocomplete="off"
+                       @oninput="DescriptionInput" @onchange="DescriptionChanged" />
+            </div>
+            <div class="lg-mini">
+                <label for="@(_id)-cur">Currency</label>
+                <CommodityPicker Id="@(_id + "-cur")" Value="@_draft.CurrencyName" ValueChanged="CurrencyChanged" Disabled="Locked" />
+            </div>
+        </EnterArea>
+        <div class="lg-mini">
+            <label for="@(_id)-notes">Notes</label>
+            <input id="@(_id)-notes" class="input" @bind="_draft.Notes" maxlength="500" disabled="@Locked" autocomplete="off" />
+        </div>
+
+        <div class="lg-splits" role="group" aria-label="Splits" @key="_gen">
+            <div class="lg-split lg-split-head" aria-hidden="true">
+                <span>Account</span><span>Memo</span><span>Action</span><span class="num">Debit</span><span class="num">Credit</span><span>R</span><span></span>
+            </div>
+            @for (int i = 0; i < _draft.Splits.Count; i++)
+            {
+                var s = _draft.Splits[i];
+                string n = (i + 1).ToString(CultureInfo.InvariantCulture);
+                <div class="lg-split" @key="s.Key">
+                    <AccountPicker Value="s.AccountId" ValueChanged="id => AccountChanged(s, id)" Disabled="Locked" AriaLabel="@($"Split {n} account")" />
+                    <EnterArea OnEnter="() => Save()"><input class="input" @bind="s.Memo" maxlength="200" disabled="@Locked" aria-label="@($"Split {n} memo")" autocomplete="off" /></EnterArea>
+                    <EnterArea OnEnter="() => Save()"><input class="input" @bind="s.Action" list="@(_id)-actions" maxlength="40" disabled="@Locked" aria-label="@($"Split {n} action")" autocomplete="off" /></EnterArea>
+                    <EnterArea OnEnter="() => Save()"><AmountInput Value="s.Debit" ValueChanged="v => SetDebit(s, v)" Commodity="_draft.Currency" AllowNegative="false" Disabled="Locked" AriaLabel="@($"Split {n} debit")" ErrorChanged="@(e => _bad.Set(s.Key + ":d", e))" /></EnterArea>
+                    <EnterArea OnEnter="() => Save()"><AmountInput Value="s.Credit" ValueChanged="v => SetCredit(s, v)" Commodity="_draft.Currency" AllowNegative="false" Disabled="Locked" AriaLabel="@($"Split {n} credit")" ErrorChanged="@(e => _bad.Set(s.Key + ":c", e))" /></EnterArea>
+                    <span class="mono num" title="@LedgerMaps.StateTitle(s.State)">@LedgerMaps.StateText(s.State)</span>
+                    <button type="button" class="btn btn-icon btn-ghost" disabled="@Locked" title="Remove split" aria-label="@($"Remove split {n}")" @onclick="() => RemoveSplit(s)"><Icon Name="trash" Size="14" /></button>
+                </div>
+                @if (s.Foreign)
+                {
+                    <EnterArea Class="lg-foreign" OnEnter="() => Save()">
+                        <span>@(s.Commodity?.Mnemonic) account in a @(_draft.Currency?.Mnemonic) transaction:</span>
+                        <label>Quantity (@(s.Commodity?.Mnemonic))
+                            <AmountInput Value="s.Quantity" ValueChanged="v => SetQuantity(s, v)" Fraction="@(s.Commodity?.Fraction ?? 100)" AllowNegative="false" Disabled="Locked" AriaLabel="@($"Split {n} quantity")" ErrorChanged="@(e => _bad.Set(s.Key + ":q", e))" />
+                        </label>
+                        <label>Rate (@(_draft.Currency?.Mnemonic) per @(s.Commodity?.Mnemonic))
+                            <AmountInput Value="s.Price" ValueChanged="v => SetPrice(s, v)" Fraction="100000000" AllowNegative="false" Disabled="Locked" AriaLabel="@($"Split {n} exchange rate")" ErrorChanged="@(e => _bad.Set(s.Key + ":p", e))" />
+                        </label>
+                        <span>Enter two of amount, quantity and rate; the third is calculated.</span>
+                    </EnterArea>
+                }
+            }
+        </div>
+        <div class="lg-totals">
+            <button type="button" class="btn btn-sm" disabled="@Locked" @onclick="AddSplit"><Icon Name="plus" Size="12" /> Add split</button>
+            <span>Debits <strong><MoneyText Value="_draft.TotalDebit" Commodity="_draft.Currency" /></strong></span>
+            <span>Credits <strong><MoneyText Value="_draft.TotalCredit" Commodity="_draft.Currency" /></strong></span>
+            @if (_draft.Imbalance.IsZero)
+            {
+                <Badge Text="Balanced" Kind="success" Icon="check" />
+            }
+            else
+            {
+                <Badge Kind="warning" Icon="warning">Out of balance by <MoneyText Value="_draft.Imbalance.Abs()" Commodity="_draft.Currency" ShowCommodity /></Badge>
+                <button type="button" class="btn btn-sm" disabled="@Locked" @onclick="BalanceRow">Put the difference on a new split</button>
+            }
+        </div>
+
+        <div class="lg-mini">
+            <label for="@(_id)-doc">Document references</label>
+            @if (_draft.Documents.Count > 0)
+            {
+                <ul class="lg-actions" style="list-style:none;padding:0;margin:0 0 4px">
+                    @foreach (var doc in _draft.Documents)
+                    {
+                        <li><Badge Kind="neutral">@doc <button type="button" class="link" disabled="@Locked" aria-label="@("Remove reference " + doc)" @onclick="() => _draft.Documents.Remove(doc)">remove</button></Badge></li>
+                    }
+                </ul>
+            }
+            <EnterArea Class="lg-numbox" OnEnter="AddDocument">
+                <input id="@(_id)-doc" class="input" @bind="_newDoc" maxlength="300" placeholder="File path, URL or reference number" disabled="@Locked" autocomplete="off" />
+                <button type="button" class="btn" disabled="@Locked" @onclick="AddDocument">Add</button>
+            </EnterArea>
+        </div>
+    }
+
+    @if (ShowOverride)
+    {
+        <div class="lg-sub">
+            <label class="checkbox"><input type="checkbox" @bind="_override" disabled="@(!User.CanApprove)" /> Override the read-only protection / closed period for this change (recorded in the transaction journal)</label>
+            @if (!User.CanApprove)
+            {
+                <span class="muted small">Only an approver or administrator can override. Signed in as @User.DisplayName (@User.RoleLabel).</span>
+            }
+            else if (_override)
+            {
+                <div class="lg-mini"><label for="@(_id)-why">Reason for the override</label><input id="@(_id)-why" class="input" @bind="_overrideReason" maxlength="200" /></div>
+            }
+        </div>
+    }
+
+    @if (_choices is not null)
+    {
+        <div class="lg-sub" role="alertdialog" aria-label="Rebalance transaction">
+            <strong><Icon Name="warning" /> @_pendingMessage</strong>
+            <fieldset>
+                <legend>How should it be balanced?</legend>
+                @foreach (var choice in _choices)
+                {
+                    <div><label class="checkbox"><input type="radio" name="@(_id)-rebalance" checked="@(choice == _choice)" @onchange="() => _choice = choice" /> @LedgerMaps.RebalanceText(choice, _registerName)</label></div>
+                }
+            </fieldset>
+            <div class="lg-actions">
+                <button type="button" class="btn btn-primary" @onclick="ApplyRebalance">Continue</button>
+                <button type="button" class="btn" @onclick="ClearPending">Cancel</button>
+            </div>
+        </div>
+    }
+    @if (_confirmReconciledMessage is not null)
+    {
+        <div class="lg-sub" role="alertdialog" aria-label="Change reconciled transaction">
+            <pre class="lg-pre"><Icon Name="warning" /> @_confirmReconciledMessage</pre>
+            <div class="lg-actions">
+                <button type="button" class="btn btn-danger" @onclick="ConfirmReconciled">Change anyway</button>
+                <button type="button" class="btn" @onclick="ClearPending">Cancel</button>
+            </div>
+        </div>
+    }
+
+    <div class="lg-actions">
+        <button type="button" class="btn btn-primary" disabled="@(Locked || _choices is not null || _confirmReconciledMessage is not null)" @onclick="() => Save()">
+            <Icon Name="check" /> @(_draft.Id is null ? "Enter transaction" : "Save changes")
+        </button>
+        @if (Anchor is not null)
+        {
+            <button type="button" class="btn" disabled="@Locked" @onclick="ToggleMode" aria-pressed="@(!_basic ? "true" : "false")">@(_basic ? "Split..." : "Basic entry")</button>
+        }
+        @if (_draft.Id is null)
+        {
+            <button type="button" class="btn" disabled="@Locked" @onclick="Reset">Clear</button>
+        }
+        @if (OnCancel.HasDelegate)
+        {
+            <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Cancel</button>
+        }
+        @if (Locked)
+        {
+            <span class="muted small">@LockedText</span>
+        }
+        else
+        {
+            <span class="muted small">Enter saves. Amounts accept arithmetic (12.50*3).</span>
+        }
+    </div>
+
+    <datalist id="@(_id)-hints">
+        @foreach (var h in _hints)
+        {
+            <option value="@h"></option>
+        }
+    </datalist>
+    <datalist id="@(_id)-actions">
+        @foreach (var a in _actions)
+        {
+            <option value="@a"></option>
+        }
+    </datalist>
+</div>
+
+@code {
+    /// <summary>Transaction to edit; null for a new transaction.</summary>
+    [Parameter] public Guid? TransactionId { get; set; }
+    /// <summary>The register the editor belongs to (anchor split, labels, numbering, quick-fill scope).</summary>
+    [Parameter] public Guid? RegisterAccountId { get; set; }
+    /// <summary>Start in the one-line basic mode when possible.</summary>
+    [Parameter] public bool Basic { get; set; }
+    [Parameter] public EventCallback<Guid> OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private readonly string _id = "tx" + Guid.NewGuid().ToString("N")[..8];
+    private TxnDraft _draft = new();
+    private (Guid?, Guid?) _loadedKey = (Guid.Empty, Guid.Empty);
+    private bool _basic;
+    private string? _message;
+    private string DebitLabel = "Debit", CreditLabel = "Credit";
+    private string _registerName = "";
+    private IReadOnlyList<string> _hints = Array.Empty<string>();
+    private IReadOnlyList<string> _actions = Array.Empty<string>();
+    private string _newDoc = "";
+    private bool _override;
+    private string _overrideReason = "";
+    private bool _needsOverride;
+    private IReadOnlyList<RebalanceChoice>? _choices;
+    private RebalanceChoice _choice;
+    private string? _pendingMessage;
+    private string? _confirmReconciledMessage;
+    private bool _confirmedReconciled;
+    /// <summary>Amount boxes holding invalid text (they keep their old value, so saving must wait).</summary>
+    private readonly InvalidInputs _bad = new();
+    /// <summary>Changed when a (re)load finds invalid boxes, so that they are created anew and forget the invalid text.</summary>
+    private int _gen;
+
+    private bool Locked => Host.IsReadOnly || !User.CanEditLedger;
+    private string LockedText => Host.IsReadOnly ? "The book is open read-only." : $"{User.RoleLabel} cannot enter transactions.";
+    private bool ShowOverride => _draft.WasReadOnly || _needsOverride;
+
+    private SplitDraft? Anchor => RegisterAccountId is { } id ? _draft.Splits.FirstOrDefault(s => s.AccountId == id) : null;
+    private SplitDraft? Other => Anchor is { } a ? _draft.Splits.FirstOrDefault(s => !ReferenceEquals(s, a)) : null;
+
+    protected override void OnParametersSet()
+    {
+        var key = (TransactionId, RegisterAccountId);
+        if (key == _loadedKey) return;
+        _loadedKey = key;
+        Load();
+    }
+
+    private void Load()
+    {
+        ClearPending();
+        if (_bad.Any) { _bad.Clear(); _gen++; }                        // only then: recreating the boxes loses the keyboard focus
+        _message = null; _override = false; _needsOverride = false; _overrideReason = ""; _newDoc = "";
+        if (!Host.IsOpen) { _draft = new TxnDraft(); return; }
+        try
+        {
+            _draft = Read(book =>
+            {
+                var account = RegisterAccountId is { } id ? book.FindAccount(id) : null;
+                (DebitLabel, CreditLabel) = RegisterService.ColumnLabels(account?.Type);
+                if (account is null) (DebitLabel, CreditLabel) = ("Debit", "Credit");
+                _registerName = account?.FullName ?? "";
+                _actions = RegisterService.ActionsFor(account is null ? RegisterType.GeneralJournal : RegisterService.RegisterTypeFor(account.Type));
+                if (TransactionId is { } tid && book.FindTransaction(tid) is { } t) return LedgerMaps.FromTransaction(book, t);
+                return LedgerMaps.NewDraft(book, account);
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _draft = new TxnDraft(); _message = Errors.Friendly(ex); }
+        _basic = Basic && CanBeBasic();
+    }
+
+    private bool CanBeBasic() => Anchor is { Foreign: false } a && _draft.Splits.Count <= 2 && _draft.Splits.All(s => !s.Foreign)
+        && _draft.Documents.Count == 0 && (Other is null || Other.Value.IsZero || Other.Value == a.Value.Negate());
+
+    private void ToggleMode()
+    {
+        if (_basic) { SyncBasic(); _basic = false; _bad.Clear(); }
+        else if (CanBeBasic()) { _basic = true; _bad.Clear(); }
+        else _message = "This transaction has several splits, another currency or document references; it can only be shown in split mode.";
+    }
+
+    /// <summary>Basic mode: the other split mirrors the register account's amount.</summary>
+    private void SyncBasic()
+    {
+        if (Anchor is not { } a) return;
+        if (Other is not { } o) { o = new SplitDraft(); _draft.Splits.Add(o); }
+        if (o.AccountId is null && a.Value.IsZero) { o.Debit = null; o.Credit = null; return; }
+        if (o.AccountId is not null) { o.Debit = a.Credit; o.Credit = a.Debit; }
+    }
+
+    private void Reset()
+    {
+        var date = _draft.Date;
+        Load();
+        if (date is not null && TransactionId is null) _draft.Date = date;
+    }
+
+    // ---- field handlers
+
+    private static void SetDebit(SplitDraft s, Rational? v) { s.Debit = v is { IsZero: false } ? v : null; if (s.Debit is not null) s.Credit = null; Recalculate(s, valueChanged: true); }
+    private static void SetCredit(SplitDraft s, Rational? v) { s.Credit = v is { IsZero: false } ? v : null; if (s.Credit is not null) s.Debit = null; Recalculate(s, valueChanged: true); }
+    private void SetQuantity(SplitDraft s, Rational? v) { s.Quantity = v is { IsZero: false } ? v : null; Recalculate(s, quantityChanged: true, fraction: _draft.Currency?.Fraction ?? 100); }
+    private void SetPrice(SplitDraft s, Rational? v) { s.Price = v is { IsZero: false } ? v : null; Recalculate(s, priceChanged: true, fraction: _draft.Currency?.Fraction ?? 100); }
+
+    /// <summary>Keeps value = quantity x rate for a split in another commodity: the field not just typed is recalculated.</summary>
+    private static void Recalculate(SplitDraft s, bool valueChanged = false, bool quantityChanged = false, bool priceChanged = false, int fraction = 100)
+    {
+        if (!s.Foreign) return;
+        var value = s.Value.Abs();
+        if (valueChanged)
+        {
+            if (value.IsZero) return;
+            if (s.Price is { IsZero: false } p) s.Quantity = (value / p).ConvertTo(s.Commodity?.Fraction ?? 100, RoundingMode.HalfUp);
+            else if (s.Quantity is { IsZero: false } q) s.Price = (value / q).Round(8);
+        }
+        else if (quantityChanged && s.Quantity is { IsZero: false } q2)
+        {
+            if (!value.IsZero) s.Price = (value / q2).Round(8);
+            else if (s.Price is { } p2) SetValue(s, (q2 * p2).ConvertTo(fraction, RoundingMode.HalfUp));
+        }
+        else if (priceChanged && s.Price is { IsZero: false } p3)
+        {
+            if (s.Quantity is { IsZero: false } q3 && value.IsZero) SetValue(s, (q3 * p3).ConvertTo(fraction, RoundingMode.HalfUp));
+            else if (!value.IsZero) s.Quantity = (value / p3).ConvertTo(s.Commodity?.Fraction ?? 100, RoundingMode.HalfUp);
+        }
+    }
+
+    private static void SetValue(SplitDraft s, Rational abs)
+    {
+        if (s.Credit is not null) s.Credit = abs; else s.Debit = abs;
+    }
+
+    private void AccountChanged(SplitDraft s, Guid? id)
+    {
+        s.AccountId = id;
+        s.Quantity = null; s.Price = null; s.QuantityNegative = false;
+        try { Read(book => { LedgerMaps.Describe(book, _draft, s); return 0; }); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _message = Errors.Friendly(ex); }
+        if (!s.Foreign) { _bad.RemovePrefix(s.Key + ":q"); _bad.RemovePrefix(s.Key + ":p"); }   // those boxes are gone
+        Recalculate(s, valueChanged: true);
+        if (_basic && s.Foreign) { SyncBasic(); _basic = false; }
+    }
+
+    private void CurrencyChanged(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        _draft.CurrencyName = name;
+        try
+        {
+            Read(book =>
+            {
+                _draft.Currency = book.Commodities.LookupUnique(name) ?? book.DefaultCurrency;
+                foreach (var s in _draft.Splits) { s.Quantity = null; s.Price = null; LedgerMaps.Describe(book, _draft, s); Recalculate(s, valueChanged: true); }
+                return 0;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _message = Errors.Friendly(ex); }
+    }
+
+    private void AddSplit()
+    {
+        var s = new SplitDraft();
+        _draft.Splits.Add(s);
+    }
+
+    private void RemoveSplit(SplitDraft s)
+    {
+        _draft.Splits.Remove(s);
+        _bad.RemovePrefix(s.Key.ToString());
+        if (_draft.Splits.Count == 0) _draft.Splits.Add(new SplitDraft());
+    }
+
+    private void BalanceRow()
+    {
+        var imbalance = _draft.Imbalance;
+        if (imbalance.IsZero) return;
+        var target = _draft.Splits.FirstOrDefault(s => s.Value.IsZero && !s.Foreign && s.SplitId is null) ?? new SplitDraft();
+        if (!_draft.Splits.Contains(target)) _draft.Splits.Add(target);
+        if (imbalance.IsPositive) { target.Credit = imbalance; target.Debit = null; } else { target.Debit = imbalance.Abs(); target.Credit = null; }
+    }
+
+    private void AddDocument()
+    {
+        var doc = _newDoc.Trim();
+        if (doc.Length == 0) return;
+        if (!_draft.Documents.Contains(doc)) _draft.Documents.Add(doc);
+        _newDoc = "";
+    }
+
+    private void NextNumber()
+    {
+        if (RegisterAccountId is not { } id) return;
+        var next = ReadOr<string?>(null, book => book.FindAccount(id) is { } a ? new RegisterService(book).NextNumber(a) : null);
+        if (next is null) _message = "This account has no last number yet. Enter a number once; the next one is then proposed.";
+        else { _draft.Num = next; _message = null; }
+    }
+
+    private void DescriptionInput(ChangeEventArgs e)
+    {
+        string text = e.Value?.ToString() ?? "";
+        _draft.Description = text;
+        if (text.Length < 2) { _hints = Array.Empty<string>(); return; }
+        _hints = ReadOr<IReadOnlyList<string>>(Array.Empty<string>(), book =>
+            new RegisterService(book).Complete(RegisterField.Description, text, RegisterAccountId is { } id ? book.FindAccount(id) : null, 12));
+    }
+
+    /// <summary>Quick-fill: on leaving the description of a still empty new transaction, copy the last one with that description.</summary>
+    private void DescriptionChanged(ChangeEventArgs e)
+    {
+        _draft.Description = e.Value?.ToString() ?? "";
+        if (_draft.Id is not null || _draft.Description.Trim().Length == 0) return;
+        bool untouched = _draft.Splits.All(s => s.Value.IsZero && (s.AccountId is null || s.AccountId == RegisterAccountId));
+        if (!untouched) return;
+        bool filled = ReadOr(false, book => LedgerMaps.QuickFill(book, _draft, RegisterAccountId is { } id ? book.FindAccount(id) : null));
+        if (!filled) return;
+        if (_basic && !CanBeBasic()) _basic = false;
+        Toasts.Info("Filled in from the last transaction with this description. Check the amounts before saving.");
+    }
+
+    // ---- saving
+
+    private void ClearPending()
+    {
+        _choices = null; _pendingMessage = null; _confirmReconciledMessage = null; _confirmedReconciled = false;
+    }
+
+    private Task ApplyRebalance()
+    {
+        var choice = _choice;
+        if (choice == RebalanceChoice.Manual) { ClearPending(); return Task.CompletedTask; }
+        return Save(choice);
+    }
+
+    private Task ConfirmReconciled()
+    {
+        _confirmedReconciled = true;
+        _confirmReconciledMessage = null;
+        return Save();
+    }
+
+    private string? Validate()
+    {
+        if (_bad.Any) return InvalidInputs.Message;
+        if (_draft.Date is null) return "Enter the posting date.";
+        if (_draft.Splits.All(s => s.IsEmpty)) return "Enter at least one split with an account and an amount.";
+        if (_draft.Splits.All(s => s.Value.IsZero) && _draft.Splits.All(s => s.Quantity is null)) return "Enter an amount.";
+        if (_override && string.IsNullOrWhiteSpace(_overrideReason)) return "Enter the reason for the override.";
+        return null;
+    }
+
+    private async Task Save(RebalanceChoice? rebalance = null)
+    {
+        if (Locked) return;
+        if (_basic) SyncBasic();
+        _message = Validate();
+        if (_message is not null) return;
+        SaveOutcome outcome;
+        try
+        {
+            var options = new SaveOptions(RegisterAccountId, _override && User.CanApprove, _overrideReason, _confirmedReconciled, rebalance);
+            outcome = User.Execute(book => LedgerMaps.Save(book, _draft, options));
+        }
+        catch (AccountingException ex)
+        {
+            if (ex.Code is ErrorCode.ReadOnly or ErrorCode.Vetoed) _needsOverride = true;
+            _message = Errors.Friendly(ex);
+            ClearPending();
+            return;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _message = Errors.Friendly(ex);
+            ClearPending();
+            return;
+        }
+
+        switch (outcome.Status)
+        {
+            case SaveStatus.NeedsRebalance:
+                _choices = outcome.Choices; _choice = outcome.Default; _pendingMessage = outcome.Message;
+                break;
+            case SaveStatus.NeedsReconcileConfirmation:
+                _confirmReconciledMessage = outcome.Message;
+                break;
+            default:
+                bool wasNew = _draft.Id is null;
+                var date = _draft.Date;
+                Toasts.Success(wasNew ? "Transaction entered." : "Transaction saved.");
+                _loadedKey = (TransactionId, RegisterAccountId);
+                Load();
+                if (wasNew && date is not null) _draft.Date = date;
+                await OnSaved.InvokeAsync(outcome.TransactionId ?? Guid.Empty);
+                break;
+        }
+    }
+}

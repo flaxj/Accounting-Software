@@ -1,0 +1,252 @@
+@inherits StepBase
+@* Phase III, step 10: perform analytical procedures. *@
+
+@{
+    var flagged = E.Analytics.Where(a => a.Flagged).ToList();
+    int unexplained = flagged.Count(a => string.IsNullOrWhiteSpace(a.Explanation));
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>Analytical procedures</strong>
+        @if (E.Analytics.Count > 0)
+        {
+            <Badge Kind="@(unexplained == 0 ? "success" : "warning")" Text="@(unexplained == 0 ? "All flagged fluctuations explained" : $"{unexplained} flagged fluctuation(s) to explain")" />
+        }
+        <span class="spacer"></span>
+        @if (Editable)
+        {
+            <button type="button" class="btn btn-primary btn-sm" @onclick="@(() => _error = Do((a, e) => a.RunAnalyticalProcedures(e), "Analytical procedures performed."))">
+                <Icon Name="refresh" /> @(E.Analytics.Count == 0 ? "Run analytical procedures" : "Run again")
+            </button>
+        }
+    </div>
+    <FormError Message="@_error" />
+    <p class="muted small">
+        Current period @Money.Date(E.PeriodStart) to @Money.Date(E.PeriodEnd) against the comparative period @Money.Date(E.PriorPeriodStart) to @Money.Date(E.PriorPeriodEnd).
+        Thresholds: comparisons @Parse.Short(E.Settings.AnalyticsThresholdPercent) %, common-size @Parse.Short(E.Settings.CommonSizeThresholdPoints) points, ratios @Parse.Short(E.Settings.RatioThresholdPercent) %,
+        monthly outliers @Parse.Short(E.Settings.TrendOutlierFactor) x the median absolute deviation. <a href="@Ctx.Href("settings")">Change thresholds</a>.
+        A fluctuation beyond its threshold is flagged and must be explained; where the area relies on analytical procedures it must also be corroborated. Running again keeps your explanations.
+    </p>
+    @foreach (var r in E.TestResults.Where(r => r.Step == Step))
+    {
+        <ResultCard R="r" />
+    }
+</section>
+
+@if (E.Analytics.Count > 0)
+{
+    <section class="card card-flush au-section">
+        <Tabs Active="@_tab" ActiveChanged="SetTab" AriaLabel="Analytical procedures">
+            @foreach (var test in AnalyticTests.Where(t => E.Analytics.Any(a => a.Test == t)))
+            {
+                var rows = E.Analytics.Where(a => a.Test == test).ToList();
+                int open = rows.Count(a => a.Flagged && string.IsNullOrWhiteSpace(a.Explanation));
+                <Tab Id="@test.ToString()" Title="@L.Test(test)" Badge="@(open > 0 ? open.ToString(CultureInfo.InvariantCulture) : null)">
+                    <DataTable TItem="AnalyticalItem" Items="rows" PageSize="25" Caption="@L.Test(test)" Key="a => a.Id" SearchText="@(a => a.Label + " " + L.Area(a.Area) + (a.Flagged ? " flagged" : ""))"
+                               SearchPlaceholder="Filter (type 'flagged' for flagged lines)..." RowClass="@(a => a.Flagged && string.IsNullOrWhiteSpace(a.Explanation) ? "au-flag" : null)"
+                               Selectable="@Editable" SelectedItems="_selected" SelectedItemsChanged="@((IReadOnlyCollection<AnalyticalItem> s) => _selected = s)" OnRowClick="Open">
+                        <Toolbar>
+                            @if (Editable)
+                            {
+                                <button type="button" class="btn btn-sm" disabled="@(!_selected.Any(a => a.Flagged))" @onclick="OpenBulk">Explain selected (@_selected.Count(a => a.Flagged))</button>
+                            }
+                        </Toolbar>
+                        <ChildContent>
+                            <Column TItem="AnalyticalItem" Title="Line" Value="a => a.Label" />
+                            <Column TItem="AnalyticalItem" Title="Area" Value="a => L.Area(a.Area)" />
+                            <Column TItem="AnalyticalItem" Title="Recorded" Numeric SortBy="a => a.Current"><Template Context="a">@L.Num(a.Current)</Template></Column>
+                            <Column TItem="AnalyticalItem" Title="Expectation" Numeric SortBy="a => a.Expectation"><Template Context="a"><span title="@a.ExpectationSource">@L.Num(a.Expectation)</span></Template></Column>
+                            <Column TItem="AnalyticalItem" Title="Difference" Numeric SortBy="a => a.Difference"><Template Context="a"><span class="@(a.Difference.IsNegative ? "neg" : "")">@L.Num(a.Difference)</span></Template></Column>
+                            <Column TItem="AnalyticalItem" Title="%" Numeric SortBy="a => a.DifferencePercent ?? Rational.Zero"><Template Context="a">@(a.DifferencePercent is { } p ? L.Num(p, 1) : "n/a")</Template></Column>
+                            <Column TItem="AnalyticalItem" Title="Threshold" Numeric SortBy="a => a.Threshold"><Template Context="a">@Parse.Short(a.Threshold)</Template></Column>
+                            <Column TItem="AnalyticalItem" Title="Status" SortBy="@(a => a.Flagged ? (string.IsNullOrWhiteSpace(a.Explanation) ? 0 : 1) : 2)" InitialSort="asc">
+                                <Template Context="a">
+                                    @if (!a.Flagged) { <span class="muted">within threshold</span> }
+                                    else if (string.IsNullOrWhiteSpace(a.Explanation)) { <Badge Kind="warning" Text="Flagged: explain" Icon="warning" /> }
+                                    else { <Badge Kind="@(a.Corroborated ? "success" : "info")" Text="@(a.Corroborated ? "Explained, corroborated" : "Explained, not corroborated")" Title="@a.Explanation" /> }
+                                </Template>
+                            </Column>
+                        </ChildContent>
+                    </DataTable>
+                </Tab>
+            }
+            <Tab Id="charts" Title="Ratio and trend charts">
+                <ErrorPanel Title="The charts could not be drawn">
+                    <div class="grid grid-2">
+                        <div>
+                            <h3 class="au-h3">Monthly trend: revenue, expenses and net income</h3>
+                            <p class="muted small">From the ledger as it was when this tab was opened or the procedures were last run.</p>
+                            @if (_months.Count > 1)
+                            {
+                                <LineChart Categories="_months" Series="_trend" AriaLabel="Monthly revenue, expenses and net income of the audited period" Height="260" />
+                            }
+                            else { <p class="muted">The period is too short for a monthly trend.</p> }
+                        </div>
+                        <div>
+                            <h3 class="au-h3">Revenue: audited period against the comparative period</h3>
+                            @if (_months.Count > 1 && _priorRevenue.Count == _months.Count)
+                            {
+                                <BarChart Categories="_months" Series="_compare" AriaLabel="Monthly revenue of the audited and the comparative period" Height="260" />
+                            }
+                            else { <p class="muted">The comparative period has a different length; no month-by-month comparison.</p> }
+                        </div>
+                        <div>
+                            <h3 class="au-h3">Ratios: change against the comparative period, in %</h3>
+                            @if (_ratioLabels.Count > 0)
+                            {
+                                <BarChart Categories="_ratioLabels" Series="_ratioChange" AriaLabel="Change of each ratio against the comparative period in percent" Height="260" />
+                                <p class="muted small">Flagged above @Parse.Short(E.Settings.RatioThresholdPercent) % in either direction.</p>
+                            }
+                            else { <p class="muted">No ratios were computed.</p> }
+                        </div>
+                        <div>
+                            <h3 class="au-h3">Ratios</h3>
+                            <div class="table-wrap">
+                                <table class="table table-dense">
+                                    <caption class="sr-only">Ratios of the audited and the comparative period</caption>
+                                    <thead><tr><th scope="col">Ratio</th><th scope="col" class="num">Audited period</th><th scope="col" class="num">Comparative</th><th scope="col" class="num">Change %</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var a in E.Analytics.Where(a => a.Test == AuditTest.RatioAnalysis))
+                                        {
+                                            <tr class="@(a.Flagged ? "au-flag" : "")"><th scope="row">@a.Label</th><td class="num">@L.Num(a.Current)</td><td class="num">@L.Num(a.Expectation)</td>
+                                                <td class="num">@(a.DifferencePercent is { } p ? L.Num(p, 1) : "n/a")</td></tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </ErrorPanel>
+            </Tab>
+        </Tabs>
+    </section>
+}
+
+<Modal Visible="@(_open is not null || _bulk)" Title="@(_bulk ? $"Explain {_selected.Count(a => a.Flagged)} fluctuation(s)" : _open?.Label ?? "")" Size="lg" OnClose="Close">
+    <ChildContent>
+        @if (_open is { } a && !_bulk)
+        {
+            <dl class="au-kv au-section">
+                <dt>Procedure</dt><dd>@L.Test(a.Test), @L.Area(a.Area)</dd>
+                <dt>Recorded</dt><dd>@L.Num(a.Current)</dd>
+                <dt>Expectation</dt><dd>@L.Num(a.Expectation) <span class="muted">(@a.ExpectationSource)</span></dd>
+                <dt>Difference</dt><dd>@L.Num(a.Difference)@(a.DifferencePercent is { } p ? $" ({L.Num(p, 1)} %)" : "") against a threshold of @Parse.Short(a.Threshold)</dd>
+                <dt>Status</dt><dd>@(a.Flagged ? "Flagged" : "Within threshold")@(a.ExplainedBy is not null ? $"; explained by {Ctx.UserLabel(a.ExplainedBy)}, {L.Time(a.ExplainedAt)}" : "")</dd>
+                @if (E.Risk(a.Area) is { Approach: SubstantiveApproach.AnalyticalProceduresEmphasis })
+                {
+                    <dt>Note</dt><dd>This area relies on analytical procedures: the explanation must be corroborated by other evidence.</dd>
+                }
+            </dl>
+            @if (a.AccountId is { } id) { <SourceView AccountId="id" /> }
+        }
+        @if (Editable && (_bulk || _open is { Flagged: true }))
+        {
+            <form id="s10-form" class="form" @onsubmit="Explain" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_explainError" />
+                <FormField Label="Explanation" For="s10-expl" Required Error="@_textError"><textarea id="s10-expl" class="input" rows="3" @bind="_text"></textarea></FormField>
+                <label class="checkbox"><input type="checkbox" @bind="_corroborated" /> Corroborated by other evidence (documents inspected, inquiry confirmed)</label>
+            </form>
+        }
+        else if (_open is { } o && o.Explanation.Length > 0)
+        {
+            <p><strong>Explanation:</strong> @o.Explanation (@(o.Corroborated ? "corroborated" : "not corroborated"))</p>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="Close">Close</button>
+        @if (Editable && (_bulk || _open is { Flagged: true })) { <button type="submit" form="s10-form" class="btn btn-primary">Save explanation</button> }
+    </Footer>
+</Modal>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.PerformAnalyticalProcedures;
+
+    private static readonly AuditTest[] AnalyticTests = { AuditTest.PeriodComparison, AuditTest.BudgetComparison, AuditTest.CommonSizeAnalysis, AuditTest.RatioAnalysis, AuditTest.MonthlyTrend };
+    private sealed record Monthly(List<string> Months, List<double> Revenue, List<double> Expenses, List<double> PriorRevenue);
+
+    private string? _tab;
+    private IReadOnlyCollection<AnalyticalItem> _selected = Array.Empty<AnalyticalItem>();
+    private AnalyticalItem? _open;
+    private bool _bulk, _corroborated = true;
+    private string _text = "";
+    private string? _error, _explainError, _textError;
+    private long _version = -1;
+    private (DateOnly, DateOnly, DateOnly, DateOnly, int, DateTimeOffset?)? _monthlyKey;
+    private List<string> _months = new(), _ratioLabels = new();
+    private List<double> _priorRevenue = new();
+    private IReadOnlyList<ChartSeriesModel> _trend = Array.Empty<ChartSeriesModel>(), _compare = Array.Empty<ChartSeriesModel>(), _ratioChange = Array.Empty<ChartSeriesModel>();
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version) return;
+        _version = Ctx.V.Version;
+        _selected = Array.Empty<AnalyticalItem>();
+        if (_open is not null) _open = E.Analytics.FirstOrDefault(a => a.Id == _open.Id);
+        var ratios = E.Analytics.Where(a => a.Test == AuditTest.RatioAnalysis && a.DifferencePercent is not null).ToList();
+        _ratioLabels = ratios.Select(a => a.Label).ToList();
+        _ratioChange = new[] { new ChartSeriesModel("Change in %", ratios.Select(a => a.DifferencePercent!.Value.ToDouble()).ToList()) };
+        if (_tab == "charts") LoadMonthly();
+    }
+
+    private void SetTab(string? tab)
+    {
+        _tab = tab;
+        if (tab == "charts") LoadMonthly();
+    }
+
+    /// <summary>
+    /// The monthly series of the charts: one pass over the ledger per month of both periods, inside the book's
+    /// gate. It is computed only when the charts tab is shown, and again only when the periods changed or the
+    /// analytical procedures were run again (not on every change of the book by any user).
+    /// </summary>
+    private void LoadMonthly()
+    {
+        var lastRun = E.TestResults.Where(r => r.Step == Step).Select(r => (DateTimeOffset?)r.RanAt).Max();
+        var key = (E.PeriodStart, E.PeriodEnd, E.PriorPeriodStart, E.PriorPeriodEnd, E.Analytics.Count, lastRun);
+        if (_monthlyKey == key) return;
+        _monthlyKey = key;
+        try
+        {
+            var m = Ctx.Query((a, e) =>
+            {
+                var months = new List<string>(); var revenue = new List<double>(); var expenses = new List<double>(); var prior = new List<double>();
+                for (var start = new DateOnly(e.PeriodStart.Year, e.PeriodStart.Month, 1); start <= e.PeriodEnd && months.Count < 36; start = start.AddMonths(1))
+                {
+                    var from = start < e.PeriodStart ? e.PeriodStart : start;
+                    var to = start.AddMonths(1).AddDays(-1) > e.PeriodEnd ? e.PeriodEnd : start.AddMonths(1).AddDays(-1);
+                    var f = FinancialData.Compute(a.Book, e, from, to);
+                    months.Add(start.ToString("yyyy-MM", CultureInfo.InvariantCulture)); revenue.Add(f.TotalRevenue.ToDouble()); expenses.Add(f.TotalExpenses.ToDouble());
+                }
+                for (var start = new DateOnly(e.PriorPeriodStart.Year, e.PriorPeriodStart.Month, 1); start <= e.PriorPeriodEnd && prior.Count < 36; start = start.AddMonths(1))
+                {
+                    var from = start < e.PriorPeriodStart ? e.PriorPeriodStart : start;
+                    var to = start.AddMonths(1).AddDays(-1) > e.PriorPeriodEnd ? e.PriorPeriodEnd : start.AddMonths(1).AddDays(-1);
+                    prior.Add(FinancialData.Compute(a.Book, e, from, to).TotalRevenue.ToDouble());
+                }
+                return new Monthly(months, revenue, expenses, prior);
+            });
+            _months = m.Months; _priorRevenue = m.PriorRevenue;
+            _trend = new[]
+            {
+                new ChartSeriesModel("Revenue", m.Revenue), new ChartSeriesModel("Expenses", m.Expenses),
+                new ChartSeriesModel("Net income", m.Revenue.Zip(m.Expenses, (r, x) => r - x).ToList()),
+            };
+            _compare = new[] { new ChartSeriesModel("Audited period", m.Revenue), new ChartSeriesModel("Comparative period", m.PriorRevenue) };
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _months = new(); }
+    }
+
+    private void Open(AnalyticalItem a) { _open = a; _bulk = false; _text = a.Explanation; _corroborated = a.Explanation.Length == 0 || a.Corroborated; _explainError = _textError = null; }
+    private void OpenBulk() { _bulk = true; _open = null; _text = ""; _corroborated = true; _explainError = _textError = null; }
+    private void Close() { _open = null; _bulk = false; }
+
+    private void Explain()
+    {
+        _textError = string.IsNullOrWhiteSpace(_text) ? "Enter the explanation." : null;
+        if (_textError is not null) return;
+        var ids = _bulk ? _selected.Where(a => a.Flagged).Select(a => a.Id).ToList() : new List<Guid> { _open!.Id };
+        var (text, corroborated) = (_text.Trim(), _corroborated);
+        _explainError = Do((a, e) => { foreach (var id in ids) a.ExplainFluctuation(e, id, text, corroborated); }, ids.Count == 1 ? "Explanation saved." : $"{ids.Count} fluctuations explained.");
+        if (_explainError is null) Close();
+    }
+}

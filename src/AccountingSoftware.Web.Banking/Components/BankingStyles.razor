@@ -1,0 +1,87 @@
+@* Layout details of the Banking area (two-pane reconcile window, wizard steps, calendar, budget grid). Everything
+   uses the shared CSS variables, so light and dark themes follow automatically. Kept in a component (instead of
+   scoped CSS) so that the rules also reach the markup of child components and need no host bundle. *@
+<style>
+    .bk-steps { display: flex; flex-wrap: wrap; gap: var(--sp-1); list-style: none; margin: 0 0 var(--sp-3); padding: 0; counter-reset: bkstep; }
+    .bk-steps li { counter-increment: bkstep; display: flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-muted); font-size: var(--fs-sm); }
+    .bk-steps li::before { content: counter(bkstep); display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--surface-3); font-weight: 600; font-size: 11px; }
+    .bk-steps li.current { border-color: var(--accent); color: var(--text); background: var(--accent-soft); font-weight: 600; }
+    .bk-steps li.done { color: var(--text); }
+    .bk-steps li.done::before { content: "\2713"; background: var(--success-soft); color: var(--success); }
+
+    .bk-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; }
+    @@media (max-width: 1000px) { .bk-panes { grid-template-columns: minmax(0, 1fr); } }
+    .bk-pane { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+    .bk-pane-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--surface-2); }
+    .bk-pane-head h2 { margin: 0; font-size: var(--fs); }
+    .bk-pane-scroll { max-height: 52vh; overflow-y: auto; }
+    .bk-pane-foot { display: flex; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border-strong); font-weight: 600; }
+    .bk-rec-table tr { height: 26px; }
+    .bk-rec-table td, .bk-rec-table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bk-rec-table td.bk-desc { max-width: 0; width: 60%; }
+    .bk-rec-table tr.bk-marked { background: var(--row-selected) !important; }
+    .bk-dim { color: var(--text-faint); }
+    .bk-totals { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: var(--sp-4); align-items: center; margin-top: var(--sp-3); padding: var(--sp-2) var(--sp-3); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }
+    .bk-totals dl { margin: 0; }
+    .bk-totals dt { font-size: var(--fs-sm); color: var(--text-muted); }
+    .bk-totals dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .bk-diff-ok dd { color: var(--success); }
+    .bk-diff-off dd { color: var(--danger); }
+    .bk-totals .spacer { flex: 1; }
+
+    .bk-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: flex-end; margin-bottom: var(--sp-3); }
+    .bk-toolbar .field { min-width: 120px; }
+    .bk-inline { display: inline-flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+    .bk-narrow { width: 6.5rem; }
+    .bk-wide { min-width: 16rem; }
+    .bk-section { margin-top: var(--sp-4); }
+    .bk-section > h2 { margin-bottom: var(--sp-2); }
+    .bk-list { margin: 0; padding-left: 1.2rem; }
+    .bk-strike { text-decoration: line-through; color: var(--text-faint); }
+    .bk-pager { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: var(--fs-sm); }
+    .bk-pager .spacer { flex: 1; }
+
+    .bk-preview th select { min-width: 8.5rem; }
+    .bk-preview td { white-space: nowrap; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+    .bk-preview tr.bk-skipped td { color: var(--text-faint); font-style: italic; }
+    .bk-preview tr.bk-bad td, .table tbody tr.bk-bad td { background: var(--danger-soft); }
+
+    .bk-meter { display: inline-block; width: 54px; height: 6px; border-radius: 3px; background: var(--surface-3); vertical-align: middle; overflow: hidden; }
+    .bk-meter > span { display: block; height: 100%; background: var(--accent); }
+
+    .bk-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; background: var(--border); gap: 1px; }
+    .bk-cal-head { background: var(--surface-2); padding: 4px 8px; font-weight: 600; font-size: var(--fs-sm); color: var(--text-muted); text-align: center; }
+    .bk-cal-day { background: var(--surface); min-height: 86px; padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .bk-cal-day.other { background: var(--surface-2); color: var(--text-faint); }
+    .bk-cal-day.today { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .bk-cal-num { font-size: var(--fs-sm); font-weight: 600; }
+    .bk-cal-item { display: block; font-size: 11px; line-height: 1.3; padding: 1px 5px; border-radius: 3px; background: var(--accent-soft); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+    .bk-cal-item.postponed { background: var(--warning-soft); }
+    .bk-cal-item.disabled { background: var(--surface-3); color: var(--text-muted); }
+
+    .bk-grid-wrap { overflow: auto; max-height: 68vh; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+    .bk-grid { border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; width: max-content; min-width: 100%; }
+    .bk-grid th, .bk-grid td { padding: 0 6px; height: 26px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); white-space: nowrap; background: var(--surface); }
+    .bk-grid thead th { position: sticky; top: 0; z-index: 3; background: var(--surface-2); color: var(--text-muted); font-size: var(--fs-sm); text-align: right; }
+    .bk-grid thead th small { display: block; font-weight: 400; }
+    .bk-grid .bk-first { position: sticky; left: 0; z-index: 2; text-align: left; min-width: 250px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+    .bk-grid thead .bk-first { z-index: 4; }
+    .bk-grid tfoot td { position: sticky; bottom: 0; background: var(--surface-2); font-weight: 600; border-top: 1px solid var(--border-strong); }
+    .bk-grid td.num { padding: 0; min-width: 92px; }
+    .bk-grid td.bk-pad { padding: 0 6px; }
+    .bk-cell { display: block; width: 100%; height: 25px; padding: 0 6px; border: 0; background: transparent; color: inherit; font: inherit; text-align: right; cursor: pointer; font-variant-numeric: tabular-nums; }
+    .bk-cell:hover, .bk-cell:focus-visible { background: var(--row-hover); outline: none; box-shadow: inset 0 0 0 1px var(--accent); }
+    .bk-cell.rollup { color: var(--text-faint); }
+    .bk-cell.noted::after { content: "\2022"; color: var(--warning); margin-left: 3px; }
+    .bk-cell.active { box-shadow: inset 0 0 0 2px var(--accent); }
+    .bk-cell-input { width: 100%; height: 25px; border: 0; border-radius: 0; padding: 0 6px; text-align: right; font: inherit; background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+    .bk-grid tr.bk-parent .bk-first { font-weight: 600; }
+    .bk-group-head { text-align: center !important; }
+
+    .bk-split-table td { vertical-align: top; padding: 3px 4px; }
+    .bk-split-table .input { width: 100%; }
+    .bk-code { font-family: var(--font-mono); font-size: var(--fs-sm); }
+    .bk-recurrence { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: flex-end; padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+    .bk-tvm { display: grid; grid-template-columns: max-content minmax(8rem, 14rem) max-content; gap: var(--sp-2) var(--sp-3); align-items: center; }
+    .bk-tvm label { font-weight: 600; color: var(--text-muted); font-size: var(--fs-sm); }
+</style>

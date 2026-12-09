@@ -1,0 +1,130 @@
+@page "/banking/import-accounts"
+@inherits BankingPage
+
+<PageTitle>Import accounts</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Import accounts" Subtitle="An account tree from a CSV file in the layout of the account export"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Import", AreaNav.Import), new Crumb("Accounts") })" />
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <div class="card mb-2">
+        <p class="mt-0 muted">Expected columns: @string.Join(", ", CsvExporter.AccountTreeColumns). Parents must come before their children. Existing accounts (same full name) only receive a non-empty code, description, notes and colour; new accounts are created.</p>
+        <div class="bk-toolbar mb-0">
+            <FileUpload OnUpload="Uploaded" Accept=".csv,.txt,.tsv" Label="Choose account file..." Id="acct-file" />
+            <div class="field">
+                <label for="acct-sep">Separator</label>
+                <select id="acct-sep" class="input" value="@_separator" @onchange="e => { _separator = e.Value?.ToString() ?? string.Empty; Preview(); }">
+                    <option value=",">Comma</option>
+                    <option value=";">Semicolon</option>
+                    <option value="@("\t")">Tab</option>
+                    <option value="|">Pipe</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    @if (_summary is not null)
+    {
+        <div class="alert @(_summary.Failed > 0 || _summary.Messages.Count > 0 ? "alert-warning" : "alert-success") mb-2" role="status">
+            <Icon Name="check" />
+            <div>
+                <strong>Account import finished</strong>
+                <p class="mb-0">@Bk.Int(_summary.Added) account(s) created, @Bk.Int(_summary.Updated) updated, @Bk.Int(_summary.Failed) row(s) rejected.</p>
+                @if (_summary.Messages.Count > 0)
+                {
+                    <ul class="bk-list">
+                        @foreach (string m in _summary.Messages.Take(80))
+                        {
+                            <li>@m</li>
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+    }
+
+    @if (_file is not null)
+    {
+        <h2>Preview of @_file.Name</h2>
+        <DataTable TItem="PreviewRow" Items="_rows" PageSize="25" Caption="Rows of the account file" SearchText="r => r.FullName + ' ' + r.Type" EmptyText="The file has no rows.">
+            <Column TItem="PreviewRow" Title="Line" Numeric Value="r => Bk.Int(r.Line)" SortBy="r => r.Line" />
+            <Column TItem="PreviewRow" Title="Type" Value="r => r.Type" />
+            <Column TItem="PreviewRow" Title="Full account name" Value="r => r.FullName" />
+            <Column TItem="PreviewRow" Title="Code" Value="r => r.Code" />
+            <Column TItem="PreviewRow" Title="Description" Value="r => r.Description" />
+            <Column TItem="PreviewRow" Title="Commodity" Value="r => r.Commodity" />
+            <Column TItem="PreviewRow" Title="Status" Value="@(r => r.Exists ? "existing" : "new")">
+                <Template Context="r"><Badge Kind="@(r.Exists ? "neutral" : "info")" Text="@(r.Exists ? "existing: update" : "will be created")" /></Template>
+            </Column>
+        </DataTable>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || _rows.Count == 0)" @onclick="Import"><Icon Name="import" /> Import @Bk.Int(_rows.Count) account row(s)</button>
+            <a class="btn" href="@AreaNav.Export">Export the account tree</a>
+            <a class="btn" href="@AreaNav.Import">Back to import</a>
+        </div>
+    }
+    else
+    {
+        <EmptyState Icon="upload" Title="No file chosen" Text="Export the account tree of another book on the Export page, then import it here.">
+            <a class="btn" href="@AreaNav.Export">Go to export</a>
+        </EmptyState>
+    }
+</RequireBook>
+
+@code {
+    private sealed record PreviewRow(int Line, string Type, string FullName, string Code, string Description, string Commodity, bool Exists);
+
+    private UploadedFile? _file;
+    private string _separator = ",";
+    private List<PreviewRow> _rows = new();
+    private AccountImportSummary? _summary;
+
+    protected override void OnBookChanged()
+    {
+        if (_file is not null) Preview();
+    }
+
+    private void Uploaded(UploadedFile file)
+    {
+        _summary = null;
+        Error = null;
+        if (file.Content.Length == 0) { Error = "The file is empty."; return; }
+        _file = file;
+        _separator = CsvDetect.Separator(ImportText.Decode(file.Content));
+        Preview();
+    }
+
+    private void Preview()
+    {
+        if (_file is null) return;
+        var file = _file;
+        Error = Peek(book =>
+        {
+            var existing = book.Accounts.Select(a => a.FullName).ToHashSet(StringComparer.Ordinal);
+            var rows = CsvTokenizer.SplitDelimited(ImportText.Decode(file.Content), _separator);
+            string F(List<string> r, int i) => i < r.Count ? r[i].Trim() : "";
+            _rows = rows.Select((r, i) => (r, i))
+                .Where(x => x.r.Count > 1 && !(x.i == 0 && string.Equals(F(x.r, 0), "Type", StringComparison.OrdinalIgnoreCase)) && x.r.Any(f => f.Trim().Length > 0))
+                .Select(x => new PreviewRow(x.i + 1, F(x.r, 0), F(x.r, 1), F(x.r, 3), F(x.r, 4), (F(x.r, 8).Length > 0 ? F(x.r, 8) + "::" : "") + F(x.r, 7), existing.Contains(F(x.r, 1))))
+                .ToList();
+        });
+    }
+
+    private void Import()
+    {
+        if (_file is null) return;
+        var file = _file;
+        AccountImportSummary? summary = null;
+        if (!Try(book => summary = CsvAccountImporter.Import(book, ImportText.Decode(file.Content), _separator))) return;
+        _summary = summary;
+        Toasts.Success("The account file was imported.");
+        Preview();
+    }
+}

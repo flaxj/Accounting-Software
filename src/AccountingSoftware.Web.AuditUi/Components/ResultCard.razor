@@ -1,0 +1,41 @@
+@* The result of one test: population, items examined, sampling, exceptions, deviation rate, misstatement, conclusion. *@
+<div class="au-result">
+    <div class="au-result-head">
+        <strong>@(Title ?? L.Test(R.Test))</strong>
+        @if (R.Area != AccountArea.None) { <Badge Kind="neutral" Text="@L.Area(R.Area)" /> }
+        @if (R.SubjectId is { } sid && Ctx.AccountName(sid) is { Length: > 0 } subject) { <span class="muted small">@subject</span> }
+        @if (R.ControlEffective is { } eff)
+        {
+            <Badge Kind="@(eff ? "success" : "danger")" Text="@(eff ? "Control operated effectively" : "Control cannot be relied on")" Icon="@(eff ? "check" : "warning")" />
+        }
+        else
+        {
+            <Badge Kind="@(R.ExceptionCount == 0 ? "success" : "warning")" Text="@(R.ExceptionCount == 0 ? "No exceptions" : $"{R.ExceptionCount} exception(s)")" />
+        }
+        <span class="spacer"></span>
+        <span class="muted small">@L.Method(R.Method); run by @R.RanBy, @Money.DateTime(R.RanAt)</span>
+    </div>
+    <div class="au-figs">
+        <span>Population <b>@L.Int(R.PopulationCount)</b> item(s), value <b>@Ctx.M(R.PopulationValue)</b></span>
+        <span>Examined <b>@L.Int(R.ItemsTested)</b>@(R.TestedValue.IsZero ? "" : $", value {Ctx.M(R.TestedValue)}")</span>
+        <span>Selection <b>@(R.Sampling is { } m ? $"{L.Of(m)} sample, seed {R.Seed}" : "whole population")</b></span>
+        @if (R.ControlEffective is not null)
+        {
+            <span>Deviation rate <b class="@(R.TolerableRate is { } tol && R.DeviationRate > tol ? "au-bad" : "au-ok")">@L.Pct(R.DeviationRate)</b> against tolerable <b>@L.Pct(R.TolerableRate)</b></span>
+        }
+        else
+        {
+            <span>Known misstatement <b>@Ctx.M(R.KnownMisstatement)</b></span>
+            <span>Projected <b>@Ctx.M(R.ProjectedMisstatement)</b></span>
+        }
+    </div>
+    <p class="small mb-0 mt-2">@R.Conclusion</p>
+    @ChildContent
+</div>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter, EditorRequired] public TestResult R { get; set; } = default!;
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

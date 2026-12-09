@@ -1,0 +1,72 @@
+@* One column of the reconcile window (debits or credits): a virtualized list of candidate transactions with a
+   tick box per row. Clicking a row or pressing Space on its box toggles the mark. *@
+<section class="bk-pane" aria-label="@Title">
+    <header class="bk-pane-head">
+        <h2>@Title</h2>
+        <span class="muted small">@Bk.Int(Rows.Count(r => r.Marked)) of @Bk.Int(Rows.Count) marked</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" disabled="@(Disabled || Rows.Count == 0)" @onclick="() => OnMarkAll.InvokeAsync(true)">Mark all</button>
+        <button type="button" class="btn btn-sm" disabled="@(Disabled || Rows.Count == 0)" @onclick="() => OnMarkAll.InvokeAsync(false)">Unmark all</button>
+    </header>
+    <div class="bk-pane-scroll">
+        <table class="table table-dense table-clickable bk-rec-table">
+            <caption class="sr-only">@Title</caption>
+            <thead>
+                <tr>
+                    <th scope="col" class="col-select"><span class="sr-only">Reconciled</span>R</th>
+                    <th scope="col">Date</th>
+                    <th scope="col">Num</th>
+                    <th scope="col">Description</th>
+                    @if (ShowAccount)
+                    {
+                        <th scope="col">Account</th>
+                    }
+                    <th scope="col" class="num">Amount</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (Rows.Count == 0)
+                {
+                    <tr class="table-empty"><td colspan="@(ShowAccount ? 6 : 5)">No unreconciled transactions.</td></tr>
+                }
+                else
+                {
+                    <Virtualize Items="Rows" Context="r" ItemSize="26" SpacerElement="tr" OverscanCount="12">
+                        <tr @key="r.Id" class="@(r.Marked ? "bk-marked" : "") @(r.AfterStatement ? "bk-dim" : "")" @onclick="() => Toggle(r)"
+                            title="@(r.AfterStatement ? "Dated after the statement date" : null)">
+                            <td class="col-select">
+                                <input type="checkbox" checked="@r.Marked" disabled="@Disabled" aria-label="@($"Reconcile {Money.Date(r.Date)} {r.Description}")"
+                                       @onclick:stopPropagation="true" @onchange="() => Toggle(r)" />
+                            </td>
+                            <td>@Money.Date(r.Date)</td>
+                            <td>@r.Num</td>
+                            <td class="bk-desc">@r.Description</td>
+                            @if (ShowAccount)
+                            {
+                                <td>@r.Account</td>
+                            }
+                            <td class="num">@Money.Format(r.Amount, Commodity)</td>
+                        </tr>
+                    </Virtualize>
+                }
+            </tbody>
+        </table>
+    </div>
+    <footer class="bk-pane-foot">
+        <span>Marked total</span>
+        <span class="num">@Money.Format(Total, Commodity)</span>
+    </footer>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public List<ReconcileRowVm> Rows { get; set; } = new();
+    [Parameter] public Rational Total { get; set; }
+    [Parameter] public Commodity? Commodity { get; set; }
+    [Parameter] public bool ShowAccount { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<Guid> OnToggle { get; set; }
+    [Parameter] public EventCallback<bool> OnMarkAll { get; set; }
+
+    private Task Toggle(ReconcileRowVm row) => Disabled ? Task.CompletedTask : OnToggle.InvokeAsync(row.Id);
+}

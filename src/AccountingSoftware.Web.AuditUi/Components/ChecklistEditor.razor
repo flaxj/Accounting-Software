@@ -1,0 +1,81 @@
+@* A checklist of inquiries: one answer and one comment per question. An answer other than the expected one needs a comment. *@
+<div class="table-wrap">
+    <table class="table table-dense">
+        <caption class="sr-only">@Caption</caption>
+        <thead>
+            <tr><th scope="col">Question</th><th scope="col" style="width:150px">Answer</th><th scope="col" style="width:34%">Comment</th><th scope="col" style="width:150px">Answered</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var q in Items)
+            {
+                var d = Draft(q);
+                bool concern = q.Answer != ChecklistAnswer.Unanswered && q.Answer != q.Expected && q.Answer != ChecklistAnswer.NotApplicable;
+                <tr class="@(concern && string.IsNullOrWhiteSpace(q.Comment) ? "au-flag" : "")">
+                    <td>
+                        <label for="@($"{Prefix}-{q.Key}")">@q.Question</label>
+                        <div class="muted small">Expected: @L.Of(q.Expected)</div>
+                    </td>
+                    <td>
+                        <select @key="(q.Key, _rev)" id="@($"{Prefix}-{q.Key}")" class="input input-select" disabled="@Disabled" value="@d.Answer.ToString()"
+                                @onchange="args => { d.Answer = Enum.Parse<ChecklistAnswer>(args.Value!.ToString()!); Save(q); }">
+                            @foreach (var a in Enum.GetValues<ChecklistAnswer>())
+                            {
+                                <option value="@a.ToString()">@L.Of(a)</option>
+                            }
+                        </select>
+                    </td>
+                    <td>
+                        <input class="input au-wide" aria-label="@("Comment: " + q.Question)" disabled="@Disabled" value="@d.Comment"
+                               @onchange="args => { d.Comment = args.Value?.ToString() ?? string.Empty; if (d.Answer != ChecklistAnswer.Unanswered) Save(q); }" />
+                    </td>
+                    <td class="small muted">@(q.AnsweredBy is null ? "" : $"{q.AnsweredBy}, {L.Time(q.AnsweredAt)}")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+@if (!Disabled)
+{
+    <div class="au-inline mt-2 no-print">
+        <button type="button" class="btn btn-sm" @onclick="AnswerAllExpected" disabled="@(Items.All(q => q.Answer != ChecklistAnswer.Unanswered))">
+            <Icon Name="check" /> Answer all open questions as expected
+        </button>
+        <span class="muted small">Each answer is recorded as an inquiry in the working paper of the step.</span>
+    </div>
+}
+
+@code {
+    private sealed class Row { public ChecklistAnswer Answer; public string Comment = ""; }
+
+    [Parameter, EditorRequired] public IReadOnlyList<ChecklistItem> Items { get; set; } = Array.Empty<ChecklistItem>();
+    [Parameter, EditorRequired] public string Prefix { get; set; } = "chk";
+    [Parameter] public string Caption { get; set; } = "Checklist";
+    [Parameter] public bool Disabled { get; set; }
+    /// <summary>(key, answer, comment); returns false when the engine refused.</summary>
+    [Parameter, EditorRequired] public Func<string, ChecklistAnswer, string, bool> OnAnswer { get; set; } = default!;
+
+    private readonly Dictionary<string, Row> _drafts = new();
+    private int _rev;
+
+    protected override void OnParametersSet()
+    {
+        foreach (var q in Items)
+            _drafts[q.Key] = new Row { Answer = q.Answer, Comment = q.Comment };
+    }
+
+    private Row Draft(ChecklistItem q) => _drafts.TryGetValue(q.Key, out var r) ? r : _drafts[q.Key] = new Row { Answer = q.Answer, Comment = q.Comment };
+
+    private void Save(ChecklistItem q)
+    {
+        var d = Draft(q);
+        if (OnAnswer(q.Key, d.Answer, d.Comment.Trim())) return;
+        // refused: back to the stored answer, and rebuild the select so that the browser shows it again
+        d.Answer = q.Answer; _rev++;
+    }
+
+    private void AnswerAllExpected()
+    {
+        foreach (var q in Items.Where(q => q.Answer == ChecklistAnswer.Unanswered).ToList())
+            if (!OnAnswer(q.Key, q.Expected, Draft(q).Comment.Trim())) break;
+    }
+}

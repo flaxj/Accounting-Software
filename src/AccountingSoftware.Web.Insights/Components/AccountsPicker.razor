@@ -1,0 +1,87 @@
+@* Multi-account selection for report options. Value null = the report's own default selection; otherwise the
+   chosen account ids. Collapsed into a <details> so an options form stays compact. *@
+@inherits BookComponentBase
+
+<details class="accounts-picker" open="@_open">
+    <summary @onclick="Toggle" @onclick:preventDefault>
+        @(Value is null ? "Default selection" : Value.Count == 1 ? "1 account selected" : Value.Count + " accounts selected")
+    </summary>
+    @if (_open)
+    {
+        <div class="stack" style="gap: var(--sp-2); padding-top: var(--sp-2)">
+            <label class="checkbox">
+                <input type="checkbox" checked="@(Value is null)" @onchange="e => SetDefault(e.Value is true)" />
+                Use the report's default selection
+            </label>
+            @if (Value is not null)
+            {
+                <div class="row">
+                    <input class="input" type="search" placeholder="Filter accounts..." aria-label="@("Filter accounts for " + Label)" value="@_filter" @oninput="e => _filter = e.Value?.ToString() ?? string.Empty" style="max-width: 16rem" />
+                    <button type="button" class="btn btn-sm" @onclick="SelectShown">Select shown</button>
+                    <button type="button" class="btn btn-sm" @onclick="ClearShown">Clear shown</button>
+                    <label class="checkbox small"><input type="checkbox" @bind="_withChildren" /> Tick sub-accounts too</label>
+                </div>
+                <div class="accounts-list" role="group" aria-label="@Label" style="max-height: 16rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-1) var(--sp-2)">
+                    @foreach (var a in Shown)
+                    {
+                        <label class="checkbox" style="display: flex; padding-left: @(((a.Depth - 1) * 1.1).ToString("0.##", CultureInfo.InvariantCulture))rem">
+                            <input type="checkbox" checked="@_selected.Contains(a.Id)" @onchange="e => Tick(a, e.Value is true)" />
+                            <span>@a.Name</span>
+                            <span class="muted small">@a.Type</span>
+                        </label>
+                    }
+                    @if (Shown.Count == 0)
+                    {
+                        <p class="muted small mb-0">No account matches.</p>
+                    }
+                </div>
+            }
+        </div>
+    }
+</details>
+
+@code {
+    private sealed record Item(Guid Id, string Name, string FullName, int Depth, AccountType Type, Guid? ParentId);
+
+    /// <summary>Selected account ids, or null for the report default.</summary>
+    [Parameter] public IReadOnlyList<Guid>? Value { get; set; }
+    [Parameter] public EventCallback<IReadOnlyList<Guid>?> ValueChanged { get; set; }
+    /// <summary>Account types the option accepts (null = all).</summary>
+    [Parameter] public IReadOnlyList<AccountType>? Types { get; set; }
+    [Parameter] public string Label { get; set; } = "Accounts";
+
+    private List<Item> _all = new();
+    private HashSet<Guid> _selected = new();
+    private string _filter = "";
+    private bool _open, _withChildren = true;
+
+    protected override void OnBookChanged() =>
+        _all = ReadOr(new List<Item>(), book => Balances.TreeOrder(book)
+            .Where(a => !a.IsRoot && (Types is null || Types.Contains(a.Type)))
+            .Select(a => new Item(a.Id, a.Name, a.FullName, a.Depth, a.Type, a.Parent?.Id)).ToList());
+
+    protected override void OnParametersSet() => _selected = Value is null ? new() : new(Value);
+
+    private List<Item> Shown => _filter.Trim().Length == 0 ? _all
+        : _all.Where(a => a.FullName.Contains(_filter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private void Toggle() => _open = !_open;
+
+    private Task SetDefault(bool useDefault) => Emit(useDefault ? null : new List<Guid>());
+
+    private Task Tick(Item item, bool on)
+    {
+        var ids = new List<Guid> { item.Id };
+        if (_withChildren)
+            for (int i = _all.IndexOf(item) + 1; i < _all.Count && _all[i].Depth > item.Depth; i++) ids.Add(_all[i].Id);   // tree order: descendants follow
+        foreach (var id in ids) { if (on) _selected.Add(id); else _selected.Remove(id); }
+        return Emit(Ordered());
+    }
+
+    private Task SelectShown() { foreach (var a in Shown) _selected.Add(a.Id); return Emit(Ordered()); }
+    private Task ClearShown() { foreach (var a in Shown) _selected.Remove(a.Id); return Emit(Ordered()); }
+
+    private List<Guid> Ordered() => _all.Where(a => _selected.Contains(a.Id)).Select(a => a.Id).ToList();
+
+    private Task Emit(IReadOnlyList<Guid>? value) => ValueChanged.InvokeAsync(value);
+}

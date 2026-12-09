@@ -1,0 +1,174 @@
+@page "/business/tax-tables"
+@inherits BookComponentBase
+
+<PageTitle>Tax tables</PageTitle>
+<BizStyles />
+<PageHeader Title="Tax tables" Subtitle="Named sets of tax rates used on document lines"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Tax tables") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" @onclick="New" disabled="@(!CanEdit)"><Icon Name="plus" /> New tax table</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <DataTable TItem="Row" Items="_rows" PageSize="50" Caption="Tax tables" SearchText="@(r => r.Name + " " + r.Summary)" OnRowClick="Edit" Key="r => r.Id"
+               EmptyText="No tax tables yet. Create one to charge tax on document lines.">
+        <Column TItem="Row" Title="Name" Value="r => r.Name" InitialSort="asc" />
+        <Column TItem="Row" Title="Rates" Value="r => r.Summary" />
+        <Column TItem="Row" Title="Default for" Value="r => r.DefaultFor">
+            <Template Context="r">@if (r.DefaultFor.Length > 0) {<Badge Kind="info" Text="@r.DefaultFor" />}</Template>
+        </Column>
+        <Column TItem="Row" Title="Used by" Numeric Value="r => r.References" Width="7em" />
+        <Column TItem="Row" Title="Changed by" Value="r => r.ModifiedBy" Width="9em" />
+        <Column TItem="Row" Title="Actions" Sortable="false" Width="8em">
+            <Template Context="r">
+                <button type="button" class="btn btn-sm btn-ghost" title="Edit" aria-label="@("Edit " + r.Name)" disabled="@(!CanEdit)" @onclick="() => Edit(r)" @onclick:stopPropagation><Icon Name="edit" /></button>
+                <button type="button" class="btn btn-sm btn-ghost" title="@(r.References > 0 ? "In use: cannot be deleted" : "Delete")" aria-label="@("Delete " + r.Name)"
+                        disabled="@(!CanEdit || r.References > 0)" @onclick="() => _deleteRow = r" @onclick:stopPropagation><Icon Name="trash" /></button>
+            </Template>
+        </Column>
+    </DataTable>
+    <p class="muted small mt-2">Posted documents keep the rates that were in force when they were posted; changing a table only affects documents posted afterwards.
+        The default tables for customers and vendors are chosen under <a href="@(Biz.Prefix + "/company")">Company and preferences</a>.</p>
+</RequireBook>
+
+<Modal Visible="_open" Title="@(_id is null ? "New tax table" : "Edit tax table")" Size="lg" OnClose="() => _open = false" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="tax-form" class="form" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_error" />
+            <FormField Label="Name" For="tax-name" Required Error="@_nameError"><input id="tax-name" class="input" @bind="_name" maxlength="80" /></FormField>
+            <table class="table table-dense biz-lines mt-2">
+                <caption class="sr-only">Rates</caption>
+                <thead><tr><th scope="col">Tax account</th><th scope="col">Kind</th><th scope="col" class="num">Amount</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                    @for (int i = 0; i < _entries.Count; i++)
+                    {
+                        var entry = _entries[i];
+                        string n = " rate " + Biz.Int(i + 1);
+                        <tr @key="entry">
+                            <td><AccountPicker @bind-Value="entry.AccountId" Filter="@TaxAccountFilter" AriaLabel="@("Tax account," + n)" /></td>
+                            <td class="biz-w-md">
+                                <select class="input input-select" @bind="entry.Type" aria-label="@("Kind," + n)">
+                                    <option value="@AmountType.Percent">Percent of the tax base</option>
+                                    <option value="@AmountType.Value">Fixed value per line</option>
+                                </select>
+                            </td>
+                            <td class="biz-w-sm"><QtyInput @bind-Value="entry.Amount" AriaLabel="@("Amount," + n)" ErrorChanged="@(e => entry.Error = e)" /></td>
+                            <td><button type="button" class="btn btn-sm btn-ghost" title="Remove rate" aria-label="@("Remove" + n)" @onclick="() => _entries.Remove(entry)"><Icon Name="trash" /></button></td>
+                        </tr>
+                    }
+                    @if (_entries.Count == 0)
+                    {
+                        <tr><td colspan="4" class="table-empty">No rates: lines using this table are not taxed.</td></tr>
+                    }
+                </tbody>
+            </table>
+            <div class="row mt-2"><button type="button" class="btn btn-sm" @onclick="() => _entries.Add(new EntryVm())"><Icon Name="plus" /> Add rate</button></div>
+            <p class="field-hint">A percentage applies to the line's tax base; a fixed value is added once per line.</p>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _open = false">Cancel</button>
+        <button type="submit" form="tax-form" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+<ConfirmDialog Visible="_deleteRow is not null" Title="@("Delete tax table " + _deleteRow?.Name + "?")" Message="The tax table is removed permanently." Danger ConfirmText="Delete"
+               OnConfirm="Delete" OnCancel="() => _deleteRow = null" />
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Summary, string DefaultFor, int References, string ModifiedBy);
+
+    private sealed class EntryVm
+    {
+        public Guid? AccountId { get; set; }
+        public AmountType Type { get; set; } = AmountType.Percent;
+        public Rational Amount { get; set; }
+        /// <summary>Message of the amount box while its text is rejected.</summary>
+        public string? Error;
+    }
+
+    private List<Row> _rows = new();
+    private bool _open;
+    private Guid? _id;
+    private string _name = "";
+    private string? _error, _nameError;
+    private List<EntryVm> _entries = new();
+    private Row? _deleteRow;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+    private Func<Account, bool> TaxAccountFilter => a => a.Type is not (AccountType.Receivable or AccountType.Payable);
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => _rows = ReadOr(new List<Row>(), book =>
+    {
+        var biz = book.Business();
+        return biz.VisibleTaxTables.Select(t =>
+        {
+            string summary = string.Join("; ", t.Entries.Select(e =>
+                (e.Type == AmountType.Percent ? Biz.Qty(e.Amount) + " %" : Biz.Qty(e.Amount, group: true) + " per line") + " to " + (book.FindAccount(e.AccountId)?.FullName ?? "(missing account)")));
+            var defaults = new List<string>();
+            if (biz.Options.DefaultCustomerTaxTableId == t.Id) defaults.Add("Customers");
+            if (biz.Options.DefaultVendorTaxTableId == t.Id) defaults.Add("Vendors");
+            return new Row(t.Id, t.Name, summary.Length > 0 ? summary : "(no rates)", string.Join(", ", defaults), biz.ReferenceCount(t),
+                t.ModifiedBy.Length > 0 ? t.ModifiedBy : t.EnteredBy);
+        }).ToList();
+    });
+
+    private void New()
+    {
+        _id = null; _name = ""; _error = _nameError = null;
+        _entries = new List<EntryVm> { new() };
+        _open = true;
+    }
+
+    private void Edit(Row row)
+    {
+        if (!CanEdit) return;
+        _error = _nameError = null;
+        var loaded = ReadOr<(string Name, List<EntryVm> Entries)?>(null, book =>
+            book.Business().TaxTables.Find(row.Id) is { } t
+                ? (t.Name, t.Entries.Select(e => new EntryVm { AccountId = e.AccountId, Type = e.Type, Amount = e.Amount }).ToList())
+                : null);
+        if (loaded is null) { Toasts.Warning("That tax table no longer exists."); Load(); return; }
+        _id = row.Id; _name = loaded.Value.Name; _entries = loaded.Value.Entries;
+        _open = true;
+    }
+
+    private void Save()
+    {
+        _error = null;
+        _nameError = string.IsNullOrWhiteSpace(_name) ? "Enter a name." : null;
+        if (_nameError is not null) return;
+        int bad = _entries.FindIndex(e => e.Error is not null);
+        if (bad >= 0) { _error = "Rate " + Biz.Int(bad + 1) + ": the amount is not valid (" + _entries[bad].Error!.TrimEnd('.') + "). Correct it before saving."; return; }
+        if (_entries.Any(e => e.AccountId is null)) { _error = "Choose the tax account of every rate, or remove the empty rate."; return; }
+        if (_entries.Any(e => e.Type == AmountType.Percent && e.Amount > new Rational(100))) { _error = "A percentage cannot exceed 100."; return; }
+        string name = _name.Trim();
+        if (_rows.Any(r => r.Id != _id && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase))) { _nameError = "Another tax table already has this name."; return; }
+        var id = _id;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            var table = id is { } existing ? biz.TaxTables.Get(existing) : new TaxTable();
+            var before = (table.Name, table.Entries);
+            table.Name = name;
+            table.Entries = _entries.Select(e => new TaxTableEntry { AccountId = e.AccountId!.Value, Type = e.Type, Amount = e.Amount }).ToList();
+            try { biz.Save(table); }
+            catch { (table.Name, table.Entries) = before; throw; }
+        }, "Tax table saved.");
+        if (!ok) { _error = Error; return; }
+        _open = false;
+        Load();
+    }
+
+    private void Delete()
+    {
+        if (_deleteRow is not { } row) return;
+        _deleteRow = null;
+        Try(book => { var biz = book.Business(); biz.Delete(biz.TaxTables.Get(row.Id)); }, "Tax table deleted.");
+        Load();
+    }
+}

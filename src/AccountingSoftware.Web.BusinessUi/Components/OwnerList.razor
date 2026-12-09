@@ -1,0 +1,138 @@
+@* List of customers, vendors, employees or jobs; hosted by the thin routable pages in Pages/. *@
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>@Biz.TypePlural(_type)</PageTitle>
+<BizStyles />
+<PageHeader Title="@Biz.TypePlural(_type)" Subtitle="@Subtitle"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb(Biz.TypePlural(_type)) })">
+    <Actions>
+        <DownloadButton Label="Export CSV" FileName="@(Biz.TypePlural(_type).ToLowerInvariant() + ".csv")" ContentType="text/csv" Text="BuildCsv" Class="btn" />
+        <button type="button" class="btn btn-primary" @onclick="New" disabled="@(!CanEdit)"><Icon Name="plus" /> New @Biz.TypeLabel(_type).ToLowerInvariant()</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <FormError Message="@Error" />
+    <DataTable @key="_type" TItem="Row" Items="Visible" PageSize="50" Caption="@Biz.TypePlural(_type)" SearchText="r => r.Search" SearchPlaceholder="Search name, number, contact..."
+               OnRowClick="Open" Key="r => r.Id" EmptyText="@("No " + Biz.TypePlural(_type).ToLowerInvariant() + " yet.")">
+        <Toolbar>
+            <label class="checkbox"><input type="checkbox" @bind="_showInactive" /> Show inactive (@_rows.Count(r => !r.Active))</label>
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="Row" Title="Number" Value="r => r.Number" Width="7em" />
+            <Column TItem="Row" Title="Name" Value="r => r.Name" InitialSort="asc">
+                <Template Context="r"><a href="@Biz.OwnerUrl(new OwnerRef(_type, r.Id))" @onclick:stopPropagation>@r.Name</a></Template>
+            </Column>
+            @if (_type == OwnerType.Job)
+            {
+                <Column TItem="Row" Title="Customer / vendor" Value="r => r.Parent" />
+                <Column TItem="Row" Title="Reference" Value="r => r.Contact" />
+                <Column TItem="Row" Title="Rate" Numeric SortBy="r => r.Extra">
+                    <Template Context="r">@(r.Extra.IsZero ? "" : Biz.Qty(r.Extra, group: true))</Template>
+                </Column>
+            }
+            else
+            {
+                <Column TItem="Row" Title="Contact" Value="r => r.Contact" />
+                <Column TItem="Row" Title="Phone" Value="r => r.Phone" />
+                <Column TItem="Row" Title="E-mail" Value="r => r.Email" />
+                @if (_type != OwnerType.Employee)
+                {
+                    <Column TItem="Row" Title="Terms" Value="r => r.Terms" />
+                }
+                <Column TItem="Row" Title="Currency" Value="r => r.Currency.Mnemonic" Width="6em" />
+                <Column TItem="Row" Title="@(_type == OwnerType.Customer ? "Owes us" : "We owe")" Numeric SortBy="r => r.Balance">
+                    <Template Context="r"><MoneyText Value="r.Balance" Commodity="r.Currency" BlankZero /></Template>
+                </Column>
+            }
+            <Column TItem="Row" Title="Open docs" Numeric Value="r => r.OpenDocs" Width="6em" />
+            <Column TItem="Row" Title="Status" Value="@(r => r.Active ? "Active" : "Inactive")" Width="7em">
+                <Template Context="r"><Badge Kind="@(r.Active ? "success" : "neutral")" Text="@(r.Active ? "Active" : "Inactive")" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Actions" Sortable="false" Width="6em">
+                <Template Context="r">
+                    <button type="button" class="btn btn-sm btn-ghost" title="Edit" aria-label="@("Edit " + r.Name)" disabled="@(!CanEdit)"
+                            @onclick="() => Edit(r)" @onclick:stopPropagation><Icon Name="edit" /></button>
+                </Template>
+            </Column>
+        </ChildContent>
+    </DataTable>
+</RequireBook>
+
+<OwnerEditor Visible="_editing" Type="_type" Id="_editId" OnClose="() => _editing = false" OnSaved="Saved" />
+
+@code {
+    private sealed record Row(Guid Id, string Number, string Name, string Contact, string Phone, string Email, string Terms, string Parent,
+        Commodity Currency, Rational Balance, Rational Extra, int OpenDocs, bool Active)
+    {
+        public string Search => string.Join(' ', Number, Name, Contact, Phone, Email, Parent);
+    }
+
+    /// <summary>Which list to show. Each route has its own thin page (Pages/Customers.razor ...) passing this.</summary>
+    [Parameter] public OwnerType Type { get; set; } = OwnerType.Customer;
+
+    private OwnerType _type = OwnerType.Customer;
+    private List<Row> _rows = new();
+    private bool _showInactive, _editing;
+    private Guid? _editId;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+    private IReadOnlyList<Row> Visible => _showInactive ? _rows : _rows.Where(r => r.Active).ToList();
+    private string Subtitle => _rows.Count(r => r.Active) + " active, " + _rows.Count(r => !r.Active) + " inactive";
+
+    protected override void OnParametersSet()
+    {
+        if (Type != _type) { _type = Type; _editing = false; _showInactive = false; Load(); }
+    }
+
+    protected override void OnInitialized()
+    {
+        _type = Type;
+        base.OnInitialized();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => _rows = ReadOr(new List<Row>(), book =>
+    {
+        var biz = book.Business();
+        var open = biz.Invoices.Where(i => i.IsPosted && i.Owner is not null && !biz.IsPaid(i)).ToList();
+        int OpenFor(OwnerRef o) => open.Count(i => i.Owner == o || (o.Type != OwnerType.Job && biz.EndOwnerOf(i.Owner!) == o));
+        string TermName(Guid? id) => id is { } t ? biz.BillTerms.Find(t)?.Name ?? "" : "";
+        Rational Balance(OwnerRef o) { try { return biz.GetOwnerBalance(o); } catch (AccountingException) { return Rational.Zero; } }
+        return _type switch
+        {
+            OwnerType.Vendor => biz.Vendors.Select(v => new Row(v.Id, v.Number, v.Name, v.Address.Name, v.Address.Phone, v.Address.Email, TermName(v.TermsId), "",
+                biz.CurrencyOf(v.Ref), Balance(v.Ref), Rational.Zero, OpenFor(v.Ref), v.Active)).ToList(),
+            OwnerType.Employee => biz.Employees.Select(e => new Row(e.Id, e.Number, e.Name, e.Username, e.Address.Phone, e.Address.Email, "", "",
+                biz.CurrencyOf(e.Ref), Balance(e.Ref), Rational.Zero, OpenFor(e.Ref), e.Active)).ToList(),
+            OwnerType.Job => biz.Jobs.Select(j => new Row(j.Id, j.Number, j.Name, j.Reference, "", "", "",
+                j.Owner is { } o && biz.FindOwner(o) is { } p ? Biz.TypeLabel(p.Type) + ": " + p.Name : "(none)",
+                book.DefaultCurrency, Rational.Zero, j.Rate ?? Rational.Zero, OpenFor(j.Ref), j.Active)).ToList(),
+            _ => biz.Customers.Select(c => new Row(c.Id, c.Number, c.Name, c.Address.Name, c.Address.Phone, c.Address.Email, TermName(c.TermsId), "",
+                biz.CurrencyOf(c.Ref), Balance(c.Ref), Rational.Zero, OpenFor(c.Ref), c.Active)).ToList(),
+        };
+    });
+
+    private void New() { _editId = null; _editing = true; }
+    private void Edit(Row row) { _editId = row.Id; _editing = true; }
+    private void Open(Row row) => Nav.NavigateTo(Biz.OwnerUrl(new OwnerRef(_type, row.Id)));
+
+    private void Saved(OwnerRef owner)
+    {
+        _editing = false;
+        Load();
+    }
+
+    private string BuildCsv()
+    {
+        var rows = new List<IEnumerable<string>> { new[] { "Number", "Name", "Contact", "Phone", "E-mail", "Terms", "Owner", "Currency", "Balance", "Open documents", "Active" } };
+        rows.AddRange(_rows.Select(r => (IEnumerable<string>)new[]
+        {
+            r.Number, r.Name, r.Contact, r.Phone, r.Email, r.Terms, r.Parent, r.Currency.Mnemonic, Money.Format(r.Balance, r.Currency, group: false),
+            Biz.Int(r.OpenDocs), r.Active ? "yes" : "no",
+        }));
+        return Biz.Csv(rows);
+    }
+}

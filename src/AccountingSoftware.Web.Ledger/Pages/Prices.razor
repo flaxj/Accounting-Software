@@ -1,0 +1,301 @@
+@page "/ledger/prices"
+@inherits BookComponentBase
+
+<PageTitle>Price database</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Price database" Subtitle="Exchange rates and security prices used for valuation and currency conversion"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Price database") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="OpenNew"><Icon Name="plus" /> Add price</button>
+        <button type="button" class="btn" disabled="@(!CanEdit || _rows.Count == 0)" @onclick="OpenPrune">Remove old prices...</button>
+        <a class="btn" href="/ledger/commodities"><Icon Name="tag" /> Commodities</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        @if (_chart is not null)
+        {
+            <div class="card">
+                <ErrorPanel Title="The chart could not be drawn">
+                    <LineChart Categories="_chart.Dates" Series="@(new[] { new ChartSeriesModel(_chart.Title, _chart.Values) })" Title="@_chart.Title" AriaLabel="@("Price history of " + _chart.Title)" Height="180" />
+                </ErrorPanel>
+            </div>
+        }
+        <DataTable Items="Shown" PageSize="50" Caption="Prices" Key="r => r.Id" EmptyText="No prices. Add one, or enter a transaction between two commodities."
+                   SearchText="@(r => r.Commodity + " " + r.Currency + " " + r.Date + " " + r.Source + " " + r.Type)" SearchPlaceholder="Filter prices">
+            <Toolbar>
+                <label class="lg-inline">Commodity
+                    <select class="input" style="width:auto" value="@_commodity" @onchange="CommodityFilterChanged" aria-label="Commodity">
+                        <option value="">All</option>
+                        @foreach (var c in _pairs.Select(p => p.Commodity).Distinct().OrderBy(x => x))
+                        {
+                            <option value="@c">@Short(c)</option>
+                        }
+                    </select>
+                </label>
+                <label class="lg-inline">From <DateInput @bind-Value="_from" AriaLabel="Prices from date" /></label>
+                <label class="lg-inline">To <DateInput @bind-Value="_to" AriaLabel="Prices to date" /></label>
+                <span class="muted small">@Shown.Count.ToString(CultureInfo.InvariantCulture) of @_rows.Count.ToString(CultureInfo.InvariantCulture) prices</span>
+            </Toolbar>
+            <ChildContent>
+                <Column TItem="Row" Title="Date" Value="r => r.Date" InitialSort="desc" Width="7rem" />
+                <Column TItem="Row" Title="Commodity" Value="r => r.CommodityShort" />
+                <Column TItem="Row" Title="Currency" Value="r => r.CurrencyShort" Width="7rem" />
+                <Column TItem="Row" Title="Price" Numeric SortBy="r => r.Value" Width="10rem"><Template Context="r">@LedgerMaps.Rate(r.Value, 8)</Template></Column>
+                <Column TItem="Row" Title="Source" Value="r => r.Source" Width="10rem" />
+                <Column TItem="Row" Title="Type" Value="r => r.Type" Width="6rem" />
+                <Column TItem="Row" Title="Actions" Sortable="false" Width="9rem" Class="no-print">
+                    <Template Context="r">
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(r)" aria-label="@($"Edit price of {r.CommodityShort} on {r.Date}")">Edit</button>
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => _remove = r" aria-label="@($"Remove price of {r.CommodityShort} on {r.Date}")" title="Remove"><Icon Name="trash" Size="12" /></button>
+                    </Template>
+                </Column>
+            </ChildContent>
+        </DataTable>
+    </div>
+
+    <Modal Visible="_formOpen" Title="@(_editId is null ? "Add price" : "Edit price")" Size="md" OnClose="() => _formOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form">
+                <FormError Message="@_formError" />
+                <div class="form-grid">
+                    <FormField Label="Commodity" For="pr-cmdty" Required Hint="The security or currency being priced.">
+                        <CommodityPicker Id="pr-cmdty" @bind-Value="_fCommodity" Kind="CommodityKind.All" />
+                    </FormField>
+                    <FormField Label="Priced in" For="pr-cur" Required><CommodityPicker Id="pr-cur" @bind-Value="_fCurrency" /></FormField>
+                </div>
+                <EnterArea Class="form-grid" OnEnter="Save">
+                    <FormField Label="Date" For="pr-date" Required><DateInput Id="pr-date" @bind-Value="_fDate" Required /></FormField>
+                    <FormField Label="Price" For="pr-value" Required Hint="Currency units per one unit of the commodity; arithmetic allowed.">
+                        <AmountInput Id="pr-value" @bind-Value="_fValue" Fraction="100000000" AllowNegative="false" ErrorChanged="@(e => _fBad.Set("price", e))" />
+                    </FormField>
+                    <FormField Label="Type" For="pr-type">
+                        <select id="pr-type" class="input" @bind="_fType">
+                            <option value="last">Last</option>
+                            <option value="bid">Bid</option>
+                            <option value="ask">Ask</option>
+                            <option value="nav">Net asset value</option>
+                            <option value="unknown">Unknown</option>
+                        </select>
+                    </FormField>
+                </EnterArea>
+                <p class="muted small mb-0">One price is kept per commodity pair and day; saving replaces the price of that day.</p>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _formOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="Save">Save price</button>
+        </Footer>
+    </Modal>
+
+    <Modal Visible="_pruneOpen" Title="Remove old prices" Size="md" OnClose="() => _pruneOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form">
+                <FormError Message="@_pruneError" />
+                <div class="form-grid">
+                    <FormField Label="Remove prices before" For="pn-date" Required><DateInput Id="pn-date" @bind-Value="_pnCutoff" Required /></FormField>
+                    <FormField Label="Commodities" For="pn-scope">
+                        <select id="pn-scope" class="input" @bind="_pnScope">
+                            <option value="">All commodities</option>
+                            @foreach (var c in _pairs.Select(p => p.Commodity).Distinct().OrderBy(x => x))
+                            {
+                                <option value="@c">@Short(c)</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="Keep" For="pn-keep" Hint="Scaled: weekly prices older than 6 months, monthly older than a year.">
+                        <select id="pn-keep" class="input" @bind="_pnKeep">
+                            <option value="@PriceRemoveKeep.None">Nothing (remove all)</option>
+                            <option value="@PriceRemoveKeep.LastWeekly">The last price of each week</option>
+                            <option value="@PriceRemoveKeep.LastMonthly">The last price of each month</option>
+                            <option value="@PriceRemoveKeep.LastQuarterly">The last price of each quarter</option>
+                            <option value="@PriceRemoveKeep.LastPeriod">The last price of each fiscal year</option>
+                            <option value="@PriceRemoveKeep.Scaled">Scaled (weekly, then monthly)</option>
+                        </select>
+                    </FormField>
+                </div>
+                <fieldset>
+                    <legend>Prices from these sources</legend>
+                    <div class="form-row">
+                        <label class="checkbox"><input type="checkbox" @bind="_pnQuote" /> Online quotes</label>
+                        <label class="checkbox"><input type="checkbox" @bind="_pnUser" /> Entered by users</label>
+                        <label class="checkbox"><input type="checkbox" @bind="_pnApp" /> Added by the application (transactions, imports)</label>
+                    </div>
+                </fieldset>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _pruneOpen = false">Cancel</button>
+            <button type="button" class="btn btn-danger" @onclick="Prune">Remove prices</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="_remove is not null" Title="Remove price?" Message="@($"Remove the price of {_remove?.CommodityShort} on {_remove?.Date}?")"
+                   Danger ConfirmText="Remove" OnConfirm="Remove" OnCancel="() => _remove = null" />
+</RequireBook>
+
+@code {
+    /// <summary>Unique name of the commodity to show (link from the commodities page).</summary>
+    [SupplyParameterFromQuery(Name = "commodity")] public string? CommodityQuery { get; set; }
+
+    private sealed record Row(Guid Id, string Date, string Commodity, string CommodityShort, string Currency, string CurrencyShort, Rational Value, string Source, string Type);
+    private sealed record Pair(string Commodity, string Currency);
+    private sealed record Chart(string Title, IReadOnlyList<string> Dates, IReadOnlyList<double> Values);
+
+    private IReadOnlyList<Row> _rows = Array.Empty<Row>();
+    private IReadOnlyList<Pair> _pairs = Array.Empty<Pair>();
+    private string _commodity = "";
+    private string? _queryApplied;
+    private DateOnly? _from, _to;
+    private Row? _remove;
+
+    private bool _formOpen;
+    private Guid? _editId;
+    private string? _fCommodity, _fCurrency, _formError;
+    private DateOnly? _fDate;
+    private Rational? _fValue;
+    private readonly InvalidInputs _fBad = new();
+    private string _fType = "last";
+
+    private bool _pruneOpen;
+    private string? _pruneError;
+    private DateOnly? _pnCutoff;
+    private string _pnScope = "";
+    private PriceRemoveKeep _pnKeep = PriceRemoveKeep.LastMonthly;
+    private bool _pnQuote = true, _pnUser, _pnApp = true;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    private static string Short(string unique) => unique.StartsWith(Commodity.CurrencyNamespace + "::", StringComparison.Ordinal) ? unique[(Commodity.CurrencyNamespace.Length + 2)..] : unique.Replace("::", ":");
+
+    private IReadOnlyList<Row> Shown
+    {
+        get
+        {
+            string from = _from is { } f ? Money.Date(f) : "", to = _to is { } t ? Money.Date(t) : "";
+            return _rows.Where(r => (_commodity.Length == 0 || r.Commodity == _commodity)
+                && (from.Length == 0 || string.CompareOrdinal(r.Date, from) >= 0) && (to.Length == 0 || string.CompareOrdinal(r.Date, to) <= 0)).ToList();
+        }
+    }
+
+    private Chart? _chart
+    {
+        get
+        {
+            if (_commodity.Length == 0) return null;
+            var shown = Shown;
+            var currencies = shown.Select(r => r.Currency).Distinct().ToList();
+            if (currencies.Count != 1 || shown.Count < 2) return null;
+            var ordered = shown.OrderBy(r => r.Date, StringComparer.Ordinal).ToList();
+            return new Chart($"{Short(_commodity)} in {Short(currencies[0])}", ordered.Select(r => r.Date).ToList(), ordered.Select(r => r.Value.ToDouble()).ToList());
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (CommodityQuery is { Length: > 0 } q && _queryApplied != q) { _queryApplied = q; _commodity = q; }
+    }
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr<IReadOnlyList<Row>>(Array.Empty<Row>(), book => book.Prices.All
+            .Select(p => new Row(p.Id, Money.Date(p.Date), p.Commodity.UniqueName, Short(p.Commodity.UniqueName), p.Currency.UniqueName, Short(p.Currency.UniqueName),
+                p.Value, SourceName(p.Source), p.Type ?? ""))
+            .ToList());
+        _pairs = _rows.Select(r => new Pair(r.Commodity, r.Currency)).Distinct().ToList();
+    }
+
+    private static string SourceName(PriceSource s) => s switch
+    {
+        PriceSource.EditDialog => "Price editor", PriceSource.Quote => "Online quote", PriceSource.UserPrice => "User price",
+        PriceSource.TransferDialog => "Transfer", PriceSource.SplitRegister => "Register", PriceSource.SplitImport => "Import",
+        PriceSource.StockSplit => "Stock split", PriceSource.StockTransaction => "Stock transaction", PriceSource.Invoice => "Invoice",
+        _ => s.ToString(),
+    };
+
+    private void CommodityFilterChanged(ChangeEventArgs e) => _commodity = e.Value?.ToString() ?? "";
+
+    private void OpenNew()
+    {
+        _formError = null; _editId = null; _fBad.Clear();
+        _fCommodity = _commodity.Length > 0 ? _commodity : _pairs.FirstOrDefault()?.Commodity;
+        (_fCurrency, _fDate) = ReadOr<(string?, DateOnly?)>((null, null), book => (book.DefaultCurrency.UniqueName, book.Clock.Today()));
+        if (_fCommodity is not null && _pairs.FirstOrDefault(p => p.Commodity == _fCommodity) is { } pair) _fCurrency = pair.Currency;
+        _fValue = null; _fType = "last";
+        _formOpen = true;
+    }
+
+    private void OpenEdit(Row r)
+    {
+        _formError = null; _editId = r.Id; _fBad.Clear();
+        _fCommodity = r.Commodity; _fCurrency = r.Currency; _fValue = r.Value;
+        _fDate = Money.TryParseDate(r.Date, out var d) ? d : null;
+        _fType = r.Type.Length > 0 ? r.Type : "unknown";
+        _formOpen = true;
+    }
+
+    private void Save()
+    {
+        _formError = _fBad.Any ? InvalidInputs.Message
+            : string.IsNullOrEmpty(_fCommodity) ? "Choose the commodity."
+            : string.IsNullOrEmpty(_fCurrency) ? "Choose the currency the price is in."
+            : _fCommodity == _fCurrency ? "The commodity and the currency must differ."
+            : _fDate is null ? "Enter the date."
+            : _fValue is not { IsPositive: true } ? "Enter a price greater than zero." : null;
+        if (_formError is not null) return;
+        string cn = _fCommodity!, un = _fCurrency!, type = _fType;
+        var date = _fDate!.Value; var value = _fValue!.Value; var editId = _editId;
+        _formError = Errors.Try(() => User.Execute(book =>
+        {
+            var commodity = book.Commodities.LookupUnique(cn) ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.");
+            var currency = book.Commodities.LookupUnique(un) ?? throw new AccountingException(ErrorCode.NotFound, "The currency no longer exists.");
+            if (editId is { } id && book.Prices.All.FirstOrDefault(p => p.Id == id) is { } old) book.Prices.Remove(old);
+            if (book.Prices.Add(commodity, currency, date, value, PriceSource.EditDialog, type == "unknown" ? null : type) is null)
+                throw new AccountingException(ErrorCode.InvalidState, "A price from a preferred source already exists for that day.");
+        }));
+        if (_formError is not null) return;
+        _formOpen = false;
+        Toasts.Success("Price saved.");
+    }
+
+    private void Remove()
+    {
+        if (_remove is not { } r) return;
+        _remove = null;
+        Try(book =>
+        {
+            var price = book.Prices.All.FirstOrDefault(p => p.Id == r.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The price no longer exists.");
+            book.Prices.Remove(price);
+        }, "Price removed.");
+    }
+
+    private void OpenPrune()
+    {
+        _pruneError = null;
+        _pnScope = _commodity;
+        _pnCutoff = ReadOr<DateOnly?>(null, book => book.Clock.Today().AddYears(-1));
+        _pruneOpen = true;
+    }
+
+    private void Prune()
+    {
+        var sources = (_pnQuote ? PriceRemoveSource.Quote : 0) | (_pnUser ? PriceRemoveSource.User : 0) | (_pnApp ? PriceRemoveSource.App : 0);
+        _pruneError = _pnCutoff is null ? "Enter the cut-off date." : sources == 0 ? "Tick at least one source." : null;
+        if (_pruneError is not null) return;
+        var cutoff = _pnCutoff!.Value; string scope = _pnScope; var keep = _pnKeep;
+        int removed = 0;
+        _pruneError = Errors.Try(() => User.Execute(book =>
+        {
+            var commodities = scope.Length > 0
+                ? new[] { book.Commodities.LookupUnique(scope) ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.") }
+                : book.Prices.All.Select(p => p.Commodity).Distinct().ToArray();
+            var fye = AccountingPeriods.GetFiscalYearEnd(book);
+            removed = book.Prices.RemoveOldPrices(commodities, book.Clock.StartOfDay(cutoff), sources, keep, fye?.InYear(cutoff.Year));
+        }));
+        if (_pruneError is not null) return;
+        _pruneOpen = false;
+        Toasts.Success($"{removed.ToString(CultureInfo.InvariantCulture)} prices removed.");
+    }
+}

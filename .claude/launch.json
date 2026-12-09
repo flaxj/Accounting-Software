@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "accounting-web",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "src/AccountingSoftware.Web", "--no-build", "--launch-profile", "http", "--", "--demo", "true"],
+      "port": 5005
+    }
+  ]
+}

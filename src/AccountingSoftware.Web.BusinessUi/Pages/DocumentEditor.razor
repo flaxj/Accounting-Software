@@ -1,0 +1,1155 @@
+@page "/business/document/new"
+@page "/business/document/{Id:guid}"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>@HeaderTitle</PageTitle>
+<BizStyles />
+<PageHeader Title="@HeaderTitle" Subtitle="@_ownerName"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb(_credit ? "Credit notes" : Biz.DocPlural(_family), _credit ? Biz.Prefix + "/credit-notes" : Biz.DocListUrl(_family)), new Crumb(HeaderTitle) })">
+    <Actions>
+        @if (!_notFound)
+        {
+            <Badge Kind="@StatusKind" Text="@StatusText" />
+            @if (_dirty) { <Badge Kind="warning" Text="Unsaved changes" /> }
+            @if (_exists)
+            {
+                @if (_dirty)
+                {
+                    <button type="button" class="btn" @onclick="OpenPrint" title="Saves the changes first"><Icon Name="print" /> Print view</button>
+                }
+                else
+                {
+                    <a class="btn" href="@Biz.PrintUrl(Id)"><Icon Name="print" /> Print view</a>
+                }
+                <button type="button" class="btn" @onclick="() => Duplicate(false)"><Icon Name="plus" /> Duplicate</button>
+                <button type="button" class="btn" @onclick="() => Duplicate(true)">@(_credit ? "Copy as " + Biz.DocNoun(_family, false).ToLowerInvariant() : "Copy as credit note")</button>
+            }
+            @if (_posted)
+            {
+                <button type="button" class="btn" @onclick="OpenUnpost" disabled="@(!CanEdit)">Unpost</button>
+                @if (!_paid)
+                {
+                    <button type="button" class="btn" @onclick="ApplyPrePayments" disabled="@(!CanEdit)" title="Apply the owner's open pre-payments and opposite documents">Apply pre-payments</button>
+                    <button type="button" class="btn" @onclick="() => OpenPayment(true)" disabled="@(!CanEdit)">Write off</button>
+                    <button type="button" class="btn btn-primary" @onclick="() => OpenPayment(false)" disabled="@(!CanEdit)"><Icon Name="bank" /> @(PayIsReceipt ? "Receive payment" : "Pay")</button>
+                }
+                <button type="button" class="btn @(_dirty ? "btn-primary" : "")" @onclick="SaveClicked" disabled="@(!CanEdit || !_dirty)"><Icon Name="save" /> Save notes</button>
+            }
+            else
+            {
+                @if (_exists)
+                {
+                    <button type="button" class="btn btn-danger" @onclick="() => _confirmDelete = true" disabled="@(!CanEdit)"><Icon Name="trash" /> Delete</button>
+                }
+                <button type="button" class="btn" @onclick="OpenPost" disabled="@(!CanEdit)"><Icon Name="check" /> Post...</button>
+                <button type="button" class="btn btn-primary" @onclick="SaveClicked" disabled="@(!CanEdit)"><Icon Name="save" /> Save</button>
+            }
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (_notFound)
+    {
+        <EmptyState Icon="invoice" Title="Document not found" Text="This document does not exist (any more).">
+            <a class="btn" href="@(Biz.Prefix + "/invoices")">Invoices</a>
+            <a class="btn" href="@(Biz.Prefix + "/bills")">Bills</a>
+        </EmptyState>
+    }
+    else
+    {
+        <div class="stack-lg">
+            <FormError Message="@_error" />
+            @if (Host.IsReadOnly)
+            {
+                <div class="alert alert-info" role="status">The book is read-only; the document cannot be changed.</div>
+            }
+            else if (!User.CanEditLedger)
+            {
+                <div class="alert alert-info" role="status">Your role (@User.RoleLabel) can view documents but not change them.</div>
+            }
+            @if (_posted)
+            {
+                <section class="card">
+                    <div class="card-header"><h2>Posted</h2></div>
+                    <div class="grid grid-4">
+                        <div><p class="tile-label">Posted on</p><p class="strong">@Money.Date(_datePosted)</p><p class="tile-note">to @_postedAccount</p></div>
+                        <div><p class="tile-label">Due</p><p class="strong">@Money.Date(_due)</p><p class="tile-note">@(_paid ? "Settled" : _overdue ? "Overdue" : "Not yet due")</p></div>
+                        <div><p class="tile-label">Paid or credited</p><p class="strong"><MoneyText Value="_amountPaid" Commodity="_currency" ShowCommodity /></p></div>
+                        <div><p class="tile-label">Still open</p><p class="strong"><MoneyText Value="_amountDue" Commodity="_currency" ShowCommodity /></p></div>
+                    </div>
+                    @if (_payments.Count > 0)
+                    {
+                        <table class="table table-dense mt-2">
+                            <caption class="sr-only">Payments applied</caption>
+                            <thead><tr><th scope="col">Date</th><th scope="col">Applied</th><th scope="col" class="num">Amount</th></tr></thead>
+                            <tbody>
+                                @foreach (var p in _payments)
+                                {
+                                    <tr><td class="nowrap">@Money.Date(p.Date)</td><td>@p.Description</td><td class="num"><MoneyText Value="p.Amount" Commodity="_currency" /></td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                    <p class="field-hint">A posted document is protected: only the notes, the reference, the attachment link and the active flag can change. Unpost it to edit the lines.</p>
+                </section>
+            }
+
+            <section class="card">
+                <div class="card-header"><h2>@Biz.DocNoun(_family, _credit)</h2></div>
+                <div class="form-grid">
+                    <FormField Label="@OwnerLabel" For="doc-owner" Required Error="@_ownerError">
+                        <OwnerSelect Id="doc-owner" Value="@_ownerKey" ValueChanged="OwnerChanged" Options="_owners" Disabled="@Locked" />
+                    </FormField>
+                    <FormField Label="Number" For="doc-number" Hint="@(_exists ? null : "Leave blank to assign the next number.")">
+                        <input id="doc-number" class="input" @bind="_number" @bind:after="Touch" maxlength="40" disabled="@Locked" />
+                    </FormField>
+                    <FormField Label="Date opened" For="doc-date" Required Error="@_dateError">
+                        <DateInput Id="doc-date" @bind-Value="_opened" @bind-Value:after="Touch" Required Disabled="@Locked" />
+                    </FormField>
+                    <FormField Label="Billing terms" For="doc-terms"><IdSelect Id="doc-terms" @bind-Value="_termsId" @bind-Value:after="Touch" Options="_terms" Disabled="@Locked" /></FormField>
+                    <FormField Label="@(_family == OwnerType.Customer ? "Customer reference (PO)" : "Their reference")" For="doc-billing">
+                        <input id="doc-billing" class="input" @bind="_billingId" @bind:after="Touch" maxlength="80" disabled="@(!CanEdit)" />
+                    </FormField>
+                    @if (_family != OwnerType.Customer)
+                    {
+                        <FormField Label="Charge billable lines to" For="doc-billto" Hint="Default customer or job for new billable lines.">
+                            <OwnerSelect Id="doc-billto" @bind-Value="_billToKey" @bind-Value:after="Touch" Options="_billToOptions" EmptyText="(nobody)" Disabled="@Locked" />
+                        </FormField>
+                    }
+                    <FormField Label="Attachment link" For="doc-link" Hint="URI or path of the scanned document.">
+                        <input id="doc-link" class="input" @bind="_link" @bind:after="Touch" maxlength="400" disabled="@(!CanEdit)" />
+                    </FormField>
+                    <FormField Label="Status" For="doc-active">
+                        <label class="checkbox"><input id="doc-active" type="checkbox" @bind="_active" @bind:after="Touch" disabled="@(!CanEdit)" /> Active</label>
+                    </FormField>
+                    @if (!_exists)
+                    {
+                        <FormField Label="Kind" For="doc-credit">
+                            <label class="checkbox"><input id="doc-credit" type="checkbox" @bind="_credit" @bind:after="Touch" disabled="@(!CanEdit)" /> Credit note</label>
+                        </FormField>
+                    }
+                </div>
+                <FormField Label="Notes" For="doc-notes"><textarea id="doc-notes" class="input" rows="2" @bind="_notes" @bind:after="Touch" disabled="@(!CanEdit)"></textarea></FormField>
+            </section>
+
+            <section class="card card-flush">
+                <div class="card-header">
+                    <h2>Lines</h2>
+                    <span class="spacer"></span>
+                    <label class="checkbox"><input type="checkbox" @bind="_showNotes" /> Line notes</label>
+                    @if (_family == OwnerType.Customer && _exists && !_posted)
+                    {
+                        <button type="button" class="btn btn-sm" @onclick="OpenChargeBack" disabled="@(!CanEdit)">Add billable expenses...</button>
+                    }
+                    <button type="button" class="btn btn-sm" @onclick="AddLine" disabled="@Locked"><Icon Name="plus" /> Add line</button>
+                </div>
+                <div class="table-scroll biz-grid-scroll">
+                    <table class="table table-dense biz-lines">
+                        <caption class="sr-only">Document lines</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">#</th>
+                                <th scope="col">Date</th>
+                                <th scope="col">Description</th>
+                                <th scope="col">Action</th>
+                                <th scope="col">@(_family == OwnerType.Customer ? "Income account" : "Expense account")</th>
+                                <th scope="col" class="num">Quantity</th>
+                                <th scope="col" class="num">Unit price</th>
+                                @if (_family == OwnerType.Customer)
+                                {
+                                    <th scope="col" class="num">Discount</th>
+                                    <th scope="col">Type</th>
+                                    <th scope="col">Applied</th>
+                                }
+                                <th scope="col">Taxable</th>
+                                <th scope="col" title="The unit price includes tax">Tax incl.</th>
+                                <th scope="col">Tax table</th>
+                                @if (_family != OwnerType.Customer)
+                                {
+                                    <th scope="col">Billable</th>
+                                    <th scope="col">Bill to</th>
+                                }
+                                @if (_family == OwnerType.Employee)
+                                {
+                                    <th scope="col">Paid by</th>
+                                }
+                                @if (_showNotes)
+                                {
+                                    <th scope="col">Notes</th>
+                                }
+                                <th scope="col" class="num">Net</th>
+                                <th scope="col" class="num">Tax</th>
+                                <th scope="col"><span class="sr-only">Line actions</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (_lines.Count == 0)
+                            {
+                                <tr><td colspan="20" class="table-empty">No lines yet. Use "Add line".</td></tr>
+                            }
+                            @for (int i = 0; i < _lines.Count; i++)
+                            {
+                                var line = _lines[i];
+                                string n = " line " + Biz.Int(i + 1);
+                                <tr @key="(_gridRev, line.Id)">
+                                    <td class="num muted">@(i + 1)</td>
+                                    <td class="biz-w-date"><DateInput @bind-Value="line.Date" @bind-Value:after="Touch" AriaLabel="@("Date," + n)" Disabled="@Locked" /></td>
+                                    <td class="biz-w-text">
+                                        <input class="input" @bind="line.Description" @bind:after="Touch" aria-label="@("Description," + n)" maxlength="200" disabled="@Locked" />
+                                        @if (line.ChargedFromInvoiceId is { } from)
+                                        {
+                                            <a class="small" href="@Biz.DocUrl(from)">charged on from a bill</a>
+                                        }
+                                        @if (line.ChargedToInvoiceId is { } to)
+                                        {
+                                            <a class="small" href="@Biz.DocUrl(to)">charged on to an invoice</a>
+                                        }
+                                    </td>
+                                    <td class="biz-w-sm"><input class="input" list="doc-actions" @bind="line.Action" @bind:after="Touch" aria-label="@("Action," + n)" maxlength="40" disabled="@Locked" /></td>
+                                    <td><AccountPicker @bind-Value="line.AccountId" @bind-Value:after="Touch" Filter="@LineAccountFilter" AriaLabel="@("Account," + n)" Disabled="@Locked" Placeholder="Account..." /></td>
+                                    <td class="biz-w-sm"><QtyInput @bind-Value="line.Quantity" @bind-Value:after="Touch" AllowNegative AriaLabel="@("Quantity," + n)" Disabled="@Locked" ErrorChanged="@(e => CellError(line, "quantity", e))" /></td>
+                                    <td class="biz-w-sm"><QtyInput @bind-Value="line.Price" @bind-Value:after="Touch" AllowNegative AriaLabel="@("Unit price," + n)" Disabled="@Locked" ErrorChanged="@(e => CellError(line, "unit price", e))" /></td>
+                                    @if (_family == OwnerType.Customer)
+                                    {
+                                        <td class="biz-w-sm"><QtyInput @bind-Value="line.Discount" @bind-Value:after="Touch" BlankZero AriaLabel="@("Discount," + n)" Disabled="@Locked" ErrorChanged="@(e => CellError(line, "discount", e))" /></td>
+                                        <td class="biz-w-sm">
+                                            <select class="input input-select" @bind="line.DiscountType" @bind:after="Touch" aria-label="@("Discount type," + n)" disabled="@Locked">
+                                                <option value="@AmountType.Percent">%</option>
+                                                <option value="@AmountType.Value">Value</option>
+                                            </select>
+                                        </td>
+                                        <td class="biz-w-md">
+                                            <select class="input input-select" @bind="line.DiscountHow" @bind:after="Touch" aria-label="@("Discount applied," + n)" disabled="@Locked">
+                                                <option value="@DiscountHow.PreTax">Before tax</option>
+                                                <option value="@DiscountHow.SameTime">Same time as tax</option>
+                                                <option value="@DiscountHow.PostTax">After tax</option>
+                                            </select>
+                                        </td>
+                                    }
+                                    <td class="biz-check"><input type="checkbox" @bind="line.Taxable" @bind:after="Touch" aria-label="@("Taxable," + n)" disabled="@Locked" /></td>
+                                    <td class="biz-check"><input type="checkbox" @bind="line.TaxIncluded" @bind:after="Touch" aria-label="@("Tax included," + n)" disabled="@(Locked || !line.Taxable)" /></td>
+                                    <td class="biz-w-md"><IdSelect @bind-Value="line.TaxTableId" @bind-Value:after="Touch" Options="_taxTables" AriaLabel="@("Tax table," + n)" Disabled="@(Locked || !line.Taxable)" /></td>
+                                    @if (_family != OwnerType.Customer)
+                                    {
+                                        <td class="biz-check"><input type="checkbox" @bind="line.Billable" @bind:after="Touch" aria-label="@("Billable," + n)" disabled="@Locked" /></td>
+                                        <td class="biz-w-md"><OwnerSelect @bind-Value="line.BillToKey" @bind-Value:after="Touch" Options="_billToOptions" EmptyText="(nobody)" AriaLabel="@("Bill to," + n)" Disabled="@(Locked || !line.Billable)" /></td>
+                                    }
+                                    @if (_family == OwnerType.Employee)
+                                    {
+                                        <td class="biz-w-sm">
+                                            <select class="input input-select" @bind="line.Payment" @bind:after="Touch" aria-label="@("Paid by," + n)" disabled="@Locked">
+                                                <option value="@EntryPaymentType.Cash">Cash</option>
+                                                <option value="@EntryPaymentType.Card">Card</option>
+                                            </select>
+                                        </td>
+                                    }
+                                    @if (_showNotes)
+                                    {
+                                        <td class="biz-w-text"><input class="input" @bind="line.Notes" @bind:after="Touch" aria-label="@("Notes," + n)" maxlength="200" disabled="@Locked" /></td>
+                                    }
+                                    <td class="num"><MoneyText Value="line.Net" Commodity="_currency" /></td>
+                                    <td class="num"><MoneyText Value="line.Tax" Commodity="_currency" BlankZero /></td>
+                                    <td class="nowrap">
+                                        <button type="button" class="btn btn-sm btn-ghost" title="Duplicate line" aria-label="@("Duplicate" + n)" disabled="@Locked" @onclick="() => CopyLine(line)"><Icon Name="plus" /></button>
+                                        <button type="button" class="btn btn-sm btn-ghost" title="Remove line" aria-label="@("Remove" + n)" disabled="@Locked" @onclick="() => RemoveLine(line)"><Icon Name="trash" /></button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <datalist id="doc-actions"><option value="Hours"></option><option value="Material"></option><option value="Project"></option></datalist>
+            </section>
+
+            <div class="row" style="align-items: flex-start">
+                <div class="muted small">
+                    <p class="mt-0">Currency: <strong>@(_currency?.Mnemonic ?? "-")</strong>. Quantities are entered positive, also on credit notes.</p>
+                    @if (_enteredBy.Length > 0)
+                    {
+                        <p>Entered by @_enteredBy@(_modifiedBy.Length > 0 ? ", last changed by " + _modifiedBy : "").</p>
+                    }
+                    @if (IsWebLink)
+                    {
+                        <p><a href="@_link" target="_blank" rel="noopener noreferrer">Open the attachment</a></p>
+                    }
+                </div>
+                <section class="card biz-totals" aria-live="polite" aria-label="Totals">
+                    @if (_totalsError is not null)
+                    {
+                        <div class="alert alert-warning" role="alert">@_totalsError</div>
+                    }
+                    <table>
+                        <tbody>
+                            <tr><td>Subtotal</td><td class="num"><MoneyText Value="_subtotal" Commodity="_currency" /></td></tr>
+                            @foreach (var (name, amount) in _taxes)
+                            {
+                                <tr><td class="muted">@name</td><td class="num"><MoneyText Value="amount" Commodity="_currency" /></td></tr>
+                            }
+                            <tr class="biz-grand"><td>Total</td><td class="num"><MoneyText Value="_total" Commodity="_currency" ShowCommodity /></td></tr>
+                            @if (_family == OwnerType.Employee)
+                            {
+                                <tr><td class="muted">of which paid by card</td><td class="num"><MoneyText Value="_cardTotal" Commodity="_currency" /></td></tr>
+                                <tr>
+                                    <td><label for="doc-tocharge">Extra to charge card</label></td>
+                                    <td class="num"><AmountInput Id="doc-tocharge" @bind-Value="_toCharge" @bind-Value:after="Touch" Commodity="_currency" Disabled="@Locked" /></td>
+                                </tr>
+                            }
+                            @if (_posted)
+                            {
+                                <tr><td class="muted">Paid or credited</td><td class="num"><MoneyText Value="_amountPaid" Commodity="_currency" /></td></tr>
+                                <tr class="biz-grand"><td>Amount due</td><td class="num"><MoneyText Value="_amountDue" Commodity="_currency" ShowCommodity /></td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </section>
+            </div>
+        </div>
+    }
+</RequireBook>
+
+<Modal Visible="_postOpen" Title="@("Post " + Biz.DocNoun(_family, _credit).ToLowerInvariant())" Size="lg" OnClose="() => _postOpen = false" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="doc-post-form" class="form" @onsubmit="Post" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_postError" />
+            <div class="form-grid">
+                <FormField Label="Posting date" For="post-date" Required Error="@_postDateError">
+                    <DateInput Id="post-date" Value="_postDate" ValueChanged="PostDateChanged" Required />
+                </FormField>
+                <FormField Label="Due date" For="post-due" Hint="From the billing terms; change it if needed.">
+                    <DateInput Id="post-due" Value="_postDue" ValueChanged="PostDueChanged" />
+                </FormField>
+                <FormField Label="@(_family == OwnerType.Customer ? "Receivable account" : "Payable account")" For="post-account" Required Error="@_postAccountError">
+                    <AccountPicker Id="post-account" @bind-Value="_postAccountId" Types="@Biz.PostTypes(_family)" Filter="@PostAccountFilter" AllowClear="false" />
+                </FormField>
+                <FormField Label="Memo" For="post-memo" Hint="Used on accumulated splits and the receivable / payable split.">
+                    <input id="post-memo" class="input" @bind="_postMemo" maxlength="120" />
+                </FormField>
+            </div>
+            <label class="checkbox"><input type="checkbox" @bind="_accumulate" /> Accumulate splits: one ledger split per account instead of one per line</label>
+            <label class="checkbox"><input type="checkbox" @bind="_autoPay" /> Apply the owner's open pre-payments and credit notes automatically</label>
+            @if (User.CanApprove)
+            {
+                <label class="checkbox"><input type="checkbox" @bind="_postOverride" /> Override the locked period (journaled as an override)</label>
+            }
+            @if (_postRates.Count > 0)
+            {
+                <fieldset class="biz-fieldset mt-2">
+                    <legend>Exchange rates</legend>
+                    <p class="field-hint">Some accounts are in another currency. Enter the price of one unit in @(_currency?.Mnemonic); blank uses the latest price in the price database.</p>
+                    <div class="form-grid">
+                        @foreach (var r in _postRates)
+                        {
+                            <FormField Label="@("1 " + r.Mnemonic + " =")" For="@("post-rate-" + r.Mnemonic)">
+                                <QtyInput Id="@("post-rate-" + r.Mnemonic)" @bind-Value="r.Rate" BlankZero ErrorChanged="@(e => r.Error = e)" />
+                            </FormField>
+                        }
+                    </div>
+                </fieldset>
+            }
+            <p class="field-hint">Posting creates the ledger transaction, assigns the number and freezes terms and tax tables. Total: @Money.Format(_total, _currency, showCommodity: true).</p>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _postOpen = false">Cancel</button>
+        <button type="submit" form="doc-post-form" class="btn btn-primary">Post</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_unpostOpen" Title="Unpost document" Size="md" OnClose="() => _unpostOpen = false">
+    <ChildContent>
+        <FormError Message="@_postError" />
+        <p>The posting transaction is deleted and the document becomes editable again. Payments already applied stay with the owner as a pre-payment.</p>
+        <label class="checkbox"><input type="checkbox" @bind="_resetTaxTables" /> Point the lines back to the current tax tables (instead of the rates frozen at posting)</label>
+        @if (User.CanApprove)
+        {
+            <label class="checkbox"><input type="checkbox" @bind="_postOverride" /> Override the locked period (journaled as an override)</label>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _unpostOpen = false">Cancel</button>
+        <button type="button" class="btn btn-danger" @onclick="Unpost">Unpost</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_chargeOpen" Title="Add billable expenses" Size="lg" OnClose="() => _chargeOpen = false">
+    <ChildContent>
+        <FormError Message="@_chargeError" />
+        @if (_billable.Count == 0)
+        {
+            <p class="muted">No posted bill or expense voucher has uncharged lines billable to this customer.</p>
+        }
+        else
+        {
+            <div class="table-scroll" style="max-height: 300px">
+                <table class="table table-dense">
+                    <caption class="sr-only">Billable expense lines</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col"><span class="sr-only">Select</span></th><th scope="col">Date</th><th scope="col">Source</th><th scope="col">Description</th>
+                            <th scope="col" class="num">Quantity</th><th scope="col" class="num">Net price</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var b in _billable)
+                        {
+                            <tr @key="b.EntryId">
+                                <td><input type="checkbox" aria-label="@("Select " + b.Description)" checked="@_chargeSelected.Contains(b.EntryId)" @onchange="e => ToggleCharge(b.EntryId, e)" /></td>
+                                <td class="nowrap">@Money.Date(b.Date)</td>
+                                <td>@b.Source</td>
+                                <td>@b.Description</td>
+                                <td class="num">@Biz.Qty(b.Quantity, group: true)</td>
+                                <td class="num">@Biz.Price(b.Price, null) @b.CurrencyCode</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="form-grid mt-2">
+                <FormField Label="Income account" For="charge-account" Required>
+                    <AccountPicker Id="charge-account" @bind-Value="_chargeAccountId" Types="@IncomeTypes" />
+                </FormField>
+                @if (_billable.Any(b => b.Foreign))
+                {
+                    <FormField Label="@("Exchange rate into " + _currency?.Mnemonic)" For="charge-rate" Hint="Price of one unit of the source currency; needed for lines in another currency.">
+                        <QtyInput Id="charge-rate" @bind-Value="_chargeRate" BlankZero ErrorChanged="@(e => _chargeRateError = e)" />
+                    </FormField>
+                }
+            </div>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _chargeOpen = false">Cancel</button>
+        <button type="button" class="btn btn-primary" @onclick="ChargeBack" disabled="@(_chargeSelected.Count == 0)">Add @_chargeSelected.Count line(s)</button>
+    </Footer>
+</Modal>
+
+<PaymentDialog Visible="_payOpen" InvoiceId="@(_exists ? Id : null)" WriteOffMode="_payWriteOff" OnClose="() => _payOpen = false" OnDone="LoadDoc" />
+<ConfirmDialog Visible="_confirmDelete" Title="Delete this document?" Message="The unposted document and its lines are removed permanently." Danger ConfirmText="Delete"
+               OnConfirm="Delete" OnCancel="() => _confirmDelete = false" />
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+    [SupplyParameterFromQuery(Name = "owner")] public string? OwnerQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "family")] public string? FamilyQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "credit")] public bool CreditQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "copy")] public Guid? CopyQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "flip")] public bool FlipQuery { get; set; }
+
+    private sealed class LineVm
+    {
+        public Guid Id = Guid.NewGuid();
+        public DateTimeOffset DateEntered;
+        public DateOnly? Date { get; set; }
+        public string Description { get; set; } = "";
+        public string Action { get; set; } = "";
+        public string Notes { get; set; } = "";
+        public Rational Quantity { get; set; }
+        public Rational Price { get; set; }
+        public Guid? AccountId { get; set; }
+        public bool Taxable { get; set; }
+        public bool TaxIncluded { get; set; }
+        public Guid? TaxTableId { get; set; }
+        public Rational Discount { get; set; }
+        public AmountType DiscountType { get; set; } = AmountType.Percent;
+        public DiscountHow DiscountHow { get; set; } = DiscountHow.PreTax;
+        public bool Billable { get; set; }
+        public string? BillToKey { get; set; }
+        public EntryPaymentType Payment { get; set; } = EntryPaymentType.Cash;
+        public Guid? ChargedToInvoiceId, ChargedFromInvoiceId, ChargedFromEntryId;
+        public Rational Net, Tax;
+
+        public static LineVm From(InvoiceEntry e) => new()
+        {
+            Id = e.Id, DateEntered = e.DateEntered, Date = e.Date, Description = e.Description, Action = e.Action, Notes = e.Notes, Quantity = e.Quantity,
+            Price = e.Price, AccountId = e.AccountId, Taxable = e.Taxable, TaxIncluded = e.TaxIncluded, TaxTableId = e.TaxTableId, Discount = e.Discount,
+            DiscountType = e.DiscountType, DiscountHow = e.DiscountHow, Billable = e.Billable, BillToKey = e.BillTo is { } b ? Biz.Key(b) : null,
+            Payment = e.Payment, ChargedToInvoiceId = e.ChargedToInvoiceId, ChargedFromInvoiceId = e.ChargedFromInvoiceId, ChargedFromEntryId = e.ChargedFromEntryId,
+        };
+
+        /// <summary>Writes the editable fields onto an entry (a new one, or a copy of the stored one).</summary>
+        public InvoiceEntry ApplyTo(InvoiceEntry e, DateOnly fallbackDate)
+        {
+            e.Id = Id; e.Date = Date ?? fallbackDate; e.Description = Description.Trim(); e.Action = Action.Trim(); e.Notes = Notes.Trim();
+            e.Quantity = Quantity; e.Price = Price; e.AccountId = AccountId; e.Taxable = Taxable; e.TaxIncluded = TaxIncluded; e.TaxTableId = TaxTableId;
+            e.Discount = Discount; e.DiscountType = DiscountType; e.DiscountHow = DiscountHow; e.Billable = Billable;
+            e.BillTo = Biz.ParseOwner(BillToKey); e.Payment = Payment;
+            e.ChargedToInvoiceId = ChargedToInvoiceId; e.ChargedFromInvoiceId = ChargedFromInvoiceId; e.ChargedFromEntryId = ChargedFromEntryId;
+            return e;
+        }
+    }
+
+    private sealed class RateVm
+    {
+        public string UniqueName = "";
+        public string Mnemonic = "";
+        public Rational Rate { get; set; }
+        public string? Error;
+    }
+
+    private sealed record PaymentRow(DateOnly Date, string Description, Rational Amount);
+    private sealed record BillableRow(Guid SourceId, Guid EntryId, DateOnly Date, string Source, string Description, Rational Quantity, Rational Price, string CurrencyCode, bool Foreign);
+
+    private static readonly AccountType[] IncomeTypes = { AccountType.Income };
+    private static readonly OwnerType[] BillToTypes = { OwnerType.Customer, OwnerType.Job };
+
+    // document
+    private string? _ownerKey, _billToKey;
+    private bool _credit, _active = true;
+    private DateOnly? _opened;
+    private Guid? _termsId;
+    private string _number = "", _billingId = "", _notes = "", _link = "";
+    private Rational? _toCharge;
+    private List<LineVm> _lines = new();
+    // number boxes of the grid whose text was rejected (line id + field -> message); saving and posting wait for them
+    private readonly Dictionary<(Guid Line, string Field), string> _cellErrors = new();
+    private int _gridRev;
+    private Guid? _postAfterSave;   // set by "Post..." on a new document: open the post dialog once the saved document is loaded
+    private Guid _savedId;
+    private string? _chargeRateError;
+
+    // state
+    private string _loadedKey = "";
+    private bool _exists, _posted, _paid, _overdue, _notFound, _dirty, _showNotes, _own;
+    private OwnerType _family = OwnerType.Customer;
+    private Commodity? _currency;
+    private DateOnly? _datePosted, _due;
+    private Rational _amountDue, _amountPaid, _subtotal, _total, _cardTotal;
+    private string _postedAccount = "", _ownerName = "", _enteredBy = "", _modifiedBy = "";
+    private string? _error, _ownerError, _dateError, _totalsError;
+    private List<(string Name, Rational Amount)> _taxes = new();
+    private List<PaymentRow> _payments = new();
+    private List<OwnerOption> _owners = new(), _billToOptions = new();
+    private List<NamedId> _terms = new(), _taxTables = new();
+
+    // dialogs
+    private bool _postOpen, _unpostOpen, _payOpen, _payWriteOff, _confirmDelete, _chargeOpen;
+    private DateOnly? _postDate, _postDue;
+    private bool _postDueTouched, _accumulate, _autoPay, _postOverride, _resetTaxTables;
+    private Guid? _postAccountId, _chargeAccountId;
+    private string _postMemo = "";
+    private string? _postError, _postDateError, _postAccountError, _chargeError;
+    private List<RateVm> _postRates = new();
+    private List<BillableRow> _billable = new();
+    private readonly HashSet<Guid> _chargeSelected = new();
+    private Rational _chargeRate;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+    private bool Locked => !CanEdit || _posted;
+    private bool PayIsReceipt => (_family == OwnerType.Customer) != _credit;
+    private bool IsWebLink => _link.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || _link.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+    private string OwnerLabel => _family switch { OwnerType.Vendor => "Vendor or job", OwnerType.Employee => "Employee", _ => "Customer or job" };
+    private string HeaderTitle => _notFound ? "Document not found"
+        : !_exists ? "New " + Biz.DocNoun(_family, _credit).ToLowerInvariant()
+        : Biz.DocNoun(_family, _credit) + (_number.Length > 0 ? " " + _number : "");
+    private string StatusText => !_exists ? "New" : !_posted ? "Unposted" : _paid ? "Paid" : _overdue ? "Overdue" : "Open";
+    private string StatusKind => !_posted ? "neutral" : _paid ? "success" : _overdue ? "danger" : "info";
+    private Func<Account, bool> LineAccountFilter => a => a.Type is not (AccountType.Receivable or AccountType.Payable);
+    private Func<Account, bool> PostAccountFilter => a => _currency is null || (a.Commodity is { } c && c.Equiv(_currency));
+
+    private string RouteKey => Id + "|" + OwnerQuery + "|" + FamilyQuery + "|" + CreditQuery + "|" + CopyQuery + "|" + FlipQuery;
+
+    protected override void OnParametersSet()
+    {
+        if (RouteKey != _loadedKey)
+        {
+            LoadDoc();
+            // "Post..." on a new document saved it first; now that the saved document is shown, carry on with posting
+            if (_postAfterSave is { } saved)
+            {
+                _postAfterSave = null;
+                if (saved == Id && _exists && !_notFound && !_posted) OpenPost();
+            }
+        }
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (RouteKey != _loadedKey) { LoadDoc(); return; }
+        if (!_own && _exists && !_notFound && HasBook)
+        {
+            // Somebody else may have posted, unposted or deleted the document while it is open here. The form and
+            // its dialogs then describe a state that is gone: reload, close the dialogs and say why.
+            var id = Id;
+            bool? postedNow = ReadOr<bool?>(null, book => book.Business().Invoices.Find(id)?.IsPosted);
+            if (postedNow != _posted)
+            {
+                bool lostEdits = _dirty;
+                _postOpen = _unpostOpen = _chargeOpen = _payOpen = _confirmDelete = false;
+                LoadDoc();
+                string what = postedNow switch { true => "posted", false => "unposted", _ => "deleted" };
+                if (lostEdits) Toasts.Warning("This document was " + what + " by another user; your unsaved changes were discarded.");
+                else Toasts.Info("This document was " + what + " by another user.");
+                return;
+            }
+        }
+        if (!_dirty) LoadDoc();
+        else RefreshLookups();
+    }
+
+    /// <summary>A change this page makes itself to the posted state or the existence of the document (not "another user").</summary>
+    private bool TryOwn(Action<Book> work, string successMessage)
+    {
+        _own = true;
+        try { return Try(work, successMessage); }
+        finally { _own = false; }
+    }
+
+    // ------------------------------------------------------------------ load
+
+    private void LoadDoc()
+    {
+        _loadedKey = RouteKey;
+        _error = _ownerError = _dateError = null;
+        _dirty = false;
+        // the rows are rebuilt from the stored document: re-key them so no box keeps rejected text
+        _cellErrors.Clear();
+        _gridRev++;
+        _notFound = false;
+        var id = Id;
+        try
+        {
+            ReadOr(false, book =>
+            {
+                var biz = book.Business();
+                Invoice? inv;
+                _exists = id != Guid.Empty;
+                if (_exists)
+                {
+                    inv = biz.Invoices.Find(id);
+                    if (inv is null) { _notFound = true; return false; }
+                }
+                else if (CopyQuery is { } copy && biz.Invoices.Find(copy) is { } source)
+                {
+                    inv = biz.Copy(source, null, FlipQuery);
+                    _dirty = true;
+                }
+                else
+                {
+                    var family = Enum.TryParse<OwnerType>(FamilyQuery, ignoreCase: true, out var f) && f is OwnerType.Vendor or OwnerType.Employee ? f : OwnerType.Customer;
+                    if (Biz.ParseOwner(OwnerQuery) is { } o && biz.FindOwner(o) is not null && biz.EndOwnerOf(o).Type != OwnerType.Job)
+                        inv = biz.NewInvoice(o, CreditQuery);
+                    else
+                    {
+                        _family = family;
+                        inv = new Invoice { IsCreditNote = CreditQuery, DateOpened = book.Clock.Today() };
+                    }
+                }
+
+                if (inv.Owner is { } owner && biz.FindOwner(owner) is not null && biz.EndOwnerOf(owner).Type != OwnerType.Job) _family = biz.EndOwnerOf(owner).Type;
+                _ownerKey = inv.Owner is { } ow ? Biz.Key(ow) : null;
+                _credit = inv.IsCreditNote; _active = inv.Active; _opened = inv.DateOpened; _termsId = inv.TermsId;
+                _number = inv.Number; _billingId = inv.BillingId; _notes = inv.Notes; _link = inv.DocumentLink ?? "";
+                _billToKey = inv.BillTo is { } bt ? Biz.Key(bt) : null;
+                _toCharge = inv.ToChargeAmount.IsZero ? null : inv.ToChargeAmount;
+                _lines = inv.Entries.Select(LineVm.From).ToList();
+                _showNotes = _showNotes || _lines.Any(l => l.Notes.Length > 0);
+                _enteredBy = _exists ? inv.EnteredBy : "";
+                _modifiedBy = _exists && inv.ModifiedBy != inv.EnteredBy ? inv.ModifiedBy : "";
+
+                _posted = inv.IsPosted;
+                _datePosted = inv.DatePosted;
+                _payments = new();
+                _amountDue = _amountPaid = Rational.Zero;
+                _paid = _overdue = false; _due = null; _postedAccount = "";
+                if (_posted)
+                {
+                    _due = biz.GetDueDate(inv);
+                    _paid = biz.IsPaid(inv);
+                    _amountDue = biz.GetAmountDue(inv);
+                    _overdue = !_paid && _due is { } d && d < book.Clock.Today();
+                    _postedAccount = inv.PostedAccountId is { } pa ? book.FindAccount(pa)?.FullName ?? "(missing account)" : "";
+                    var printable = biz.GetPrintableInvoice(inv);
+                    _amountPaid = printable.AmountPaid;
+                    _payments = printable.Payments.Select(p => new PaymentRow(p.Date, p.Description, p.Amount)).ToList();
+                }
+                return true;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); }
+        RefreshLookups();
+    }
+
+    /// <summary>Pick lists, the currency and the totals; safe to call while the form is being edited.</summary>
+    private void RefreshLookups()
+    {
+        if (_notFound) return;
+        ReadOr(false, book =>
+        {
+            var biz = book.Business();
+            var family = _family;
+            _owners = Biz.OwnerOptions(book, new[] { family, OwnerType.Job }, activeOnly: true, keep: _ownerKey,
+                jobFilter: j => j.Owner is { } o && o.Type == family);
+            _billToOptions = Biz.OwnerOptions(book, BillToTypes, activeOnly: true, keep: _billToKey, jobFilter: j => j.Owner is { Type: OwnerType.Customer });
+            foreach (var key in _lines.Select(l => l.BillToKey).Where(k => k is not null && _billToOptions.All(o => o.Key != k)).Distinct().ToList())
+                if (Biz.ParseOwner(key) is { } r && biz.FindOwner(r) is { } o) _billToOptions.Add(new OwnerOption(key!, Biz.Label(o) + " (inactive)", o.Type, false));
+            _terms = Biz.Terms(book, _termsId);
+            _taxTables = Biz.TaxTables(book);
+            foreach (var t in _lines.Select(l => l.TaxTableId).Where(t => t is not null).Distinct())
+                if (_taxTables.All(x => x.Id != t) && biz.TaxTables.Find(t!.Value) is { } frozen) _taxTables.Add(new NamedId(frozen.Id, frozen.Name + " (as posted)"));
+            var owner = Biz.ParseOwner(_ownerKey);
+            _ownerName = owner is null ? "" : Biz.OwnerPath(biz, owner);
+            return true;
+        });
+        Recalculate();
+    }
+
+    private Invoice BuildTemp(Book book)
+    {
+        var today = book.Clock.Today();
+        var inv = new Invoice
+        {
+            Owner = Biz.ParseOwner(_ownerKey), IsCreditNote = _credit, DateOpened = _opened ?? today, TermsId = _termsId,
+            BillTo = Biz.ParseOwner(_billToKey), ToChargeAmount = _toCharge ?? Rational.Zero,
+        };
+        if (inv.Owner is not null && book.Business().FindOwner(inv.Owner) is null) inv.Owner = null;
+        foreach (var l in _lines) inv.Entries.Add(l.ApplyTo(new InvoiceEntry { DateEntered = l.DateEntered }, _opened ?? today));
+        return inv;
+    }
+
+    private void Recalculate()
+    {
+        _totalsError = null;
+        var id = Id;
+        ReadOr(false, book =>
+        {
+            var biz = book.Business();
+            try
+            {
+                var inv = _posted && biz.Invoices.Find(id) is { } real ? real : BuildTemp(book);
+                _currency = biz.CurrencyOf(inv);
+                var totals = biz.GetTotals(inv);
+                _subtotal = totals.Subtotal; _total = totals.Total;
+                _taxes = totals.Taxes.Select(t => (book.FindAccount(t.AccountId)?.Name ?? "Tax", t.Amount)).ToList();
+                var byId = new Dictionary<Guid, EntryLineTotals>();
+                foreach (var lt in totals.Lines) byId[lt.Entry.Id] = lt;
+                foreach (var l in _lines)
+                {
+                    if (byId.TryGetValue(l.Id, out var x)) { l.Net = x.ValueRounded; l.Tax = x.TaxRounded; }
+                    else { l.Net = l.Tax = Rational.Zero; }
+                }
+                _cardTotal = _family == OwnerType.Employee ? biz.GetTotals(inv, EntryPaymentType.Card).Total : Rational.Zero;
+            }
+            catch (Exception ex) when (Errors.IsExpected(ex))
+            {
+                _totalsError = "The totals cannot be calculated: " + Errors.Friendly(ex);
+            }
+            return true;
+        });
+    }
+
+    // ------------------------------------------------------------------ editing
+
+    private void Touch()
+    {
+        _dirty = true;
+        Recalculate();
+    }
+
+    private void OwnerChanged(string? key)
+    {
+        string? previousKey = _ownerKey;
+        _ownerKey = key;
+        _dirty = true;
+        _ownerError = null;
+        int updated = ReadOr(0, book =>
+        {
+            var biz = book.Business();
+            if (Biz.ParseOwner(key) is not { } owner || biz.FindOwner(owner) is null) return 0;
+            var end = biz.EndOwnerOf(owner);
+            if (end.Type == OwnerType.Job) return 0;
+            // a new document follows the owner's default terms
+            if (!_exists) _termsId = biz.FindOwner(end) switch { Customer c => c.TermsId, Vendor v => v.TermsId, _ => null };
+            if (_posted) return 0;
+            // Lines still carrying the defaults of the previous owner (or of "no owner yet": not taxable, no tax table,
+            // no discount) take the defaults of the new owner; lines the user changed are left alone.
+            var was = LineDefaults(biz, Biz.ParseOwner(previousKey));
+            var now = LineDefaults(biz, owner);
+            if (was == now) return 0;
+            int count = 0;
+            foreach (var l in _lines)
+            {
+                if (l.ChargedFromEntryId is not null) continue;
+                bool changed = false;
+                if (l.Taxable == was.Taxable && l.TaxIncluded == was.TaxIncluded && l.TaxTableId == was.TaxTableId && l.Discount == was.Discount
+                    && (l.Taxable != now.Taxable || l.TaxIncluded != now.TaxIncluded || l.TaxTableId != now.TaxTableId || l.Discount != now.Discount))
+                {
+                    l.Taxable = now.Taxable; l.TaxIncluded = now.TaxIncluded; l.TaxTableId = now.TaxTableId; l.Discount = now.Discount;
+                    changed = true;
+                }
+                if (l.Price == was.Price && l.Price != now.Price && !now.Price.IsZero) { l.Price = now.Price; changed = true; }
+                if (changed) count++;
+            }
+            return count;
+        });
+        RefreshLookups();
+        if (updated > 0)
+            Toasts.Info((updated == 1 ? "1 line was" : Biz.Int(updated) + " lines were") + " updated with the defaults of the chosen " + OwnerLabel.ToLowerInvariant() + " (tax, discount, rate).");
+    }
+
+    /// <summary>The engine's defaults for a new line of a document for <paramref name="owner"/> (inside a gate).</summary>
+    private (bool Taxable, bool TaxIncluded, Guid? TaxTableId, Rational Discount, Rational Price) LineDefaults(BusinessService biz, OwnerRef? owner)
+    {
+        if (owner is not null && biz.FindOwner(owner) is null) owner = null;
+        var entry = biz.NewEntry(new Invoice { Owner = owner, IsCreditNote = _credit });
+        return (entry.Taxable, entry.TaxIncluded, entry.TaxTableId, entry.Discount, entry.Price);
+    }
+
+    private void AddLine()
+    {
+        var added = ReadOr<LineVm?>(null, book =>
+        {
+            var temp = BuildTemp(book);
+            var entry = book.Business().NewEntry(temp);
+            return LineVm.From(entry);
+        });
+        if (added is null) return;
+        if (_lines.Count > 0 && added.AccountId is null) added.AccountId = _lines[^1].AccountId;
+        if (added.Quantity.IsZero) added.Quantity = Rational.One;
+        _lines.Add(added);
+        Touch();
+    }
+
+    private void CopyLine(LineVm line)
+    {
+        var copy = LineVm.From(line.ApplyTo(new InvoiceEntry(), line.Date ?? default));
+        copy.Id = Guid.NewGuid();
+        copy.Date = line.Date;
+        copy.DateEntered = DateTimeOffset.UtcNow;
+        copy.ChargedToInvoiceId = copy.ChargedFromInvoiceId = copy.ChargedFromEntryId = null;
+        _lines.Insert(_lines.IndexOf(line) + 1, copy);
+        Touch();
+    }
+
+    private void CellError(LineVm line, string field, string? message)
+    {
+        if (message is null) _cellErrors.Remove((line.Id, field));
+        else
+        {
+            _cellErrors[(line.Id, field)] = message;
+            _dirty = true;   // rejected text is an unsaved edit: a change by another user must not reload the form
+        }
+    }
+
+    /// <summary>"Line 2: the quantity is not valid (...)" for the first rejected number box, or null.</summary>
+    private string? CellErrorMessage()
+    {
+        for (int i = 0; i < _lines.Count; i++)
+            foreach (var (key, message) in _cellErrors)
+                if (key.Line == _lines[i].Id)
+                    return "Line " + Biz.Int(i + 1) + ": the " + key.Field + " is not valid (" + message.TrimEnd('.') + "). Correct it before saving.";
+        return null;
+    }
+
+    private void RemoveLine(LineVm line)
+    {
+        foreach (var key in _cellErrors.Keys.Where(k => k.Line == line.Id).ToList()) _cellErrors.Remove(key);
+        _lines.Remove(line);
+        Touch();
+    }
+
+    // ------------------------------------------------------------------ save
+
+    private void SaveClicked() => Save();
+
+    private bool Save()
+    {
+        _error = null;
+        var owner = Biz.ParseOwner(_ownerKey);
+        _ownerError = owner is null ? "Choose who the document is for." : null;
+        _dateError = _opened is null ? "Enter the document date." : null;
+        if (_ownerError is not null || _dateError is not null) return false;
+        if (!_posted && CellErrorMessage() is { } cellError) { _error = cellError; return false; }
+        if (!_posted && _lines.Any(l => l.Billable && l.BillToKey is null))
+        {
+            _error = "A billable line needs the customer or job it is charged to.";
+            return false;
+        }
+
+        var id = Id;
+        bool exists = _exists;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            var inv = exists ? biz.Invoices.Get(id) : biz.NewInvoice(owner!, _credit, _opened);
+            if (inv.IsPosted)
+            {
+                var before = (inv.Notes, inv.Active, inv.BillingId, inv.DocumentLink);
+                inv.Notes = _notes.Trim(); inv.Active = _active; inv.BillingId = _billingId.Trim(); inv.DocumentLink = _link.Trim().Length > 0 ? _link.Trim() : null;
+                try { biz.Save(inv); }
+                catch { (inv.Notes, inv.Active, inv.BillingId, inv.DocumentLink) = before; throw; }
+                return inv.Id;
+            }
+
+            // a number typed by hand must not repeat one of the same sequence (invoices, bills or vouchers): two
+            // documents with one number cannot be told apart on statements, in the payment list or by the customer
+            string typed = _number.Trim();
+            if (typed.Length > 0 && (!exists || inv.Number != typed))
+            {
+                string counter = biz.CounterFor(owner!);
+                if (biz.Invoices.Any(o => o.Id != inv.Id && o.Number == typed && o.Owner is { } other && biz.FindOwner(other) is not null && biz.CounterFor(other) == counter))
+                    throw new AccountingException(ErrorCode.Duplicate, "Another document already has the number " + typed + ". Enter a different number, or leave it blank to assign the next one.");
+            }
+
+            var header = (inv.Owner, inv.Number, inv.Notes, inv.BillingId, inv.Active, inv.TermsId, inv.BillTo, inv.DateOpened, inv.ToChargeAmount, inv.IsCreditNote, inv.DocumentLink, inv.Currency);
+            var oldEntries = inv.Entries;
+            var stored = oldEntries.ToDictionary(e => e.Id);
+            var now = book.Clock.Now;
+            var today = _opened ?? book.Clock.Today();
+            try
+            {
+                inv.Owner = owner; inv.Number = _number.Trim(); inv.Notes = _notes.Trim(); inv.BillingId = _billingId.Trim(); inv.Active = _active;
+                inv.TermsId = _termsId; inv.BillTo = Biz.ParseOwner(_billToKey); inv.DateOpened = _opened; inv.ToChargeAmount = _toCharge ?? Rational.Zero;
+                inv.DocumentLink = _link.Trim().Length > 0 ? _link.Trim() : null;
+                if (!exists) inv.IsCreditNote = _credit;
+                inv.Entries = _lines.Select(l =>
+                {
+                    InvoiceEntry e;
+                    if (stored.TryGetValue(l.Id, out var old)) e = old.Clone();
+                    else e = new InvoiceEntry { DateEntered = l.DateEntered == default ? now : l.DateEntered };
+                    return l.ApplyTo(e, today);
+                }).ToList();
+                biz.Save(inv);
+            }
+            catch
+            {
+                (inv.Owner, inv.Number, inv.Notes, inv.BillingId, inv.Active, inv.TermsId, inv.BillTo, inv.DateOpened, inv.ToChargeAmount, inv.IsCreditNote, inv.DocumentLink, inv.Currency) = header;
+                inv.Entries = oldEntries;
+                throw;
+            }
+            return inv.Id;
+        }, out Guid savedId, "Document saved.");
+        if (!ok) { _error = Error; return false; }
+        _dirty = false;
+        _savedId = savedId;
+        if (!exists)
+        {
+            _loadedKey = "";
+            Nav.NavigateTo(Biz.DocUrl(savedId), replace: true);
+        }
+        else LoadDoc();
+        return true;
+    }
+
+    private void Delete()
+    {
+        _confirmDelete = false;
+        var id = Id;
+        if (TryOwn(book => { var biz = book.Business(); biz.Delete(biz.Invoices.Get(id)); }, "Document deleted."))
+        {
+            _dirty = false;
+            Nav.NavigateTo(_credit ? Biz.Prefix + "/credit-notes" : Biz.DocListUrl(_family));
+        }
+        else _error = Error;
+    }
+
+    /// <summary>The copy is built from the stored document, so unsaved edits are saved first (and the copy is not made when that fails).</summary>
+    private void Duplicate(bool flip)
+    {
+        if (_dirty && !Save()) return;
+        Nav.NavigateTo($"{Biz.Prefix}/document/new?copy={Id:N}" + (flip ? "&flip=true" : ""));
+    }
+
+    /// <summary>The print view shows the stored document: save unsaved edits before going there.</summary>
+    private void OpenPrint()
+    {
+        if (_dirty && !Save()) return;
+        Nav.NavigateTo(Biz.PrintUrl(Id));
+    }
+
+    // ------------------------------------------------------------------ post / unpost
+
+    private void OpenPost()
+    {
+        _postError = _postDateError = _postAccountError = null;
+        if (CellErrorMessage() is { } cellError) { _error = cellError; return; }
+        if (_lines.Count == 0) { _error = "Add at least one line before posting."; return; }
+        if (_lines.Any(l => l.AccountId is null)) { _error = "Every line needs an account before the document can be posted."; return; }
+        if (!_exists || _dirty)
+        {
+            bool wasNew = !_exists;
+            if (!Save()) return;
+            // a new document moves to its own address first; the post dialog opens when it is shown there
+            if (wasNew) { _postAfterSave = _savedId; return; }
+        }
+        var id = Id;
+        try
+        {
+            Read(book =>
+            {
+                var biz = book.Business();
+                var inv = biz.Invoices.Get(id);
+                var end = biz.EndOwnerOf(inv.Owner!);
+                var currency = biz.CurrencyOf(inv);
+                _postDate = biz.DefaultPostDate(inv);
+                _postDue = biz.ComputeDueDate(inv.TermsId, _postDate.Value);
+                _postDueTouched = false;
+                var type = biz.PostAccountTypeFor(end);
+                var last = biz.GetLastPostedAccount(end);
+                if (last is not null && (last.Type != type || last.Commodity is null || !last.Commodity.Equiv(currency))) last = null;
+                _postAccountId = (last ?? Biz.OnlyPostAccount(book, type, currency))?.Id;
+                _postMemo = "";
+                _accumulate = biz.Options.AccumulateSplits;
+                _autoPay = end.Type == OwnerType.Customer ? biz.Options.AutoPayInvoices : biz.Options.AutoPayBills;
+                _postOverride = false;
+                // accounts in another currency need a rate
+                var accounts = inv.Entries.Select(e => e.AccountId).Where(a => a is not null).Select(a => a!.Value).ToList();
+                try { accounts.AddRange(biz.GetTotals(inv).Taxes.Select(t => t.AccountId)); } catch (AccountingException) { }
+                if (biz.FindOwner(end) is Employee { CreditCardAccountId: { } card }) accounts.Add(card);
+                var foreign = accounts.Distinct().Select(a => book.FindAccount(a)?.Commodity).Where(c => c is not null && !c.Equiv(currency)).Select(c => c!)
+                    .GroupBy(c => c.UniqueName).Select(g => g.First()).ToList();
+                _postRates = foreign.Select(c =>
+                {
+                    Rational rate = Rational.Zero;
+                    try { rate = book.Prices.GetRate(c, currency); } catch (AccountingException) { }
+                    return new RateVm { UniqueName = c.UniqueName, Mnemonic = c.Mnemonic, Rate = rate.IsPositive ? rate.Round(6).Reduce() : Rational.Zero };
+                }).ToList();
+                return true;
+            });
+            _postOpen = true;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); }
+    }
+
+    private void PostDateChanged(DateOnly? date)
+    {
+        _postDate = date;
+        if (date is { } d && !_postDueTouched)
+            _postDue = ReadOr<DateOnly?>(d, book => book.Business().ComputeDueDate(_termsId, d));
+    }
+
+    private void PostDueChanged(DateOnly? date)
+    {
+        _postDue = date;
+        _postDueTouched = date is not null;
+    }
+
+    private void Post()
+    {
+        _postError = null;
+        _postDateError = _postDate is null ? "Enter the posting date." : null;
+        _postAccountError = _postAccountId is null ? "Choose the account to post to." : null;
+        if (_postDateError is not null || _postAccountError is not null) return;
+        if (_postDue is { } due && due < _postDate) { _postError = "The due date is before the posting date."; return; }
+        if (_postRates.FirstOrDefault(r => r.Error is not null) is { } badRate)
+        {
+            _postError = "The exchange rate for " + badRate.Mnemonic + " is not valid. Correct it or clear the box.";
+            return;
+        }
+        var id = Id;
+        bool ok = TryOwn(book =>
+        {
+            var biz = book.Business();
+            var inv = biz.Invoices.Get(id);
+            var rates = new Dictionary<Commodity, Rational>();
+            foreach (var r in _postRates.Where(r => r.Rate.IsPositive))
+                if (book.Commodities.LookupUnique(r.UniqueName) is { } c) rates[c] = r.Rate;
+            using var lockOverride = LockOverride.Begin(book, _postOverride, "Document " + inv.Number + " posted with the locked-period override");
+            biz.Post(inv, new PostRequest
+            {
+                PostAccount = book.GetAccount(_postAccountId!.Value), PostDate = _postDate, DueDate = _postDue, Memo = _postMemo.Trim(),
+                AccumulateSplits = _accumulate, AutoPay = _autoPay, ExchangeRates = rates.Count > 0 ? rates : null, OverrideReadOnly = _postOverride,
+            });
+        }, "Document posted.");
+        if (!ok) { _postError = Error; return; }
+        _postOpen = false;
+        LoadDoc();
+    }
+
+    private void OpenUnpost()
+    {
+        _postError = null;
+        _resetTaxTables = false;
+        _postOverride = false;
+        _unpostOpen = true;
+    }
+
+    private void Unpost()
+    {
+        var id = Id;
+        bool ok = TryOwn(book =>
+        {
+            var biz = book.Business();
+            var inv = biz.Invoices.Get(id);
+            using var lockOverride = LockOverride.Begin(book, _postOverride, "Document " + inv.Number + " unposted with the locked-period override");
+            biz.Unpost(inv, _resetTaxTables, _postOverride);
+        }, "Document unposted.");
+        if (!ok) { _postError = Error; return; }
+        _unpostOpen = false;
+        LoadDoc();
+    }
+
+    private void ApplyPrePayments()
+    {
+        var id = Id;
+        if (!Try(book => { var biz = book.Business(); return biz.AutoApplyPayments(biz.Invoices.Get(id)); }, out int skipped)) { _error = Error; return; }
+        if (skipped > 0) Toasts.Warning(skipped + " step(s) were skipped because they would change a transaction in the locked period. Use the payment dialog with the override.");
+        else Toasts.Success("Open pre-payments and credit notes were applied.");
+        LoadDoc();
+    }
+
+    private void OpenPayment(bool writeOff)
+    {
+        _payWriteOff = writeOff;
+        _payOpen = true;
+    }
+
+    // ------------------------------------------------------------------ charge-backs
+
+    private void OpenChargeBack()
+    {
+        _chargeError = null;
+        _chargeSelected.Clear();
+        _chargeRate = Rational.Zero;
+        _chargeRateError = null;
+        var owner = Biz.ParseOwner(_ownerKey);
+        _billable = ReadOr(new List<BillableRow>(), book =>
+        {
+            var biz = book.Business();
+            if (owner is null || biz.FindOwner(owner) is null) return new List<BillableRow>();
+            var end = biz.EndOwnerOf(owner);
+            var currency = biz.CurrencyOf(end);
+            return biz.GetBillableEntries(end).Select(b =>
+            {
+                var c = biz.CurrencyOf(b.Source);
+                return new BillableRow(b.Source.Id, b.Entry.Id, b.Entry.Date, biz.TypeString(b.Source) + " " + b.Source.Number + " - " + Biz.OwnerPath(biz, b.Source.Owner),
+                    b.Entry.Description, b.Entry.Quantity, biz.ComputeEntry(b.Source, b.Entry).NetPrice, c.Mnemonic, !c.Equiv(currency));
+            }).OrderBy(b => b.Date).ToList();
+        });
+        _chargeOpen = true;
+    }
+
+    private void ToggleCharge(Guid id, ChangeEventArgs e)
+    {
+        if (e.Value is true) _chargeSelected.Add(id); else _chargeSelected.Remove(id);
+    }
+
+    private void ChargeBack()
+    {
+        _chargeError = null;
+        if (_chargeAccountId is null) { _chargeError = "Choose the income account for the charged lines."; return; }
+        var chosen = _billable.Where(b => _chargeSelected.Contains(b.EntryId)).ToList();
+        if (chosen.Any(b => b.Foreign) && _chargeRateError is not null) { _chargeError = "The exchange rate is not valid. Correct it first."; return; }
+        if (chosen.Any(b => b.Foreign) && !_chargeRate.IsPositive) { _chargeError = "Enter the exchange rate for the lines in another currency."; return; }
+        if (_dirty && !Save()) { _chargeError = _error ?? "Save the document first."; return; }
+        var id = Id;
+        var accountId = _chargeAccountId.Value;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            var inv = biz.Invoices.Get(id);
+            var account = book.GetAccount(accountId);
+            var available = biz.GetBillableEntries(biz.EndOwnerOf(inv.Owner!));
+            foreach (var row in chosen)
+            {
+                var b = available.FirstOrDefault(x => x.Source.Id == row.SourceId && x.Entry.Id == row.EntryId)
+                    ?? throw new AccountingException(ErrorCode.InvalidState, $"'{row.Description}' is no longer available to charge on.");
+                biz.ChargeBack(inv, b, account, row.Foreign ? _chargeRate : null);
+            }
+        }, chosen.Count == 1 ? "1 line added." : chosen.Count + " lines added.");
+        if (!ok) { _chargeError = Error; LoadDoc(); return; }
+        _chargeOpen = false;
+        LoadDoc();
+    }
+}

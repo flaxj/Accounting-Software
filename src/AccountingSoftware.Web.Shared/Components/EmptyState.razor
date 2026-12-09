@@ -1,0 +1,20 @@
+@* Placeholder for "nothing here yet": icon, title, text and optional actions as child content. *@
+<div class="empty-state" role="status">
+    <Icon Name="@Icon" Size="36" />
+    <h2>@Title</h2>
+    @if (!string.IsNullOrEmpty(Text))
+    {
+        <p>@Text</p>
+    }
+    @if (ChildContent is not null)
+    {
+        <div class="empty-state-actions">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Icon { get; set; } = "empty";
+    [Parameter] public string Title { get; set; } = "Nothing to show";
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

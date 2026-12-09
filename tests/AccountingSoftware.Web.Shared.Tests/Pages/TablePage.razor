@@ -1,0 +1,32 @@
+@* Harness: a DataTable whose column title, cell template, footer and a button's disabled state depend on page state. *@
+@page "/harness/table"
+
+<button type="button" @onclick="SwitchUnit">Switch unit</button>
+<button type="button" @onclick="() => _factor++">More</button>
+<p id="state">factor @_factor, @_unit</p>
+
+<DataTable TItem="Row" Items="Rows" Caption="Stock" PageSize="0" Selectable SelectedItems="_selected" SelectedItemsChanged="Select">
+    <Column TItem="Row" Title="Item" Value="r => r.Name" />
+    <Column TItem="Row" Title="@($"Quantity in {_unit}")" Numeric SortBy="r => r.Quantity">
+        <Template Context="r">@(r.Quantity * _factor) @_unit</Template>
+        <Footer>@(Rows.Sum(r => r.Quantity) * _factor) @_unit in all</Footer>
+    </Column>
+    <Column TItem="Row" Title="Action" Sortable="false">
+        <Template Context="r"><button type="button" disabled="@(_selected.Count == 0)" @onclick="() => _taken = r.Name">Take @r.Name</button></Template>
+    </Column>
+</DataTable>
+<p id="taken">@_taken</p>
+
+@code {
+    public sealed record Row(string Name, int Quantity);
+
+    public static readonly IReadOnlyList<Row> Rows = new[] { new Row("Bolt", 3), new Row("Nut", 5) };
+
+    private string _unit = "pieces";
+    private int _factor = 1;
+    private string? _taken;
+    private List<Row> _selected = new();
+
+    private void SwitchUnit() => _unit = _unit == "pieces" ? "boxes" : "pieces";
+    private void Select(IReadOnlyCollection<Row> rows) => _selected = rows.ToList();
+}

@@ -1,0 +1,154 @@
+@* Sign-off of a step: what is still missing, the preparer's sign-off (complete), the reviewer's sign-off (a
+   different team member) and re-opening. *@
+<section class="card au-section" aria-label="Sign-off">
+    <div class="card-header">
+        <strong>Sign-off</strong>
+        <Badge Kind="@L.Kind(S.Status)" Text="@L.Of(S.Status)" />
+        @if (S.Status == StepStatus.Completed)
+        {
+            <Badge Kind="@(S.ReviewedBy is null ? "warning" : "success")" Text="@(S.ReviewedBy is null ? "Awaiting review" : "Reviewed")" />
+        }
+    </div>
+    <dl class="au-kv">
+        <dt>Started</dt><dd>@(S.StartedBy is null ? "not started" : $"{Ctx.UserLabel(S.StartedBy)}, {L.Time(S.StartedAt)}")</dd>
+        <dt>Prepared by</dt><dd>@(S.PreparedBy is null ? "-" : $"{Ctx.UserLabel(S.PreparedBy)}, {L.Time(S.PreparedAt)}")</dd>
+        <dt>Reviewed by</dt><dd>@(S.ReviewedBy is null ? "-" : $"{Ctx.UserLabel(S.ReviewedBy)}, {L.Time(S.ReviewedAt)}")</dd>
+        @if (S.NotApplicableReason is not null) { <dt>Not applicable because</dt><dd>@S.NotApplicableReason</dd> }
+        @if (S.ReopenCount > 0) { <dt>Re-opened</dt><dd>@S.ReopenCount time(s); last reason: @S.LastReopenReason</dd> }
+        @if (S.IsDone && S.Conclusion.Length > 0) { <dt>Conclusion</dt><dd>@S.Conclusion</dd> }
+    </dl>
+
+    @if (!S.IsDone)
+    {
+        var blockers = Ctx.V.Blockers[Step];
+        var issues = Ctx.V.Issues[Step];
+        if (blockers.Count > 0)
+        {
+            <div class="alert alert-warning mt-2" role="status">
+                <strong>This step is blocked.</strong>
+                <ul class="au-list">@foreach (var b in blockers) { <li>@b</li> }</ul>
+            </div>
+        }
+        else if (issues.Count > 0)
+        {
+            <div class="alert alert-info mt-2" role="status">
+                <strong>Still to do before the step can be completed (@issues.Count):</strong>
+                <ul class="au-list">
+                    @foreach (var i in issues.Take(_allIssues ? int.MaxValue : 12)) { <li>@i</li> }
+                </ul>
+                @if (issues.Count > 12 && !_allIssues) { <button type="button" class="link" @onclick="() => _allIssues = true">Show all @issues.Count</button> }
+            </div>
+        }
+        else if (Step != AuditStepId.IssueAuditReport)
+        {
+            <div class="alert alert-success mt-2" role="status">All required work is done; the step is ready for the preparer's sign-off.</div>
+        }
+        @if (Step == AuditStepId.IssueAuditReport)
+        {
+            <p class="muted mt-2">This step is completed by issuing the report (lead auditor only).</p>
+        }
+        else if (Ctx.CanEdit && blockers.Count == 0)                          @* a blocked step offers nothing to fill in *@
+        {
+            <form class="form mt-2" @onsubmit="Complete" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_error" />
+                <FormField Label="Conclusion" For="@($"so{(int)Step}-concl")" Hint="Recorded with the sign-off. Leave empty to keep the conclusion of the working paper.">
+                    <textarea id="@($"so{(int)Step}-concl")" class="input" rows="2" @bind="_conclusion"></textarea>
+                </FormField>
+                <div class="form-actions">
+                    @if (S.Status == StepStatus.NotStarted && blockers.Count == 0 && Step != AuditStepId.IssueAuditReport)
+                    {
+                        <button type="button" class="btn" @onclick="Start" title="Marks the step as in progress under your name; it also starts by itself with the first piece of work">Start step</button>
+                    }
+                    <button type="submit" class="btn btn-primary" disabled="@(blockers.Count > 0)"><Icon Name="check" /> Complete step (preparer sign-off as @Ctx.UserName)</button>
+                </div>
+            </form>
+        }
+    }
+    else if (!Ctx.E.IsLocked && Ctx.CanEdit)
+    {
+        <FormError Message="@_error" />
+        <div class="au-inline mt-2">
+            @if (S.Status == StepStatus.Completed && S.ReviewedBy is null)
+            {
+                bool own = S.PreparedBy == Ctx.UserName;
+                <button type="button" class="btn btn-primary" disabled="@own" @onclick="Review"><Icon Name="check" /> Review step (reviewer sign-off as @Ctx.UserName)</button>
+                @if (own) { <span class="muted small">The reviewer must differ from the preparer: switch to another team member in the top bar.</span> }
+            }
+            <button type="button" class="btn" @onclick="() => { _reopen = true; _reason = string.Empty; _error = null; }"><Icon Name="refresh" /> Re-open step...</button>
+        </div>
+    }
+</section>
+
+<Modal Visible="_reopen" Title="@($"Re-open '{L.Step(Step)}'")" OnClose="() => _reopen = false">
+    <ChildContent>
+        <form id="@($"so{(int)Step}-reopen")" class="form" @onsubmit="Reopen" @onsubmit:preventDefault novalidate>
+            <p>Sign-offs of this step are cleared and every completed step that depends on it is re-opened as well; the work is kept. A formed opinion is withdrawn.</p>
+            <FormError Message="@_error" />
+            <FormField Label="Reason" For="@($"so{(int)Step}-reason")" Required Error="@_reasonError">
+                <textarea id="@($"so{(int)Step}-reason")" class="input" rows="2" @bind="_reason"></textarea>
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _reopen = false">Cancel</button>
+        <button type="submit" form="@($"so{(int)Step}-reopen")" class="btn btn-danger">Re-open</button>
+    </Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter, EditorRequired] public AuditStepId Step { get; set; }
+
+    private AuditStep S => Ctx.E.Step(Step);
+    private string _conclusion = "", _reason = "";
+    private string? _error, _reasonError;
+    private bool _reopen, _allIssues;
+    private AuditStepId? _for;
+
+    // The message of a refused sign-off lists what was missing at that moment. The refused attempt itself changes
+    // the snapshot once; any change after that (the missing work being done, here or by somebody else) makes the
+    // message out of date, so it is dropped: the "still to do" list above is the live statement.
+    private long _version = -1;
+    private int _errorAge;
+
+    protected override void OnParametersSet()
+    {
+        if (_version != Ctx.V.Version)
+        {
+            _version = Ctx.V.Version;
+            if (_error is not null && !_reopen && _errorAge++ >= 1) _error = null;
+        }
+        if (_for == Step) return;
+        _for = Step; _conclusion = ""; _error = null; _reopen = false; _allIssues = false;
+    }
+
+    private void Complete()
+    {
+        var (step, text) = (Step, _conclusion.Trim());
+        if (Ctx.Act((a, e) => a.CompleteStep(e, step, text.Length > 0 ? text : null), "Step completed.")) { _error = null; _conclusion = ""; }
+        else { _error = Ctx.Error; _errorAge = 0; }
+    }
+
+    private void Start()
+    {
+        var step = Step;
+        _error = Ctx.Act((a, e) => a.StartStep(e, step), "Step started.") ? null : Ctx.Error;
+        _errorAge = 0;
+    }
+
+    private void Review()
+    {
+        var step = Step;
+        _error = Ctx.Act((a, e) => a.ReviewStep(e, step), "Step reviewed.") ? null : Ctx.Error;
+        _errorAge = 0;
+    }
+
+    private void Reopen()
+    {
+        _reasonError = string.IsNullOrWhiteSpace(_reason) ? "Give a reason." : null;
+        if (_reasonError is not null) return;
+        var (step, reason) = (Step, _reason.Trim());
+        if (Ctx.Act((a, e) => a.ReopenStep(e, step, reason), "Step re-opened.")) _reopen = false;
+        else _error = Ctx.Error;
+    }
+}

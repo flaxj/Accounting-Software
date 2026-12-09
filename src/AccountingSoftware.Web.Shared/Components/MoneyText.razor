@@ -1,0 +1,37 @@
+@* An exact amount with the commodity's fraction. With Account the raw (debit-positive) value is shown in the
+   account-type sign convention of the book; otherwise Value is shown as given. Negative values get class "neg". *@
+@inject BookHost Host
+<span class="money @(_negative ? "neg" : "") @(_zero ? "zero" : "") @Class">@_text</span>
+
+@code {
+    /// <summary>The amount. Raw ledger sign when <see cref="Account"/> is given, display sign otherwise.</summary>
+    [Parameter] public Rational Value { get; set; }
+    /// <summary>Commodity that supplies the fraction (and the mnemonic with ShowCommodity). Default: the account's, else 2 decimals.</summary>
+    [Parameter] public Commodity? Commodity { get; set; }
+    /// <summary>Apply this account's sign convention (credit-normal accounts shown positive) and fraction.</summary>
+    [Parameter] public Account? Account { get; set; }
+    [Parameter] public bool ShowCommodity { get; set; }
+    /// <summary>Show negatives as (1,234.50).</summary>
+    [Parameter] public bool Parentheses { get; set; }
+    /// <summary>Show an empty cell instead of 0.00.</summary>
+    [Parameter] public bool BlankZero { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private string _text = "";
+    private bool _negative, _zero;
+
+    protected override void OnParametersSet()
+    {
+        var value = Value;
+        var commodity = Commodity;
+        if (Account is { } account)
+        {
+            // sign policy and commodity are book state: read them inside the gate
+            (value, commodity) = Host.ReadOrDefault(_ => (account.ToDisplaySign(Value), Commodity ?? account.Commodity), (Value, Commodity));
+        }
+        var rounded = value.Round(Money.Places(commodity));
+        _negative = rounded.IsNegative;
+        _zero = rounded.IsZero;
+        _text = _zero && BlankZero ? "" : Money.Format(value, commodity, ShowCommodity, Parentheses);
+    }
+}

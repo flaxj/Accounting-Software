@@ -1,0 +1,96 @@
+@inherits StepBase
+@* Phase II, step 9: assess likelihood of misstatement in financial statements. *@
+
+@{
+    var phase2 = E.TestResults.Where(r => r.Step is AuditStepId.PerformTestsOfControls or AuditStepId.PerformSubstantiveTestsOfTransactions).ToList();
+    var failed = phase2.Where(r => r.ControlEffective == false).ToList();
+    var exceptions = E.Findings.Where(f => f.Step == AuditStepId.PerformSubstantiveTestsOfTransactions && f.Severity != FindingSeverity.Info).ToList();
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>Results of Phase II the assessment is based on</strong></div>
+    <div class="grid grid-4">
+        <div class="tile"><div class="tile-label">Tests of controls</div><div class="tile-value">@phase2.Count(r => r.ControlEffective is not null)</div>
+            <div class="tile-note">@(E.Step(AuditStepId.PerformTestsOfControls).Status == StepStatus.NotApplicable ? "not performed: control risk at maximum" : $"{failed.Count} not effective")</div></div>
+        <div class="tile"><div class="tile-label">Substantive tests of transactions</div><div class="tile-value">@phase2.Count(r => r.ControlEffective is null)</div><div class="tile-note">performed</div></div>
+        <div class="tile"><div class="tile-label">Exceptions</div><div class="tile-value">@exceptions.Count</div>
+            <div class="tile-note">@exceptions.Count(f => f.Disposition is FindingDisposition.Explained or FindingDisposition.Dismissed) explained or dismissed</div></div>
+        <div class="tile"><div class="tile-label">Performance materiality</div><div class="tile-value">@Ctx.M(E.Materiality?.PerformanceMateriality)</div><div class="tile-note">threshold for "high"</div></div>
+    </div>
+    <p class="muted small mt-2">Per area: <strong>High</strong> when the misstatements found reach performance materiality, or a relied-on control failed and exceptions were found;
+        <strong>Moderate</strong> when there are exceptions or a control failed; otherwise <strong>Low</strong>. Explained and dismissed exceptions do not count.
+        The likelihood drives the extent of evidence and the sample sizes of Phase III.</p>
+    <FormError Message="@_error" />
+    @if (Editable)
+    {
+        <button type="button" class="btn btn-primary" @onclick="@(() => _error = Do((a, e) => a.AssessLikelihoodOfMisstatement(e), "Likelihood of misstatement assessed."))">
+            <Icon Name="calculator" /> @(E.RiskAssessments.Any(r => r.LikelihoodOfMisstatement is not null) ? "Assess again from the current results" : "Assess the likelihood of misstatement")
+        </button>
+    }
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Likelihood of misstatement per account area</strong>
+        <span class="muted small">@E.RiskAssessments.Count(r => r.InScope && r.LikelihoodOfMisstatement is null) area(s) in scope not yet assessed</span></div>
+    <div class="table-wrap">
+        <table class="table table-dense">
+            <caption class="sr-only">Likelihood of misstatement per area</caption>
+            <thead><tr><th scope="col">Area</th><th scope="col" class="num">Size</th><th scope="col">Control risk used</th><th scope="col">Likelihood</th><th scope="col">Basis</th>
+                <th scope="col">Extent of evidence in Phase III</th><th scope="col">Approach</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+                @foreach (var r in E.RiskAssessments.Where(r => r.InScope))
+                {
+                    <tr class="@(r.LikelihoodOfMisstatement is null ? "au-flag" : "")">
+                        <th scope="row">@L.Area(r.Area)</th>
+                        <td class="num money">@Ctx.M(r.BookAmount)</td>
+                        <td><Badge Kind="@L.Kind(r.EffectiveControlRisk)" Text="@L.Of(r.EffectiveControlRisk)" /></td>
+                        <td>@if (r.LikelihoodOfMisstatement is { } l) { <Badge Kind="@L.Kind(l)" Text="@L.Of(l)" /> @if (r.LikelihoodOverridden) { <Badge Kind="info" Text="Overridden" /> } } else { <span class="muted">not assessed</span> }</td>
+                        <td class="small">@r.LikelihoodRationale</td>
+                        <td>@(r.Extent is { } x ? L.Of(x) : "")</td>
+                        <td>@(r.Approach is { } a ? L.Of(a) : "")</td>
+                        <td class="right">@if (Editable) { <button type="button" class="btn btn-sm" @onclick="() => Override(r)">Override...</button> }</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<Modal Visible="@(_area is not null)" Title="@($"Override the likelihood of misstatement: {(_area is { } ar ? L.Area(ar) : "")}")" OnClose="() => _area = null">
+    <ChildContent>
+        <form id="s9-form" class="form" @onsubmit="SaveOverride" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_overrideError" />
+            <FormField Label="Likelihood of misstatement" For="s9-like">
+                <select id="s9-like" class="input input-select" @bind="_likelihood">@foreach (var l in Enum.GetValues<Likelihood>()) { <option value="@l">@L.Of(l)</option> }</select>
+            </FormField>
+            <FormField Label="Justification" For="s9-why" Required Error="@_whyError"><textarea id="s9-why" class="input" rows="3" @bind="_why"></textarea></FormField>
+            <p class="muted small">An override is kept when the likelihood is assessed again.</p>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _area = null">Cancel</button>
+        <button type="submit" form="s9-form" class="btn btn-primary">Override</button>
+    </Footer>
+</Modal>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.AssessLikelihoodOfMisstatementInFinancialStatements;
+    private AccountArea? _area;
+    private Likelihood _likelihood;
+    private string _why = "";
+    private string? _error, _overrideError, _whyError;
+
+    private void Override(AreaRiskAssessment r)
+    {
+        _area = r.Area; _likelihood = r.LikelihoodOfMisstatement ?? Likelihood.Moderate; _why = r.LikelihoodOverridden ? r.LikelihoodRationale : ""; _overrideError = _whyError = null;
+    }
+
+    private void SaveOverride()
+    {
+        _whyError = string.IsNullOrWhiteSpace(_why) ? "Justify the override." : null;
+        if (_whyError is not null || _area is not { } area) return;
+        var (l, why) = (_likelihood, _why.Trim());
+        _overrideError = Do((a, e) => a.OverrideLikelihood(e, area, l, why), "Likelihood overridden.");
+        if (_overrideError is null) _area = null;
+    }
+}

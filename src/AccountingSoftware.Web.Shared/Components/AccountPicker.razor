@@ -1,0 +1,205 @@
+@* Searchable account combobox bound to the account id. Type to filter by name, path or code; without a filter the
+   list shows the account tree (indented). Keyboard: Down/Up move, Enter selects, Escape closes, Backspace on an
+   empty box clears. Placeholder accounts are shown but cannot be chosen unless AllowPlaceholder is set. *@
+@inherits BookComponentBase
+
+<div class="combo account-picker @Class">
+    <input type="text" id="@Id" class="input" role="combobox" autocomplete="off" spellcheck="false"
+           aria-expanded="@(_open ? "true" : "false")" aria-controls="@_listId" aria-autocomplete="list" aria-label="@AriaLabel"
+           aria-activedescendant="@(_open && _active >= 0 && _active < _shown.Count ? _listId + "-" + _active : null)"
+           placeholder="@Placeholder" disabled="@Disabled" value="@_text"
+           @oninput="OnInput" @onfocus="OnFocus" @onblur="OnBlur" @onkeydown="OnKeyDown" @onkeydown:preventDefault="_preventKey" />
+    @if (Value is not null && !Disabled && AllowClear)
+    {
+        <button type="button" class="combo-clear" tabindex="-1" aria-label="Clear account" @onmousedown="Clear" @onmousedown:preventDefault>
+            <Icon Name="close" Size="12" />
+        </button>
+    }
+    @if (_open)
+    {
+        <ul class="combo-list" role="listbox" id="@_listId">
+            @if (_shown.Count == 0)
+            {
+                <li class="combo-empty" role="option" aria-disabled="true" aria-selected="false">No matching account</li>
+            }
+            @for (int i = 0; i < _shown.Count; i++)
+            {
+                int index = i;
+                var o = _shown[i];
+                bool selectable = AllowPlaceholder || !o.Placeholder;
+                <li role="option" id="@(_listId + "-" + index)" aria-selected="@(o.Id == Value ? "true" : "false")" aria-disabled="@(selectable ? null : "true")"
+                    class="combo-option @(index == _active ? "active" : "") @(selectable ? "" : "disabled")"
+                    style="@(_filtered ? null : $"padding-left:{8 + o.Depth * 14}px")"
+                    @onmousedown="() => Pick(o)" @onmousedown:preventDefault>
+                    <span class="combo-main">@(_filtered ? o.FullName : o.Name)</span>
+                    @if (ShowCode && o.Code.Length > 0)
+                    {
+                        <span class="combo-meta">@o.Code</span>
+                    }
+                    <span class="combo-meta">@o.TypeName</span>
+                </li>
+            }
+            @if (_more > 0)
+            {
+                <li class="combo-empty" role="option" aria-disabled="true" aria-selected="false">@_more more - keep typing to narrow the list</li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    private sealed record Option(Guid Id, string Name, string FullName, string Code, int Depth, AccountType Type, string TypeName, bool Placeholder, bool Hidden);
+
+    /// <summary>Id of the selected account.</summary>
+    [Parameter] public Guid? Value { get; set; }
+    [Parameter] public EventCallback<Guid?> ValueChanged { get; set; }
+    /// <summary>Only these account types are offered (null = all).</summary>
+    [Parameter] public IReadOnlyCollection<AccountType>? Types { get; set; }
+    /// <summary>Extra filter, evaluated inside the book gate.</summary>
+    [Parameter] public Func<Account, bool>? Filter { get; set; }
+    /// <summary>Allow choosing placeholder accounts (e.g. as a parent).</summary>
+    [Parameter] public bool AllowPlaceholder { get; set; }
+    [Parameter] public bool IncludeHidden { get; set; }
+    [Parameter] public bool AllowClear { get; set; } = true;
+    [Parameter] public bool ShowCode { get; set; } = true;
+    [Parameter] public int MaxItems { get; set; } = 60;
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "Search account...";
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private readonly string _listId = "acct-" + Guid.NewGuid().ToString("N")[..8];
+    private List<Option> _all = new(), _shown = new();
+    private string _text = "";
+    private bool _open, _filtered, _preventKey, _typed;
+    private int _active = -1, _more;
+
+    protected override void OnBookChanged() => Load();
+
+    protected override void OnParametersSet()
+    {
+        Load();
+        if (!_open) _text = _all.FirstOrDefault(o => o.Id == Value)?.FullName ?? "";
+    }
+
+    private void Load()
+    {
+        var types = Types;
+        var filter = Filter;
+        _all = ReadOr(new List<Option>(), book =>
+        {
+            var list = new List<Option>();
+            void Walk(Account parent)
+            {
+                foreach (var a in parent.SortedChildren())
+                {
+                    bool wanted = (types is null || types.Contains(a.Type)) && (filter is null || filter(a)) && (IncludeHidden || !a.IsEffectivelyHidden);
+                    // keep ancestors of wanted accounts out of the flat list; depth still reflects the real tree
+                    if (wanted) list.Add(new Option(a.Id, a.Name, a.FullName, a.Code, a.Depth - 1, a.Type, a.Type.ToString(), a.Placeholder, a.Hidden));
+                    Walk(a);
+                }
+            }
+            Walk(book.Root);
+            return list;
+        });
+    }
+
+    private void Refresh()
+    {
+        string q = _text.Trim();
+        var selectedName = _all.FirstOrDefault(o => o.Id == Value)?.FullName;
+        // on focus the box shows the selected account and the list the whole tree; once the user types, the text
+        // filters, also when it spells the selected account again
+        _filtered = q.Length > 0 && (_typed || q != selectedName);
+        IEnumerable<Option> matches = _all;
+        if (_filtered)
+        {
+            var words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            matches = _all.Where(o => words.All(w => o.FullName.Contains(w, StringComparison.OrdinalIgnoreCase) || o.Code.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                          .OrderBy(o => o.Name.StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+        }
+        var list = matches.ToList();
+        _more = Math.Max(0, list.Count - MaxItems);
+        _shown = list.Take(MaxItems).ToList();
+        _active = _shown.FindIndex(o => o.Id == Value);
+        if (_active < 0) _active = _shown.FindIndex(o => AllowPlaceholder || !o.Placeholder);
+    }
+
+    private void OnFocus()
+    {
+        if (Disabled) return;
+        _open = true;
+        _typed = false;
+        Refresh();
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _text = e.Value?.ToString() ?? "";
+        _open = true;
+        _typed = true;
+        Refresh();
+    }
+
+    private void OnBlur()
+    {
+        _open = false;
+        _typed = false;
+        _text = _all.FirstOrDefault(o => o.Id == Value)?.FullName ?? "";
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        _preventKey = false;
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                if (!_open) { _open = true; Refresh(); }
+                else Move(1);
+                break;
+            case "ArrowUp":
+                if (_open) Move(-1);
+                break;
+            case "Enter":
+                if (_open && _active >= 0 && _active < _shown.Count) await Pick(_shown[_active]);
+                break;
+            case "Escape":
+                _open = false;
+                _typed = false;
+                _text = _all.FirstOrDefault(o => o.Id == Value)?.FullName ?? "";
+                break;
+            case "Backspace" when _text.Length == 0 && Value is not null && AllowClear:
+                await Clear();
+                break;
+        }
+    }
+
+    private void Move(int step)
+    {
+        if (_shown.Count == 0) return;
+        int i = _active;
+        for (int n = 0; n < _shown.Count; n++)
+        {
+            i = (i + step + _shown.Count) % _shown.Count;
+            if (AllowPlaceholder || !_shown[i].Placeholder) { _active = i; return; }
+        }
+    }
+
+    private async Task Pick(Option o)
+    {
+        if (!AllowPlaceholder && o.Placeholder) return;
+        _open = false;
+        _typed = false;
+        _text = o.FullName;
+        if (Value != o.Id) await ValueChanged.InvokeAsync(o.Id);
+    }
+
+    private async Task Clear()
+    {
+        _text = "";
+        _open = false;
+        _typed = false;
+        if (Value is not null) await ValueChanged.InvokeAsync(null);
+    }
+}

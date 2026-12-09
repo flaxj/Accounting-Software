@@ -1,0 +1,389 @@
+@page "/book"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Book</PageTitle>
+
+<PageHeader Title="Book management" Subtitle="@(Host.IsOpen ? "Open book: " + Host.BookName : "No book is open")"
+            Breadcrumbs="@(new[] { new Crumb("Dashboard", "/"), new Crumb("Book", null) })">
+    <Actions>
+        @if (Host.IsOpen)
+        {
+            @if (!Host.IsReadOnly)
+            {
+                <button type="button" class="btn btn-primary" disabled="@(!Host.IsDirty)" @onclick="Save"><Icon Name="save" /> Save</button>
+            }
+            <button type="button" class="btn" @onclick="OpenSaveAs"><Icon Name="save" /> Save as...</button>
+            <a class="btn" href="/api/book/download" download><Icon Name="download" /> Download</a>
+            <button type="button" class="btn" @onclick="() => _confirmClose = true"><Icon Name="close" /> Close</button>
+        }
+    </Actions>
+</PageHeader>
+
+<FormError Message="@Error" />
+
+<Tabs @bind-Active="_tab" AriaLabel="Book management sections">
+    <Tab Id="books" Title="Books" Badge="@_books.Count.ToString(CultureInfo.InvariantCulture)">
+        <div class="stack-lg">
+            <section class="callout" aria-labelledby="demo-title">
+                <Icon Name="info" Size="28" />
+                <div>
+                    <h2 id="demo-title">Demo company</h2>
+                    <p>@DemoData.CompanyName: two years of books kept with every module, with seeded audit findings. Loading it replaces the file "@BookHost.DemoFileName".</p>
+                </div>
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="LoadDemo"><Icon Name="refresh" /> Load demo company</button>
+            </section>
+
+            <DataTable Items="_books" PageSize="25" Caption="Book files" EmptyText="There are no book files in the data directory yet." Key="b => b.FileName">
+                <Column TItem="BookFileInfo" Title="Name" Value="b => b.Name" InitialSort="asc">
+                    <Template Context="b">
+                        <span class="strong">@b.Name</span>
+                        @if (b.IsOpen) { <Badge Kind="success" Text="Open" /> }
+                        else if (b.IsLocked) { <Badge Kind="warning" Icon="lock" Text="Locked" /> }
+                    </Template>
+                </Column>
+                <Column TItem="BookFileInfo" Title="Modified (UTC)" Value="b => b.ModifiedUtc" Width="11rem" />
+                <Column TItem="BookFileInfo" Title="Size" Numeric SortBy="b => b.Size" Width="7rem">
+                    <Template Context="b">@((b.Size / 1024.0).ToString("N0", CultureInfo.InvariantCulture)) kB</Template>
+                </Column>
+                <Column TItem="BookFileInfo" Title="Actions" Sortable="false" Width="24rem">
+                    <Template Context="b">
+                        <span class="row">
+                            <button type="button" class="btn btn-sm" disabled="@(b.IsOpen && !Host.IsReadOnly)" @onclick="() => Open(b, BookOpenMode.Normal)">Open</button>
+                            <button type="button" class="btn btn-sm" @onclick="() => Open(b, BookOpenMode.ReadOnly)">Open read-only</button>
+                            @if (b.IsLocked && !b.IsOpen)
+                            {
+                                <button type="button" class="btn btn-sm" @onclick="() => _breakLock = b">Break lock and open</button>
+                            }
+                            <button type="button" class="btn btn-sm" disabled="@b.IsOpen" @onclick="() => _delete = b">Delete</button>
+                        </span>
+                    </Template>
+                </Column>
+            </DataTable>
+
+            <section class="card" aria-labelledby="upload-title">
+                <h2 id="upload-title">Add a book file</h2>
+                <p class="muted">Upload a book file (@BookHost.FileExtension) saved elsewhere. It is checked and added to the list; it is not opened.</p>
+                <FileUpload Accept="@(BookHost.FileExtension + ",.json")" Label="Upload book file..." OnUpload="Upload" />
+                <p class="muted small mt-2">Data directory: <code>@Host.DataDirectory</code></p>
+            </section>
+        </div>
+    </Tab>
+
+    <Tab Id="new" Title="New book">
+        <form class="form" @onsubmit="Create" @onsubmit:preventDefault novalidate>
+            <div class="form-grid">
+                <FormField Label="Book name" For="new-name" Required Error="@_newNameError" Hint="Becomes the file name.">
+                    <input id="new-name" class="input" @bind="_newName" maxlength="80" autocomplete="off" aria-invalid="@(_newNameError is not null ? "true" : null)" />
+                </FormField>
+                <FormField Label="Currency" For="new-currency" Required Error="@_newCurrencyError" Hint="ISO code, e.g. USD, EUR, GBP.">
+                    <input id="new-currency" class="input" @bind="_newCurrency" maxlength="3" autocomplete="off" style="text-transform:uppercase" />
+                </FormField>
+                <FormField Label="Company name" For="new-company" Hint="Optional; printed on invoices and reports.">
+                    <input id="new-company" class="input" @bind="_newCompany" maxlength="120" autocomplete="off" />
+                </FormField>
+                <FormField Label="Read-only threshold (days)" For="new-readonly" Error="@_newDaysError" Hint="Transactions older than this cannot be changed; 0 turns it off.">
+                    <input id="new-readonly" class="input input-amount" type="number" min="0" max="36500" step="1" @bind="_newDays" />
+                </FormField>
+            </div>
+            <label class="checkbox"><input type="checkbox" @bind="_newTrading" /> Use trading accounts for multi-currency transactions</label>
+
+            <fieldset>
+                <legend>Account hierarchy templates</legend>
+                <p class="muted">Choose none for an empty chart of accounts, or combine several.</p>
+                <div class="form-grid">
+                    @foreach (var t in _templates)
+                    {
+                        <label class="checkbox" title="@t.LongDescription">
+                            <input type="checkbox" checked="@_newTemplates.Contains(t.Id)" @onchange="e => ToggleTemplate(t.Id, e.Value is true)" />
+                            <span><span class="strong">@t.Title</span> <span class="muted">@t.ShortDescription</span></span>
+                        </label>
+                    }
+                </div>
+            </fieldset>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary" disabled="@_busy"><Icon Name="plus" /> Create book</button>
+                <span class="muted">The open book is saved and closed first.</span>
+            </div>
+        </form>
+    </Tab>
+
+    <Tab Id="options" Title="Book options" Disabled="@(!Host.IsOpen)">
+        @if (Host.IsOpen)
+        {
+            @if (!CanEditOptions)
+            {
+                <div class="alert alert-info" role="status"><Icon Name="info" /><span>@(Host.IsReadOnly ? "The book is open read-only; options cannot be changed." : "Only an Admin can change book options. Switch user in the top bar.")</span></div>
+            }
+            <form class="form" @onsubmit="SaveOptions" @onsubmit:preventDefault novalidate>
+                <fieldset disabled="@(!CanEditOptions)">
+                    <legend>Accounting</legend>
+                    <div class="form-grid">
+                        <FormField Label="Read-only threshold (days)" For="opt-readonly" Error="@_optDaysError" Hint="Transactions older than this many days become read-only; 0 turns it off.">
+                            <input id="opt-readonly" class="input input-amount" type="number" min="0" max="36500" step="1" @bind="_optDays" />
+                        </FormField>
+                        <FormField Label="Default currency" For="opt-currency" Hint="Set when the book was created.">
+                            <input id="opt-currency" class="input" value="@_optCurrency" disabled />
+                        </FormField>
+                    </div>
+                    <label class="checkbox mt-2"><input type="checkbox" @bind="_optTrading" /> Use trading accounts for multi-currency transactions</label>
+                    <label class="checkbox mt-2"><input type="checkbox" checked="@Host.AutoSave" @onchange="e => Host.AutoSave = e.Value is true" /> Save automatically a few seconds after each change (this server session)</label>
+                </fieldset>
+                <fieldset disabled="@(!CanEditOptions)">
+                    <legend>Company information</legend>
+                    <div class="form-grid">
+                        <FormField Label="Company name" For="opt-company"><input id="opt-company" class="input" @bind="_company.Name" maxlength="120" /></FormField>
+                        <FormField Label="Contact person" For="opt-contact"><input id="opt-contact" class="input" @bind="_company.Contact" maxlength="120" /></FormField>
+                        <FormField Label="Phone" For="opt-phone"><input id="opt-phone" class="input" @bind="_company.Phone" maxlength="60" /></FormField>
+                        <FormField Label="Email" For="opt-email" Error="@_optEmailError"><input id="opt-email" class="input" type="email" @bind="_company.Email" maxlength="120" /></FormField>
+                        <FormField Label="Website" For="opt-web"><input id="opt-web" class="input" @bind="_company.Website" maxlength="200" /></FormField>
+                        <FormField Label="Company ID / tax number" For="opt-id"><input id="opt-id" class="input" @bind="_company.Id" maxlength="60" /></FormField>
+                    </div>
+                    <FormField Label="Address" For="opt-address" Class="mt-2"><textarea id="opt-address" class="input" rows="3" @bind="_company.Address"></textarea></FormField>
+                </fieldset>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary" disabled="@(!CanEditOptions)"><Icon Name="check" /> Apply options</button>
+                    <span class="muted">Options are part of the book; remember to save.</span>
+                </div>
+            </form>
+
+            <section class="card mt-4" aria-labelledby="users-title">
+                <h2 id="users-title">Users of this book</h2>
+                <p class="muted">There are no passwords: the user chosen in the top bar is recorded on everything entered, approved and reconciled.</p>
+                <DataTable Items="User.Users" PageSize="0" Caption="Users">
+                    <Column TItem="AppUser" Title="User name" Value="u => u.Name" />
+                    <Column TItem="AppUser" Title="Name" Value="u => u.DisplayName" />
+                    <Column TItem="AppUser" Title="Role" Value="u => u.RoleLabel" />
+                </DataTable>
+            </section>
+        }
+    </Tab>
+</Tabs>
+
+<Modal Visible="_saveAs" Title="Save book as" Size="sm" OnClose="() => _saveAs = false">
+    <ChildContent>
+        <form @onsubmit="SaveAs" @onsubmit:preventDefault novalidate>
+            <FormField Label="New book name" For="saveas-name" Required Error="@_saveAsError">
+                <input id="saveas-name" class="input" @bind="_saveAsName" maxlength="80" autocomplete="off" />
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _saveAs = false">Cancel</button>
+        <button type="button" class="btn btn-primary" @onclick="SaveAs">Save</button>
+    </Footer>
+</Modal>
+
+<ConfirmDialog Visible="_confirmClose" Title="Close the book?" ConfirmText="@(Host.IsDirty && !Host.IsReadOnly ? "Save and close" : "Close")"
+               Message="@(Host.IsDirty && !Host.IsReadOnly ? "Unsaved changes are saved before the book is closed." : "The book is closed; open it again from the list.")"
+               OnConfirm="Close" OnCancel="() => _confirmClose = false" />
+
+<ConfirmDialog Visible="@(_delete is not null)" Title="Delete this book file?" Danger ConfirmText="Delete"
+               Message="@($"'{_delete?.Name}' and its backups are deleted from the data directory. This cannot be undone.")"
+               OnConfirm="Delete" OnCancel="() => _delete = null" />
+
+<ConfirmDialog Visible="@(_breakLock is not null)" Title="Break the lock?" Danger ConfirmText="Break lock and open"
+               Message="@($"'{_breakLock?.Name}' is marked as in use. Break the lock only when you are sure nobody else has it open; a lock that is still alive is not broken.")"
+               OnConfirm="BreakLock" OnCancel="() => _breakLock = null" />
+
+@code {
+    private sealed class CompanyForm
+    {
+        public string Name { get; set; } = "";
+        public string Contact { get; set; } = "";
+        public string Phone { get; set; } = "";
+        public string Email { get; set; } = "";
+        public string Website { get; set; } = "";
+        public string Id { get; set; } = "";
+        public string Address { get; set; } = "";
+    }
+
+    private string? _tab = "books";
+    private IReadOnlyList<BookFileInfo> _books = Array.Empty<BookFileInfo>();
+    private IReadOnlyList<AccountTemplate> _templates = Array.Empty<AccountTemplate>();
+    private bool _busy;
+
+    // new book
+    private string _newName = "", _newCurrency = "USD", _newCompany = "";
+    private int _newDays;
+    private bool _newTrading;
+    private readonly HashSet<string> _newTemplates = new() { "business" };
+    private string? _newNameError, _newCurrencyError, _newDaysError;
+
+    // options
+    private int _optDays;
+    private bool _optTrading;
+    private string _optCurrency = "";
+    private string? _optDaysError, _optEmailError;
+    private CompanyForm _company = new();
+    private string? _optionsFor;
+
+    // dialogs
+    private bool _saveAs, _confirmClose;
+    private string _saveAsName = "";
+    private string? _saveAsError;
+    private BookFileInfo? _delete, _breakLock;
+
+    private bool CanEditOptions => Host.IsOpen && !Host.IsReadOnly && User.IsAdmin;
+
+    protected override void OnInitialized()
+    {
+        base.OnInitialized();
+        _templates = AccountTemplateService.List().ToList();
+        Reload(force: true);
+    }
+
+    protected override void OnBookChanged() => Reload(force: false);
+
+    private void Reload(bool force)
+    {
+        try { _books = Host.ListBooks(); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { Error = Errors.Friendly(ex); }
+        // reload the options form when another book was opened, not on every change (that would undo typing)
+        string? current = Host.IsOpen ? Host.FilePath : null;
+        if (force || current != _optionsFor)
+        {
+            _optionsFor = current;
+            LoadOptions();
+        }
+    }
+
+    private void LoadOptions()
+    {
+        if (!Host.IsOpen) { _company = new CompanyForm(); return; }
+        try
+        {
+            Read(book =>
+            {
+                var o = book.Business().Options;
+                _optDays = book.AutoReadOnlyDays;
+                _optTrading = book.UseTradingAccounts;
+                _optCurrency = book.DefaultCurrency.Mnemonic;
+                _company = new CompanyForm
+                {
+                    Name = o.CompanyName ?? "", Contact = o.CompanyContactPerson ?? "", Phone = o.CompanyPhone ?? "", Email = o.CompanyEmail ?? "",
+                    Website = o.CompanyWebsite ?? "", Id = o.CompanyId ?? "", Address = o.CompanyAddress ?? "",
+                };
+                return 0;
+            });
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { Error = Errors.Friendly(ex); }
+    }
+
+    private void OpenSaveAs()
+    {
+        _saveAsName = Host.BookName + "-copy";
+        _saveAsError = null;
+        _saveAs = true;
+    }
+
+    private void Save() => TryRun(() => Host.Save(User.Name), "Book saved.");
+
+    private void SaveAs()
+    {
+        _saveAsError = string.IsNullOrWhiteSpace(_saveAsName) ? "Enter a name for the copy." : null;
+        if (_saveAsError is not null) return;
+        _saveAsError = Errors.Try(() => Host.SaveAs(_saveAsName.Trim(), User.Name));
+        if (_saveAsError is null)
+        {
+            _saveAs = false;
+            Toasts.Success($"Saved as '{Host.BookName}'.");
+        }
+    }
+
+    private void Close()
+    {
+        _confirmClose = false;
+        TryRun(() => Host.Close(save: true), "Book closed.");
+    }
+
+    private void Open(BookFileInfo book, BookOpenMode mode)
+    {
+        if (TryRun(() => Host.Open(book.FileName, mode), mode == BookOpenMode.ReadOnly ? $"Opened '{book.Name}' read-only." : $"Opened '{book.Name}'."))
+            User.Initialize(User.Name);
+    }
+
+    private void BreakLock()
+    {
+        var book = _breakLock;
+        _breakLock = null;
+        if (book is not null) Open(book, BookOpenMode.BreakLock);
+    }
+
+    private void Delete()
+    {
+        var book = _delete;
+        _delete = null;
+        if (book is not null) TryRun(() => Host.Delete(book.FileName), $"Deleted '{book.Name}'.");
+    }
+
+    private async Task LoadDemo()
+    {
+        _busy = true;
+        Error = null;
+        await Task.Yield();                                   // let the button show as busy
+        try
+        {
+            await Task.Run(() => Host.LoadDemoCompany(overwrite: true));
+            Toasts.Success("Demo company loaded.");
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            Error = Errors.Friendly(ex);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Upload(UploadedFile file) =>
+        TryRun(() => Host.Import(Path.GetFileNameWithoutExtension(file.Name), file.Content), $"Added '{Path.GetFileNameWithoutExtension(file.Name)}'.");
+
+    private void ToggleTemplate(string id, bool on)
+    {
+        if (on) _newTemplates.Add(id); else _newTemplates.Remove(id);
+    }
+
+    private void Create()
+    {
+        string name = (_newName ?? "").Trim();
+        string currency = (_newCurrency ?? "").Trim().ToUpperInvariant();
+        _newNameError = name.Length == 0 ? "Enter a name for the book." : null;
+        _newCurrencyError = currency.Length == 3 && currency.All(char.IsAsciiLetter) ? null : "Enter a three-letter currency code.";
+        _newDaysError = _newDays is < 0 or > 36500 ? "Enter a number of days between 0 and 36500." : null;
+        if (_newNameError is not null || _newCurrencyError is not null || _newDaysError is not null) return;
+
+        var request = new NewBookRequest
+        {
+            Name = name, Currency = currency, CompanyName = _newCompany ?? "", UseTradingAccounts = _newTrading, AutoReadOnlyDays = _newDays,
+            TemplateIds = _templates.Select(t => t.Id).Where(_newTemplates.Contains).ToList(),
+        };
+        if (TryRun(() => Host.NewBook(request, User.Name), $"Created '{name}'."))
+        {
+            _newName = "";
+            _tab = "options";
+        }
+    }
+
+    private void SaveOptions()
+    {
+        _optDaysError = _optDays is < 0 or > 36500 ? "Enter a number of days between 0 and 36500." : null;
+        _optEmailError = string.IsNullOrWhiteSpace(_company.Email) || _company.Email.Contains('@') ? null : "Enter a valid email address.";
+        if (_optDaysError is not null || _optEmailError is not null) return;
+        Try(book =>
+        {
+            book.AutoReadOnlyDays = _optDays;
+            book.UseTradingAccounts = _optTrading;
+            var o = book.Business().Options;
+            o.CompanyName = _company.Name.Trim();
+            o.CompanyContactPerson = _company.Contact.Trim();
+            o.CompanyPhone = _company.Phone.Trim();
+            o.CompanyEmail = _company.Email.Trim();
+            o.CompanyWebsite = _company.Website.Trim();
+            o.CompanyId = _company.Id.Trim();
+            o.CompanyAddress = _company.Address.Trim();
+        }, "Book options applied.");
+    }
+}

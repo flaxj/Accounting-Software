@@ -1,0 +1,146 @@
+@* The file-format part of a CSV import (shared by the transaction and the price import): layout, separators,
+   encoding, skipped lines, date and number format. Edits the given settings object in place and raises OnChanged. *@
+<fieldset class="fieldset">
+    <legend>File format</legend>
+    <div class="bk-toolbar">
+        <div class="field">
+            <label for="@(P)layout">Layout</label>
+            <select id="@(P)layout" class="input" value="@Settings.FileFormat.ToString()" @onchange="e => Set(() => Settings.FileFormat = Enum.Parse<CsvFileFormat>(Text(e)))">
+                <option value="Delimited">Separated by a character</option>
+                <option value="FixedWidth">Fixed width columns</option>
+            </select>
+        </div>
+        @if (Settings.FileFormat == CsvFileFormat.Delimited)
+        {
+            <div class="field">
+                <span class="field-label" id="@(P)sep-label"><strong class="small muted">Separators</strong></span>
+                <span class="bk-inline" role="group" aria-labelledby="@(P)sep-label">
+                    @foreach (var (label, ch) in Common)
+                    {
+                        <label class="checkbox"><input type="checkbox" checked="@Settings.Separators.Contains(ch)" @onchange="e => ToggleSeparator(ch, e.Value is true)" /> @label</label>
+                    }
+                    <input class="input bk-narrow" aria-label="Other separator characters" placeholder="other" maxlength="4" value="@Custom" @onchange="e => SetCustom(Text(e))" />
+                </span>
+            </div>
+            <label class="checkbox"><input type="checkbox" checked="@Settings.EnableEscape" @onchange="e => Set(() => Settings.EnableEscape = e.Value is true)" /> Backslash escapes</label>
+        }
+        else
+        {
+            <div class="field">
+                <label for="@(P)widths">Column widths (characters)</label>
+                <input id="@(P)widths" class="input bk-wide" placeholder="10, 30, 12" value="@string.Join(", ", Settings.ColumnWidths.Select(Bk.Int))" @onchange="e => SetWidths(Text(e))"
+                       aria-invalid="@(_widthError is not null ? "true" : null)" />
+                @if (_widthError is not null)
+                {
+                    <span class="field-error" role="alert">@_widthError</span>
+                }
+            </div>
+        }
+        <div class="field">
+            <label for="@(P)enc">Encoding</label>
+            <select id="@(P)enc" class="input" value="@Settings.Encoding" @onchange="e => Set(() => Settings.Encoding = Text(e))">
+                @foreach (string enc in Encodings(Settings.Encoding))
+                {
+                    <option value="@enc">@enc</option>
+                }
+            </select>
+        </div>
+    </div>
+    <div class="bk-toolbar mb-0">
+        <div class="field">
+            <label for="@(P)skip-start">Header lines to skip</label>
+            <input id="@(P)skip-start" type="number" min="0" max="1000" class="input bk-narrow" value="@Bk.Int(Settings.SkipStartLines)" @onchange="e => SetInt(Text(e), v => Settings.SkipStartLines = v)" />
+        </div>
+        <div class="field">
+            <label for="@(P)skip-end">Footer lines to skip</label>
+            <input id="@(P)skip-end" type="number" min="0" max="1000" class="input bk-narrow" value="@Bk.Int(Settings.SkipEndLines)" @onchange="e => SetInt(Text(e), v => Settings.SkipEndLines = v)" />
+        </div>
+        <label class="checkbox"><input type="checkbox" checked="@Settings.SkipAltLines" @onchange="e => Set(() => Settings.SkipAltLines = e.Value is true)" /> Skip every second line</label>
+        <div class="field">
+            <label for="@(P)datefmt">Date format</label>
+            <select id="@(P)datefmt" class="input" value="@Settings.DateFormat.ToString()" @onchange="e => Set(() => Settings.DateFormat = Enum.Parse<ImportDateFormat>(Text(e)))">
+                <option value="YearMonthDay">year-month-day</option>
+                <option value="DayMonthYear">day-month-year</option>
+                <option value="MonthDayYear">month-day-year</option>
+                <option value="DayMonth">day-month (current year)</option>
+                <option value="MonthDay">month-day (current year)</option>
+                <option value="Locale">server locale</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="@(P)numfmt">Number format</label>
+            <select id="@(P)numfmt" class="input" value="@Settings.NumberFormat.ToString()" @onchange="e => Set(() => Settings.NumberFormat = Enum.Parse<ImportNumberFormat>(Text(e)))">
+                <option value="Period">1,234.56 (decimal point)</option>
+                <option value="Comma">1.234,56 (decimal comma)</option>
+                <option value="Locale">server locale</option>
+            </select>
+        </div>
+    </div>
+</fieldset>
+
+@code {
+    private static readonly (string Label, char Char)[] Common = { ("Comma", ','), ("Semicolon", ';'), ("Tab", '\t'), ("Space", ' '), ("Colon", ':'), ("Pipe", '|') };
+
+    [Parameter, EditorRequired] public CsvImportSettings Settings { get; set; } = default!;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    /// <summary>Prefix of the element ids, so two instances can live on one page.</summary>
+    [Parameter] public string IdPrefix { get; set; } = "csv";
+
+    private string? _widthError;
+    private string P => IdPrefix + "-";
+
+    private string Custom => new(Settings.Separators.Where(c => Common.All(k => k.Char != c)).ToArray());
+
+    private static string Text(ChangeEventArgs e) => e.Value?.ToString() ?? "";
+
+    private static IEnumerable<string> Encodings(string current)
+    {
+        var known = new List<string> { "UTF-8", "windows-1252", "ISO-8859-1", "ISO-8859-15", "UTF-16" };
+        if (!string.IsNullOrWhiteSpace(current) && !known.Contains(current, StringComparer.OrdinalIgnoreCase)) known.Insert(0, current);
+        return known;
+    }
+
+    private Task Set(Action change)
+    {
+        change();
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task ToggleSeparator(char ch, bool on)
+    {
+        string s = Settings.Separators.Replace(ch.ToString(), "");
+        if (on) s += ch;
+        Settings.Separators = s;
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task SetCustom(string text)
+    {
+        string common = new(Settings.Separators.Where(c => Common.Any(k => k.Char == c)).ToArray());
+        Settings.Separators = common + new string(text.Where(c => c is not ('"' or '\r' or '\n') && !common.Contains(c)).Distinct().ToArray());
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task SetInt(string text, Action<int> assign)
+    {
+        if (Bk.TryInt(text, out int v) && v >= 0 && v <= 100000) assign(v);
+        return OnChanged.InvokeAsync();
+    }
+
+    private Task SetWidths(string text)
+    {
+        var widths = new List<int>();
+        foreach (string part in text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Bk.TryInt(part, out int w) || w <= 0 || w > 10000)
+            {
+                _widthError = "Enter the widths as positive whole numbers separated by commas.";
+                return Task.CompletedTask;
+            }
+            widths.Add(w);
+        }
+        _widthError = null;
+        Settings.ColumnWidths = widths;
+        return OnChanged.InvokeAsync();
+    }
+}

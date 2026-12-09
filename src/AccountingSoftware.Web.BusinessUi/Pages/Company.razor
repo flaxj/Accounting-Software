@@ -1,0 +1,327 @@
+@page "/business/company"
+@inherits BookComponentBase
+
+<PageTitle>Company and preferences</PageTitle>
+<BizStyles />
+<PageHeader Title="Company and preferences" Subtitle="Company information printed on documents, and business defaults"
+            Breadcrumbs="@(new[] { new Crumb("Business", Biz.Prefix + "/overview"), new Crumb("Company and preferences") })" />
+
+<RequireBook>
+    @if (!CanEdit)
+    {
+        <div class="alert alert-info" role="status">@(Host.IsReadOnly ? "The book is read-only." : "Your role (" + User.RoleLabel + ") can view these settings but not change them.")</div>
+    }
+    <div class="stack-lg">
+        <section class="card">
+            <div class="card-header"><h2>Company information</h2></div>
+            <form class="form" @onsubmit="SaveCompany" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_companyError" />
+                <div class="form-grid">
+                    <FormField Label="Company name" For="co-name"><input id="co-name" class="input" @bind="_name" maxlength="120" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Contact person" For="co-contact"><input id="co-contact" class="input" @bind="_contact" maxlength="120" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Phone" For="co-phone"><input id="co-phone" class="input" type="tel" @bind="_phone" maxlength="60" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Fax" For="co-fax"><input id="co-fax" class="input" type="tel" @bind="_fax" maxlength="60" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="E-mail" For="co-email" Error="@_emailError"><input id="co-email" class="input" type="email" @bind="_email" maxlength="120" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Website" For="co-web"><input id="co-web" class="input" type="url" @bind="_website" maxlength="200" disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Company ID" For="co-id" Hint="Tax or registration number."><input id="co-id" class="input" @bind="_companyId" maxlength="60" disabled="@(!CanEdit)" /></FormField>
+                </div>
+                <FormField Label="Address" For="co-address" Hint="One line per row; printed on invoices and statements.">
+                    <textarea id="co-address" class="input" rows="4" @bind="_address" disabled="@(!CanEdit)"></textarea>
+                </FormField>
+                <div class="form-actions"><button type="submit" class="btn btn-primary" disabled="@(!CanEdit)"><Icon Name="save" /> Save company information</button></div>
+            </form>
+        </section>
+
+        <section class="card">
+            <div class="card-header"><h2>Business preferences</h2></div>
+            <form class="form" @onsubmit="SavePreferences" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_prefError" />
+                <div class="form-grid">
+                    <FormField Label="Default tax table for customers" For="pref-ctax"><IdSelect Id="pref-ctax" @bind-Value="_customerTax" Options="_taxTables" Disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Default tax table for vendors" For="pref-vtax"><IdSelect Id="pref-vtax" @bind-Value="_vendorTax" Options="_taxTables" Disabled="@(!CanEdit)" /></FormField>
+                    <FormField Label="Days in advance for the due reminder" For="pref-days" Error="@_daysError">
+                        <input id="pref-days" class="input input-amount" type="number" min="0" max="3650" step="1" @bind="_dueDays" disabled="@(!CanEdit)" />
+                    </FormField>
+                </div>
+                <div class="stack">
+                    <label class="checkbox"><input type="checkbox" @bind="_invoiceTaxIncluded" disabled="@(!CanEdit)" /> Invoice prices include tax (new customer lines)</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_billTaxIncluded" disabled="@(!CanEdit)" /> Bill prices include tax (new vendor lines)</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_autoPayInvoices" disabled="@(!CanEdit)" /> Apply customers' pre-payments and credit notes automatically when posting an invoice or receiving a payment</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_autoPayBills" disabled="@(!CanEdit)" /> Apply vendors' pre-payments and credit notes automatically when posting a bill or making a payment</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_accumulate" disabled="@(!CanEdit)" /> Accumulate splits when posting (one ledger split per account instead of one per line)</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_notify" disabled="@(!CanEdit)" /> Show the bills-due reminder on the business overview</label>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn btn-primary" disabled="@(!CanEdit)"><Icon Name="save" /> Save preferences</button></div>
+            </form>
+        </section>
+
+        <section class="card">
+            <div class="card-header"><h2>Numbering</h2></div>
+            <form class="form" @onsubmit="SaveCounters" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_counterError" />
+                <table class="table table-dense biz-lines">
+                    <caption class="sr-only">Number sequences</caption>
+                    <thead><tr><th scope="col">Sequence</th><th scope="col">Last number used</th><th scope="col">Format</th><th scope="col">Next number</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in _counters)
+                        {
+                            <tr @key="c.Key">
+                                <th scope="row">@c.Label</th>
+                                <td class="biz-w-sm"><input class="input input-amount" type="number" min="0" step="1" @bind="c.Value" aria-label="@("Last number used, " + c.Label)" disabled="@(!CanEdit)" /></td>
+                                <td class="biz-w-md"><input class="input mono" @bind="c.Format" maxlength="40" aria-label="@("Format, " + c.Label)" disabled="@(!CanEdit)" /></td>
+                                <td class="mono">@c.Preview</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p class="field-hint">The format is printf-style with exactly one integer conversion, for example <span class="mono">%.6li</span> (000042) or <span class="mono">INV-%05d</span> (INV-00042).</p>
+                <div class="form-actions"><button type="submit" class="btn btn-primary" disabled="@(!CanEdit)"><Icon Name="save" /> Save numbering</button></div>
+            </form>
+        </section>
+
+        <section class="card">
+            <div class="card-header"><h2>Check and repair</h2></div>
+            <FormError Message="@_scrubError" />
+            <p>Checks the links between documents, payments and ledger lots and repairs what it can: zero-amount entries in lots, lots whose document is gone,
+                payment entries that lost their lot, over-applied documents, empty payment lots and offset memos.</p>
+            @if (User.CanApprove)
+            {
+                <label class="checkbox"><input type="checkbox" @bind="_scrubOverride" /> Also repair transactions in the locked period (journaled as overrides)</label>
+            }
+            <div class="form-actions">
+                <button type="button" class="btn" @onclick="Scrub" disabled="@(!CanEdit)"><Icon Name="refresh" /> Check and repair business lots</button>
+                @if (_scrubResult is not null) { <span class="muted" role="status">@_scrubResult</span> }
+            </div>
+        </section>
+    </div>
+</RequireBook>
+
+@code {
+    private sealed class CounterVm
+    {
+        public string Key = "";
+        public string Label = "";
+        public long? Value { get; set; }   // nullable: a cleared box must not silently keep the previous number
+        public string Format { get; set; } = "";
+        public string Preview = "";
+        // the values as read from the book; only a difference from these is written back
+        public long LoadedValue;
+        public string LoadedFormat = "";
+    }
+
+    /// <summary>
+    /// One form value with the value it had when it was read from the book. Saving writes only the fields the user
+    /// changed (form differs from loaded), so a stale form never reverts what another user saved in the meantime.
+    /// </summary>
+    private sealed class Field
+    {
+        public required string Section;
+        public required Func<object?> Get;
+        public required Action<object?> Set;
+        public required Func<BusinessOptions, object?> Read;
+        public required Action<BusinessOptions, object?> Write;
+        public object? Loaded;
+        public bool Edited => !Equals(Get(), Loaded);
+    }
+
+    private static readonly (string Key, string Label)[] CounterNames =
+    {
+        (BusinessModule.CustomerCounter, "Customers"), (BusinessModule.VendorCounter, "Vendors"), (BusinessModule.EmployeeCounter, "Employees"),
+        (BusinessModule.JobCounter, "Jobs"), (BusinessModule.InvoiceCounter, "Invoices and customer credit notes"),
+        (BusinessModule.BillCounter, "Bills and vendor credit notes"), (BusinessModule.VoucherCounter, "Expense vouchers"),
+    };
+
+    private bool _loaded;
+    private string? _bookKey;
+    private string _name = "", _address = "", _contact = "", _phone = "", _fax = "", _email = "", _website = "", _companyId = "";
+    private Guid? _customerTax, _vendorTax;
+    private bool _invoiceTaxIncluded, _billTaxIncluded, _autoPayInvoices, _autoPayBills, _accumulate, _notify, _scrubOverride;
+    private int? _dueDays = 7;   // nullable: a cleared box must not silently keep the previous number
+    private List<NamedId> _taxTables = new();
+    private List<CounterVm> _counters = new();
+    private string? _companyError, _emailError, _prefError, _daysError, _counterError, _scrubError, _scrubResult;
+
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+
+    private readonly List<Field> _fields = new();
+
+    private static string Norm(string? text) => (text ?? "").Replace("\r\n", "\n").Trim();
+
+    private void BuildFields()
+    {
+        void Text(Func<string> get, Action<string> set, Func<BusinessOptions, string> read, Action<BusinessOptions, string> write) =>
+            _fields.Add(new Field { Section = "company", Get = () => Norm(get()), Set = v => set((string)v!), Read = o => Norm(read(o)), Write = (o, v) => write(o, (string)v!) });
+        void Pref<T>(Func<T> get, Action<T> set, Func<BusinessOptions, T> read, Action<BusinessOptions, T> write) =>
+            _fields.Add(new Field { Section = "prefs", Get = () => get(), Set = v => set((T)v!), Read = o => read(o), Write = (o, v) => write(o, (T)v!) });
+
+        Text(() => _name, v => _name = v, o => o.CompanyName, (o, v) => o.CompanyName = v);
+        Text(() => _address, v => _address = v, o => o.CompanyAddress, (o, v) => o.CompanyAddress = v);
+        Text(() => _contact, v => _contact = v, o => o.CompanyContactPerson, (o, v) => o.CompanyContactPerson = v);
+        Text(() => _phone, v => _phone = v, o => o.CompanyPhone, (o, v) => o.CompanyPhone = v);
+        Text(() => _fax, v => _fax = v, o => o.CompanyFax, (o, v) => o.CompanyFax = v);
+        Text(() => _email, v => _email = v, o => o.CompanyEmail, (o, v) => o.CompanyEmail = v);
+        Text(() => _website, v => _website = v, o => o.CompanyWebsite, (o, v) => o.CompanyWebsite = v);
+        Text(() => _companyId, v => _companyId = v, o => o.CompanyId, (o, v) => o.CompanyId = v);
+        Pref(() => _customerTax, v => _customerTax = v, o => o.DefaultCustomerTaxTableId, (o, v) => o.DefaultCustomerTaxTableId = v);
+        Pref(() => _vendorTax, v => _vendorTax = v, o => o.DefaultVendorTaxTableId, (o, v) => o.DefaultVendorTaxTableId = v);
+        Pref(() => _invoiceTaxIncluded, v => _invoiceTaxIncluded = v, o => o.InvoiceTaxIncluded, (o, v) => o.InvoiceTaxIncluded = v);
+        Pref(() => _billTaxIncluded, v => _billTaxIncluded = v, o => o.BillTaxIncluded, (o, v) => o.BillTaxIncluded = v);
+        Pref(() => _autoPayInvoices, v => _autoPayInvoices = v, o => o.AutoPayInvoices, (o, v) => o.AutoPayInvoices = v);
+        Pref(() => _autoPayBills, v => _autoPayBills = v, o => o.AutoPayBills, (o, v) => o.AutoPayBills = v);
+        Pref(() => _accumulate, v => _accumulate = v, o => o.AccumulateSplits, (o, v) => o.AccumulateSplits = v);
+        Pref(() => _notify, v => _notify = v, o => o.NotifyWhenDue, (o, v) => o.NotifyWhenDue = v);
+        Pref(() => _dueDays ?? -1, v => _dueDays = v, o => o.DueDaysInAdvance, (o, v) => o.DueDaysInAdvance = v);
+    }
+
+    protected override void OnBookChanged()
+    {
+        // do not overwrite a form that is being typed in: a full reload only for another book
+        if (!_loaded || !Host.IsOpen || _bookKey != Host.FilePath) { _bookKey = Host.FilePath; Load(); }
+        else Refresh();
+    }
+
+    private void Load()
+    {
+        if (_fields.Count == 0) BuildFields();
+        _loaded = ReadOr(false, book =>
+        {
+            var o = book.Business().Options;
+            foreach (var f in _fields) { f.Loaded = f.Read(o); f.Set(f.Loaded); }
+            _taxTables = Biz.TaxTables(book);
+            _counters = CounterNames.Select(c =>
+            {
+                long value = book.GetCounter(c.Key);
+                string format = book.GetCounterFormat(c.Key);
+                return new CounterVm { Key = c.Key, Label = c.Label, Value = value, Format = format, LoadedValue = value, LoadedFormat = format };
+            }).ToList();
+            return true;
+        });
+        foreach (var c in _counters) c.Preview = PreviewOf(c);
+    }
+
+    /// <summary>
+    /// After a change in the book (any user): fields and counters the user has not edited follow the book; edited
+    /// ones keep the typed value and their loaded value, so saving still writes exactly what this user changed.
+    /// </summary>
+    private void Refresh()
+    {
+        ReadOr(false, book =>
+        {
+            var o = book.Business().Options;
+            foreach (var f in _fields)
+                if (!f.Edited) { f.Loaded = f.Read(o); f.Set(f.Loaded); }
+            _taxTables = Biz.TaxTables(book);
+            foreach (var c in _counters)
+            {
+                if (c.Value == c.LoadedValue) { c.LoadedValue = book.GetCounter(c.Key); c.Value = c.LoadedValue; }
+                if (c.Format.Trim() == c.LoadedFormat) c.Format = c.LoadedFormat = book.GetCounterFormat(c.Key);
+            }
+            return true;
+        });
+        foreach (var c in _counters) c.Preview = PreviewOf(c);
+    }
+
+    /// <summary>Writes the edited fields of a section (inside Execute).</summary>
+    private void WriteSection(Book book, string section)
+    {
+        var o = book.Business().Options;
+        foreach (var f in _fields.Where(f => f.Section == section && f.Edited)) f.Write(o, f.Get());
+        book.MarkDirty();
+    }
+
+    private void Accept(string section)
+    {
+        foreach (var f in _fields.Where(f => f.Section == section)) f.Loaded = f.Get();
+    }
+
+    /// <summary>The next number as the kernel would format it for the common conversions; "?" for an unusual format.</summary>
+    private static string PreviewOf(CounterVm c)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(c.Format, @"%(0?)(\d+)?(?:\.(\d+))?(?:lli|lld|li|ld|i|d)");
+        if (!m.Success) return "?";
+        if (c.Value is not { } last) return "?";
+        string digits = (last + 1).ToString(CultureInfo.InvariantCulture);
+        if (m.Groups[3].Success && int.TryParse(m.Groups[3].Value, out int prec) && prec <= 40) digits = digits.PadLeft(prec, '0');
+        if (m.Groups[2].Success && int.TryParse(m.Groups[2].Value, out int width) && width <= 40)
+            digits = digits.PadLeft(width, m.Groups[1].Value == "0" && !m.Groups[3].Success ? '0' : ' ');
+        return (c.Format[..m.Index] + digits + c.Format[(m.Index + m.Length)..]).Replace("%%", "%");
+    }
+
+    private void SaveCompany()
+    {
+        _companyError = null;
+        _emailError = _email.Trim().Length > 0 && (!_email.Contains('@') || _email.Trim().Contains(' ')) ? "Enter a valid e-mail address." : null;
+        if (_emailError is not null) return;
+        // only what this user changed is written, so the journal shows real changes and nobody else's change is reverted
+        bool ok = Try(book => WriteSection(book, "company"), "Company information saved.");
+        if (ok) Accept("company");
+        if (!ok) _companyError = Error;
+    }
+
+    private void SavePreferences()
+    {
+        _prefError = null;
+        _daysError = _dueDays is null or < 0 or > 3650 ? "Enter a number of days from 0 to 3650." : null;
+        if (_daysError is not null) return;
+        bool ok = Try(book =>
+        {
+            var biz = book.Business();
+            if (_customerTax is { } ct && biz.TaxTables.Find(ct) is null) throw new AccountingException(ErrorCode.NotFound, "The default customer tax table no longer exists.");
+            if (_vendorTax is { } vt && biz.TaxTables.Find(vt) is null) throw new AccountingException(ErrorCode.NotFound, "The default vendor tax table no longer exists.");
+            WriteSection(book, "prefs");
+        }, "Preferences saved.");
+        if (ok) Accept("prefs");
+        if (!ok) _prefError = Error;
+    }
+
+    private void SaveCounters()
+    {
+        _counterError = null;
+        if (_counters.FirstOrDefault(c => c.Value is null) is { } blank) { _counterError = "Enter the last number used for " + blank.Label.ToLowerInvariant() + " (0 when none was used yet)."; return; }
+        if (_counters.Any(c => c.Value < 0)) { _counterError = "A last number cannot be negative."; return; }
+        if (_counters.Any(c => string.IsNullOrWhiteSpace(c.Format))) { _counterError = "Every sequence needs a format, for example %.6li."; return; }
+        bool ok = Try(book =>
+        {
+            // Only what this user changed (form differs from what was loaded) is written: a counter another user
+            // advanced meanwhile by saving documents is never set back to the stale value of this form.
+            var old = _counters.ToDictionary(c => c.Key, c => (Value: book.GetCounter(c.Key), Format: book.GetCounterFormat(c.Key)));
+            try
+            {
+                foreach (var c in _counters)
+                {
+                    if (c.Format.Trim() != c.LoadedFormat && old[c.Key].Format != c.Format.Trim()) book.SetCounterFormat(c.Key, c.Format.Trim());
+                    if (c.Value != c.LoadedValue && old[c.Key].Value != c.Value) book.SetCounter(c.Key, c.Value!.Value);
+                }
+            }
+            catch
+            {
+                foreach (var c in _counters)
+                {
+                    if (book.GetCounterFormat(c.Key) != old[c.Key].Format) book.SetCounterFormat(c.Key, old[c.Key].Format);
+                    if (book.GetCounter(c.Key) != old[c.Key].Value) book.SetCounter(c.Key, old[c.Key].Value);
+                }
+                throw;
+            }
+        }, "Numbering saved.");
+        if (!ok) { _counterError = Error; return; }
+        var current = ReadOr(new Dictionary<string, (long Value, string Format)>(), book => _counters.ToDictionary(c => c.Key, c => (Value: book.GetCounter(c.Key), Format: book.GetCounterFormat(c.Key))));
+        foreach (var c in _counters)
+        {
+            if (current.TryGetValue(c.Key, out var now)) { c.LoadedValue = now.Value; c.Value = now.Value; c.Format = c.LoadedFormat = now.Format; }
+            c.Preview = PreviewOf(c);
+        }
+    }
+
+    private void Scrub()
+    {
+        _scrubError = _scrubResult = null;
+        bool over = _scrubOverride;
+        if (!Try(book =>
+            {
+                using var lockOverride = LockOverride.Begin(book, over, "Business lots repaired with the locked-period override");
+                return book.Business().ScrubLots(over);
+            }, out int repairs)) { _scrubError = Error; return; }
+        _scrubResult = repairs == 0 ? "Nothing needed repair." : repairs + " repair(s) made.";
+        if (repairs > 0) Toasts.Success(_scrubResult);
+    }
+}

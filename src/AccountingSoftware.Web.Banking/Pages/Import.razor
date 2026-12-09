@@ -1,0 +1,186 @@
+@page "/banking/import"
+@inherits BankingPage
+
+<PageTitle>Import</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Import transactions" Subtitle="Bank statements and files of other programs: OFX/QFX, QIF and CSV"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Import") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.ImportPrices">Import prices</a>
+        <a class="btn" href="@AreaNav.ImportAccounts">Import accounts</a>
+        <a class="btn" href="@AreaNav.ImportMappings">Learned mappings</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason You can preview a file but not import it.</span></div>
+    }
+
+    <ol class="bk-steps" aria-label="Import steps">
+        <li class="@(_file is null ? "current" : "done")">Choose file</li>
+        <li class="@(_file is not null && _outcome is null ? "current" : _outcome is not null ? "done" : "")">Map and review</li>
+        <li class="@(_outcome is not null ? "current" : "")">Result</li>
+    </ol>
+    <FormError Message="@Error" />
+
+    @if (_outcome is not null)
+    {
+        <div class="alert @(_outcome.Warnings.Count > 0 ? "alert-warning" : "alert-success")" role="status">
+            <Icon Name="check" />
+            <div>
+                <strong>@_outcome.Title</strong>
+                <ul class="bk-list">
+                    @foreach (string line in _outcome.Lines)
+                    {
+                        <li>@line</li>
+                    }
+                </ul>
+                @if (_outcome.Warnings.Count > 0)
+                {
+                    <p class="mb-0"><strong>Warnings</strong></p>
+                    <ul class="bk-list">
+                        @foreach (string w in _outcome.Warnings.Take(60))
+                        {
+                            <li>@w</li>
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" @onclick="Reset"><Icon Name="upload" /> Import another file</button>
+            @if (_outcome.Links is not null)
+            {
+                @foreach (var link in _outcome.Links)
+                {
+                    <a class="btn" href="@link.Href">@link.Text</a>
+                }
+            }
+            <a class="btn" href="@AreaNav.Reconcile">Reconcile</a>
+        </div>
+    }
+    else if (_file is null)
+    {
+        <div class="card">
+            <h2 class="mt-0">Choose a file</h2>
+            <p class="muted">The format is recognised from the file name and its content. Nothing is written to the book before you confirm on the review step.</p>
+            <div class="bk-toolbar">
+                <FileUpload OnUpload="Uploaded" Accept=".ofx,.qfx,.qif,.csv,.txt,.tsv,.tab" Label="Choose statement file..." Id="import-file" />
+                <div class="field">
+                    <label for="import-kind">Format</label>
+                    <select id="import-kind" class="input" @bind="_forced">
+                        <option value="Unknown">Detect automatically</option>
+                        <option value="Ofx">OFX / QFX</option>
+                        <option value="Qif">QIF</option>
+                        <option value="Csv">CSV / delimited text</option>
+                    </select>
+                </div>
+            </div>
+            <details>
+                <summary>Matcher settings</summary>
+                <p class="muted">Each imported transaction is compared with the existing ones of its account. The score decides the proposed action.</p>
+                <div class="form-grid">
+                    <FormField Label="Clear at or above score" For="imp-clear" Error="@_settingsError">
+                        <input id="imp-clear" type="number" min="1" max="20" class="input bk-narrow" @bind="_clear" />
+                    </FormField>
+                    <FormField Label="Add at or below score" For="imp-add">
+                        <input id="imp-add" type="number" min="0" max="20" class="input bk-narrow" @bind="_add" />
+                    </FormField>
+                    <FormField Label="Show matches from score" For="imp-display">
+                        <input id="imp-display" type="number" min="0" max="20" class="input bk-narrow" @bind="_display" />
+                    </FormField>
+                    <FormField Label="Likely match within (days)" For="imp-days">
+                        <input id="imp-days" type="number" min="0" max="60" class="input bk-narrow" @bind="_dateDays" />
+                    </FormField>
+                    <FormField Label="No match beyond (days)" For="imp-nodays">
+                        <input id="imp-nodays" type="number" min="1" max="365" class="input bk-narrow" @bind="_dateNotDays" />
+                    </FormField>
+                    <FormField Label="Amount tolerance (e.g. ATM fees)" For="imp-fuzzy">
+                        <AmountInput Id="imp-fuzzy" @bind-Value="_fuzzy" Fraction="100" />
+                    </FormField>
+                </div>
+                <div class="bk-inline">
+                    <label class="checkbox"><input type="checkbox" @bind="_skipEnabled" /> Offer Skip</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_updateEnabled" /> Offer Update and clear</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_bayes" /> Guess destination accounts from words (Bayes)</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_markCleared" /> Mark added transactions as cleared</label>
+                </div>
+            </details>
+        </div>
+    }
+    else
+    {
+        <p class="muted">File: <strong>@_file.Name</strong> (@Bk.Int(_file.Content.Length) bytes, @KindLabel(_kind))</p>
+        @switch (_kind)
+        {
+            case ImportFileKind.Ofx:
+                <ImportOfxSteps File="_file" MatcherSettings="_settings" OnDone="Done" OnCancel="Reset" />
+                break;
+            case ImportFileKind.Qif:
+                <ImportQifSteps File="_file" OnDone="Done" OnCancel="Reset" />
+                break;
+            default:
+                <ImportCsvSteps File="_file" MatcherSettings="_settings" OnDone="Done" OnCancel="Reset" />
+                break;
+        }
+    }
+</RequireBook>
+
+@code {
+    private UploadedFile? _file;
+    private ImportFileKind _kind, _forced;
+    private ImportSettings _settings = ImportSettings.Default;
+    private ImportOutcome? _outcome;
+
+    private int _clear = 6, _add = 3, _display = 1, _dateDays = 4, _dateNotDays = 14;
+    private Rational? _fuzzy;
+    private bool _skipEnabled = true, _updateEnabled = true, _bayes = true, _markCleared = true;
+    private string? _settingsError;
+
+    private static string KindLabel(ImportFileKind kind) => kind switch
+    {
+        ImportFileKind.Ofx => "OFX/QFX statement",
+        ImportFileKind.Qif => "QIF file",
+        _ => "CSV / delimited text",
+    };
+
+    private void Uploaded(UploadedFile file)
+    {
+        Error = _settingsError = null;
+        if (file.Content.Length == 0) { Error = "The file is empty."; return; }
+        if (_add < 0 || _clear <= _add || _display < 0 || _dateDays < 0 || _dateNotDays <= _dateDays)
+        {
+            _settingsError = "The clear score must be above the add score, and the no-match days above the likely-match days.";
+            Error = "Correct the matcher settings, then choose the file again.";
+            return;
+        }
+        if (_fuzzy is { } f && f < Rational.Zero) { Error = "The amount tolerance cannot be negative."; return; }
+        var kind = _forced != ImportFileKind.Unknown ? _forced : CsvDetect.Kind(file.Name, file.Content);
+        if (kind == ImportFileKind.Unknown)
+        {
+            Error = "The format of this file was not recognised. Choose the format in the list and upload it again.";
+            return;
+        }
+        _settings = new ImportSettings(_skipEnabled, _updateEnabled, _display, _add, _clear, _dateDays, _dateNotDays, _fuzzy,
+            UseBayes: _bayes, MarkAddedAsCleared: _markCleared);
+        _kind = kind;
+        _outcome = null;
+        _file = file;
+    }
+
+    private void Done(ImportOutcome outcome)
+    {
+        _outcome = outcome;
+        Error = null;
+    }
+
+    private void Reset()
+    {
+        _file = null;
+        _outcome = null;
+        Error = null;
+    }
+}

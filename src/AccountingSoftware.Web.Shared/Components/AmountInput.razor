@@ -1,0 +1,85 @@
+@* Amount box bound to Rational?. Accepts arithmetic ("1200/12", "(45+3.5)*2") through the Reconciliation module's
+   expression parser; the result is rounded half-up to Fraction and re-displayed. Invalid text keeps the old value,
+   marks the box and reports the parser's message through Error / ErrorChanged. *@
+@inject BookHost Host
+<span class="amount-input @Class">
+    <input type="text" inputmode="decimal" autocomplete="off" id="@Id" class="input input-amount" value="@_text" placeholder="@Placeholder"
+           disabled="@Disabled" aria-invalid="@(_error is not null ? "true" : null)" aria-label="@AriaLabel"
+           aria-describedby="@(_error is not null && Id is not null ? Id + "-amount-error" : null)" @onchange="OnChange" />
+    @if (_error is not null && ShowError)
+    {
+        <span class="field-error" id="@(Id)-amount-error" role="alert">@_error</span>
+    }
+</span>
+
+@code {
+    [Parameter] public Rational? Value { get; set; }
+    [Parameter] public EventCallback<Rational?> ValueChanged { get; set; }
+    /// <summary>Smallest unit: 100 = two decimals. Default: the commodity's fraction, else 100.</summary>
+    [Parameter] public int? Fraction { get; set; }
+    [Parameter] public Commodity? Commodity { get; set; }
+    [Parameter] public bool AllowNegative { get; set; } = true;
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+    /// <summary>Show the parser message below the box (turn off when a FormField shows it).</summary>
+    [Parameter] public bool ShowError { get; set; } = true;
+    /// <summary>Raised with the message when the text is invalid and with null when it becomes valid.</summary>
+    [Parameter] public EventCallback<string?> ErrorChanged { get; set; }
+
+    private string _text = "";
+    private string? _error;
+    private Rational? _shown;
+    private bool _hasShown;
+
+    private int EffectiveFraction => Fraction ?? Commodity?.Fraction ?? 100;
+
+    protected override void OnParametersSet()
+    {
+        // keep what the user typed while it is invalid; otherwise follow the bound value
+        if (_error is null && (!_hasShown || _shown != Value))
+        {
+            _text = Value is { } v ? Money.ForInput(v, EffectiveFraction) : "";
+            _shown = Value;
+            _hasShown = true;
+        }
+    }
+
+    private async Task OnChange(ChangeEventArgs e)
+    {
+        _text = (e.Value?.ToString() ?? "").Trim();
+        if (_text.Length == 0)
+        {
+            await SetError(null);
+            _shown = null;
+            await ValueChanged.InvokeAsync(null);
+            return;
+        }
+        var parser = Host.ReadOrDefault(b => ExpressionParser.ForBook(b), new ExpressionParser());
+        var result = parser.Evaluate(_text);
+        if (!result.Success)
+        {
+            await SetError(result.Message ?? "Enter a number or a calculation such as 1200/12.");
+            return;
+        }
+        var value = result.Value.ConvertTo(EffectiveFraction);
+        if (!AllowNegative && value.IsNegative)
+        {
+            await SetError("Enter a positive amount.");
+            return;
+        }
+        await SetError(null);
+        _text = Money.ForInput(value, EffectiveFraction);
+        _shown = value;
+        await ValueChanged.InvokeAsync(value);
+    }
+
+    private async Task SetError(string? message)
+    {
+        if (_error == message) return;
+        _error = message;
+        await ErrorChanged.InvokeAsync(message);
+    }
+}

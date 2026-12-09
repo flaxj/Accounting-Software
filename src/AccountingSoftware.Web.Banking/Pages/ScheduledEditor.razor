@@ -1,0 +1,577 @@
+@page "/banking/scheduled/new"
+@page "/banking/scheduled/{Id:guid}"
+@inherits BankingPage
+@inject NavigationManager Nav
+
+<PageTitle>@(Id is null ? "New scheduled transaction" : "Scheduled transaction")</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="@(Id is null ? "New scheduled transaction" : _name.Length > 0 ? _name : "Scheduled transaction")" Subtitle="@_summary"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Scheduled transactions", AreaNav.Scheduled), new Crumb(Id is null ? "New" : "Edit") })" />
+
+<RequireBook>
+    @if (_missing)
+    {
+        <EmptyState Icon="warning" Title="Not found" Text="This scheduled transaction does not exist (any more).">
+            <a class="btn" href="@AreaNav.Scheduled">Back to the list</a>
+        </EmptyState>
+    }
+    else
+    {
+        @if (ReadOnlyReason is not null)
+        {
+            <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+        }
+        <form class="form" @onsubmit="() => Save(false)" @onsubmit:preventDefault novalidate>
+            <FormError Message="@Error" />
+            @if (_issues.Count > 0)
+            {
+                <div class="alert alert-danger" role="alert">
+                    <Icon Name="warning" />
+                    <ul class="bk-list">
+                        @foreach (string issue in _issues)
+                        {
+                            <li>@issue</li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            <fieldset class="fieldset">
+                <legend>General</legend>
+                <div class="form-grid">
+                    <FormField Label="Name" For="sx-name" Required Error="@_nameError">
+                        <input id="sx-name" class="input" maxlength="120" @bind="_name" />
+                    </FormField>
+                    <FormField Label="First occurrence" For="sx-start" Required Error="@_startError">
+                        <DateInput Id="sx-start" Value="_start" ValueChanged="SetStart" />
+                    </FormField>
+                    <FormField Label="Instance counter (formula variable i)" For="sx-count" Hint="Number of the next instance.">
+                        <input id="sx-count" type="number" min="0" max="100000" class="input bk-narrow" @bind="_instanceCount" />
+                    </FormField>
+                </div>
+                <div class="bk-inline">
+                    <label class="checkbox"><input type="checkbox" @bind="_enabled" /> Enabled</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_auto" /> Create automatically when due</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_notify" disabled="@(!_auto)" /> Notify me when created</label>
+                </div>
+                <div class="form-grid">
+                    <FormField Label="Create days in advance" For="sx-adv-create">
+                        <input id="sx-adv-create" type="number" min="0" max="365" class="input bk-narrow" @bind="_advCreate" />
+                    </FormField>
+                    <FormField Label="Remind days in advance" For="sx-adv-remind">
+                        <input id="sx-adv-remind" type="number" min="0" max="365" class="input bk-narrow" @bind="_advRemind" />
+                    </FormField>
+                </div>
+                @if (_advanced)
+                {
+                    <div class="alert alert-info mb-2" role="status"><Icon Name="info" /> <span>This schedule created or skipped instances while the form was open. The instance counter, the remaining occurrences and the last occurrence follow it; your other changes are kept.</span></div>
+                }
+                @if (_last is not null || _deferred > 0)
+                {
+                    <p class="muted mb-0">Last occurrence: @(_last is { } l ? Money.Date(l) : "never"). @(_deferred > 0 ? Bk.Int(_deferred) + " postponed instance(s) wait in the since-last-run review." : "")</p>
+                }
+            </fieldset>
+
+            <fieldset class="fieldset">
+                <legend>Recurrence</legend>
+                <div class="bk-toolbar">
+                    <span class="muted">Quick:</span>
+                    @foreach (var f in Enum.GetValues<QuickFrequency>())
+                    {
+                        <button type="button" class="btn btn-sm" @onclick="() => Quick(f)">@Bk.Words(f.ToString())</button>
+                    }
+                </div>
+                @for (int i = 0; i < _schedule.Count; i++)
+                {
+                    int index = i;
+                    var r = _schedule[i];
+                    <div class="bk-recurrence mb-2" role="group" aria-label="@("Recurrence " + Bk.Int(index + 1))">
+                        <div class="field">
+                            <label for="@($"sx-r-period-{index}")">Repeats</label>
+                            <select id="@($"sx-r-period-{index}")" class="input" value="@r.Period.ToString()" @onchange="e => { r.Period = Enum.Parse<PeriodType>(e.Value!.ToString()!); Changed(); }">
+                                <option value="Once">Once</option>
+                                <option value="Day">Daily</option>
+                                <option value="Week">Weekly (weekday of the start date)</option>
+                                <option value="Month">Monthly (day of the start date)</option>
+                                <option value="EndOfMonth">Monthly, on the last day</option>
+                                <option value="NthWeekday">Monthly, same n-th weekday</option>
+                                <option value="LastWeekday">Monthly, last such weekday</option>
+                                <option value="Year">Yearly</option>
+                            </select>
+                        </div>
+                        @if (r.Period != PeriodType.Once)
+                        {
+                            <div class="field">
+                                <label for="@($"sx-r-mult-{index}")">Every</label>
+                                <input id="@($"sx-r-mult-{index}")" type="number" min="1" max="999" class="input bk-narrow" value="@Bk.Int(r.Multiplier)"
+                                       @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int m) && m >= 1 && m <= 999) r.Multiplier = m; Changed(); }" />
+                            </div>
+                            <span class="muted">@(UnitName(r.Period))(s)</span>
+                        }
+                        <div class="field">
+                            <label for="@($"sx-r-start-{index}")">Counted from</label>
+                            <DateInput Id="@($"sx-r-start-{index}")" Value="r.Start" ValueChanged="d => { if (d is { } v) r.Start = v; Changed(); }" />
+                        </div>
+                        @if (r.Period is PeriodType.Month or PeriodType.EndOfMonth or PeriodType.Year)
+                        {
+                            <div class="field">
+                                <label for="@($"sx-r-we-{index}")">On a weekend</label>
+                                <select id="@($"sx-r-we-{index}")" class="input" value="@r.Weekend.ToString()" @onchange="e => { r.Weekend = Enum.Parse<WeekendAdjust>(e.Value!.ToString()!); Changed(); }">
+                                    <option value="None">keep the date</option>
+                                    <option value="Back">move to Friday</option>
+                                    <option value="Forward">move to Monday</option>
+                                </select>
+                            </div>
+                        }
+                        <span class="spacer"></span>
+                        <button type="button" class="btn btn-sm btn-danger" disabled="@(_schedule.Count <= 1)" @onclick="() => { _schedule.RemoveAt(index); Changed(); }" aria-label="@("Remove recurrence " + Bk.Int(index + 1))"><Icon Name="trash" /></button>
+                    </div>
+                }
+                <button type="button" class="btn btn-sm" @onclick="AddRecurrence"><Icon Name="plus" /> Add another recurrence</button>
+                <span class="muted"> (for example the 1st and the 15th of every month)</span>
+
+                <div class="form-grid mt-2">
+                    <FormField Label="Ends" For="sx-end">
+                        <select id="sx-end" class="input" value="@_endType.ToString()" @onchange="e => { _endType = Enum.Parse<SxEndType>(e.Value!.ToString()!); Changed(); }">
+                            <option value="Never">Never</option>
+                            <option value="OnDate">On a date</option>
+                            <option value="AfterOccurrences">After a number of occurrences</option>
+                        </select>
+                    </FormField>
+                    @if (_endType == SxEndType.OnDate)
+                    {
+                        <FormField Label="End date" For="sx-enddate" Required Error="@_endError">
+                            <DateInput Id="sx-enddate" Value="_endDate" ValueChanged="d => { _endDate = d; Changed(); }" />
+                        </FormField>
+                    }
+                    else if (_endType == SxEndType.AfterOccurrences)
+                    {
+                        <FormField Label="Total occurrences" For="sx-total" Required Error="@_endError">
+                            <input id="sx-total" type="number" min="1" max="9999" class="input bk-narrow" @bind="_total" />
+                        </FormField>
+                        <FormField Label="Remaining occurrences" For="sx-remaining" Hint="Empty: same as the total.">
+                            <input id="sx-remaining" type="number" min="0" max="9999" class="input bk-narrow" @bind="_remaining" />
+                        </FormField>
+                    }
+                </div>
+                <p class="mb-0"><strong>@_summary</strong> <span class="muted">Next occurrences: @(_preview.Count == 0 ? "none" : string.Join(", ", _preview.Select(Money.Date)))</span></p>
+            </fieldset>
+
+            <fieldset class="fieldset">
+                <legend>Template transactions</legend>
+                <p class="muted mt-0">Amounts are formulas: a number (<span class="bk-code">1250.00</span>), arithmetic, the instance counter <span class="bk-code">i</span>,
+                    functions (@string.Join(", ", Formula.FunctionNames)) and your own variables such as <span class="bk-code">hours * 45</span>, which are asked for when the transaction is created.</p>
+                @for (int ti = 0; ti < _templates.Count; ti++)
+                {
+                    int tIndex = ti;
+                    var t = _templates[ti];
+                    <div class="card mb-2">
+                        <div class="form-grid">
+                            <FormField Label="Description" For="@($"sx-t-desc-{tIndex}")" Hint="Empty: the name of the scheduled transaction.">
+                                <input id="@($"sx-t-desc-{tIndex}")" class="input" maxlength="200" @bind="t.Description" />
+                            </FormField>
+                            <FormField Label="Number" For="@($"sx-t-num-{tIndex}")">
+                                <input id="@($"sx-t-num-{tIndex}")" class="input bk-narrow" maxlength="40" @bind="t.Num" />
+                            </FormField>
+                            <FormField Label="Currency" For="@($"sx-t-cur-{tIndex}")">
+                                <CommodityPicker Id="@($"sx-t-cur-{tIndex}")" @bind-Value="t.Currency" AllowEmpty />
+                            </FormField>
+                            <FormField Label="Notes" For="@($"sx-t-notes-{tIndex}")">
+                                <input id="@($"sx-t-notes-{tIndex}")" class="input" maxlength="400" @bind="t.Notes" />
+                            </FormField>
+                        </div>
+                        <div class="table-wrap">
+                            <table class="table table-dense bk-split-table">
+                                <caption class="sr-only">Template splits of @t.Description</caption>
+                                <thead>
+                                    <tr><th scope="col">Account</th><th scope="col">Memo</th><th scope="col">Action</th><th scope="col">Debit formula</th><th scope="col">Credit formula</th><th scope="col"><span class="sr-only">Remove</span></th></tr>
+                                </thead>
+                                <tbody>
+                                    @for (int si = 0; si < t.Splits.Count; si++)
+                                    {
+                                        int sIndex = si;
+                                        var s = t.Splits[si];
+                                        <tr>
+                                            <td><AccountPicker AriaLabel="@("Account of split " + Bk.Int(sIndex + 1))" @bind-Value="s.AccountId" /></td>
+                                            <td><input class="input" aria-label="@("Memo of split " + Bk.Int(sIndex + 1))" maxlength="200" @bind="s.Memo" /></td>
+                                            <td><input class="input bk-narrow" aria-label="@("Action of split " + Bk.Int(sIndex + 1))" maxlength="40" @bind="s.Action" /></td>
+                                            <td>
+                                                <input class="input bk-code" aria-label="@("Debit formula of split " + Bk.Int(sIndex + 1))" maxlength="300" value="@s.Debit" @onchange="e => { s.Debit = e.Value?.ToString() ?? string.Empty; Changed(); }"
+                                                       aria-invalid="@(FormulaError(s.Debit) is not null ? "true" : null)" />
+                                                @if (FormulaError(s.Debit) is { } de)
+                                                {
+                                                    <span class="field-error" role="alert">@de</span>
+                                                }
+                                            </td>
+                                            <td>
+                                                <input class="input bk-code" aria-label="@("Credit formula of split " + Bk.Int(sIndex + 1))" maxlength="300" value="@s.Credit" @onchange="e => { s.Credit = e.Value?.ToString() ?? string.Empty; Changed(); }"
+                                                       aria-invalid="@(FormulaError(s.Credit) is not null ? "true" : null)" />
+                                                @if (FormulaError(s.Credit) is { } ce)
+                                                {
+                                                    <span class="field-error" role="alert">@ce</span>
+                                                }
+                                            </td>
+                                            <td><button type="button" class="btn btn-sm btn-ghost" @onclick="() => { t.Splits.RemoveAt(sIndex); Changed(); }" aria-label="@("Remove split " + Bk.Int(sIndex + 1))"><Icon Name="trash" /></button></td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="bk-toolbar mb-0 mt-2">
+                            <button type="button" class="btn btn-sm" @onclick="() => t.Splits.Add(new SplitVm())"><Icon Name="plus" /> Add split</button>
+                            <span class="muted">@Balance(t)</span>
+                            <span class="spacer"></span>
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => { _templates.RemoveAt(tIndex); Changed(); }">Remove this template</button>
+                        </div>
+                    </div>
+                }
+                <button type="button" class="btn btn-sm" @onclick="AddTemplate"><Icon Name="plus" /> Add template transaction</button>
+                @if (_variables.Count > 0)
+                {
+                    <p class="mb-0 mt-2">Variables asked for at creation: @foreach (string v in _variables) { <Badge Kind="info" Text="@v" /> }</p>
+                }
+            </fieldset>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary" disabled="@(!CanEdit)"><Icon Name="save" /> Save</button>
+                <a class="btn" href="@AreaNav.Scheduled">Cancel</a>
+                @if (Id is not null)
+                {
+                    <a class="btn" href="@AreaNav.SinceLastRun">Since last run</a>
+                }
+            </div>
+        </form>
+
+        @if (_created.Count > 0)
+        {
+            <h2 class="mt-4">Transactions created from this schedule</h2>
+            <DataTable TItem="CreatedVm" Items="_created" PageSize="15" Caption="Created transactions" EmptyText="None yet.">
+                <Column TItem="CreatedVm" Title="Date" Value="r => Money.Date(r.Date)" SortBy="r => r.Date" InitialSort="desc" />
+                <Column TItem="CreatedVm" Title="Num" Value="r => r.Num" />
+                <Column TItem="CreatedVm" Title="Description" Value="r => r.Description" />
+                <Column TItem="CreatedVm" Title="Amount" Numeric Value="r => r.Amount" />
+            </DataTable>
+        }
+    }
+</RequireBook>
+
+<ConfirmDialog Visible="_confirm.Count > 0" Title="Save anyway?" ConfirmText="Save anyway" OnConfirm="() => Save(true)" OnCancel="() => _confirm = new()">
+    <ul class="bk-list">
+        @foreach (string c in _confirm)
+        {
+            <li>@c</li>
+        }
+    </ul>
+</ConfirmDialog>
+
+@code {
+    [Parameter] public Guid? Id { get; set; }
+
+    private sealed class RecVm
+    {
+        public PeriodType Period = PeriodType.Month;
+        public int Multiplier = 1;
+        public DateOnly Start;
+        public WeekendAdjust Weekend;
+        public Recurrence ToRecurrence() => Recurrence.Create(Multiplier, Period, Start, Weekend);
+    }
+
+    private sealed class SplitVm
+    {
+        public Guid? AccountId { get; set; }
+        public string Memo { get; set; } = "";
+        public string Action { get; set; } = "";
+        public string Debit { get; set; } = "";
+        public string Credit { get; set; } = "";
+    }
+
+    private sealed class TemplateVm
+    {
+        public string Description { get; set; } = "";
+        public string Num { get; set; } = "";
+        public string Notes { get; set; } = "";
+        public string? Currency { get; set; }
+        public List<SplitVm> Splits { get; } = new();
+    }
+
+    private sealed record CreatedVm(DateOnly Date, string Num, string Description, string Amount);
+
+    private Guid? _loadedId;
+    private bool _loaded, _missing;
+    private string _name = "", _summary = "";
+    private bool _enabled = true, _auto, _notify;
+    private int _advCreate, _advRemind, _instanceCount = 1, _deferred;
+    private DateOnly? _start, _endDate, _last;
+    private SxEndType _endType = SxEndType.Never;
+    private int _total = 12;
+    private int? _remaining;
+    // the stored sequence position as last seen: fields the user left alone follow the book instead of rewinding it
+    private int _seenInstanceCount = 1;
+    private int? _seenRemaining;
+    private bool _advanced;
+    private List<RecVm> _schedule = new();
+    private List<TemplateVm> _templates = new();
+    private List<DateOnly> _preview = new();
+    private List<string> _variables = new(), _issues = new(), _confirm = new();
+    private List<CreatedVm> _created = new();
+    private string? _nameError, _startError, _endError;
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded && _loadedId == Id) return;
+        Load();
+    }
+
+    protected override void OnBookChanged()
+    {
+        // keep unsaved edits; only the list of created transactions follows the book
+        if (!_loaded) Load(); else LoadCreated();
+    }
+
+    private void Load()
+    {
+        if (!HasBook) return;
+        _loaded = true;
+        _loadedId = Id;
+        _missing = false;
+        _issues = new();
+        _confirm = new();
+        _advanced = false;
+        Error = Peek(book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            var today = book.Clock.Today();
+            var sx = Id is { } id ? service.Find(id) : service.NewWithDefaults();
+            if (sx is null) { _missing = true; return; }
+            _name = sx.Name;
+            _enabled = sx.Enabled;
+            _auto = sx.AutoCreate;
+            _notify = sx.AutoCreateNotify;
+            _advCreate = sx.AdvanceCreateDays;
+            _advRemind = sx.AdvanceRemindDays;
+            _instanceCount = Id is null ? 1 : sx.InstanceCount;
+            _start = sx.StartDate ?? today;
+            _last = sx.LastOccurrence;
+            _deferred = sx.Deferred.Count;
+            _endType = sx.EndType;
+            _endDate = sx.EndDate;
+            _total = sx.TotalOccurrences > 0 ? sx.TotalOccurrences : 12;
+            _remaining = sx.TotalOccurrences > 0 ? sx.RemainingOccurrences : null;
+            _seenInstanceCount = _instanceCount;
+            _seenRemaining = _remaining;
+            _schedule = sx.Schedule.Select(r => new RecVm { Period = r.Period, Multiplier = Math.Max(1, r.Multiplier), Start = r.Start, Weekend = r.Weekend }).ToList();
+            if (_schedule.Count == 0) _schedule.Add(new RecVm { Start = _start.Value });
+            _templates = sx.Templates.Select(t =>
+            {
+                var vm = new TemplateVm { Description = t.Description, Num = t.Num, Notes = t.Notes ?? "", Currency = string.IsNullOrEmpty(t.Currency) ? null : t.Currency };
+                vm.Splits.AddRange(t.Splits.Select(s => new SplitVm { AccountId = s.AccountId == Guid.Empty ? null : s.AccountId, Memo = s.Memo, Action = s.Action, Debit = s.DebitFormula, Credit = s.CreditFormula }));
+                return vm;
+            }).ToList();
+            if (_templates.Count == 0) AddTemplate();
+        });
+        LoadCreated();
+        Changed();
+    }
+
+    /// <summary>
+    /// Takes over the sequence position of the stored entity (inside the gate). Instances can be created while the
+    /// form is open (since-last-run, automatic creation, another user); the counter and the remaining occurrences
+    /// follow them unless the user changed that field here, so saving never rewinds the schedule.
+    /// </summary>
+    private void FollowPosition(ScheduledTransaction sx)
+    {
+        int? remaining = sx.TotalOccurrences > 0 ? sx.RemainingOccurrences : null;
+        // "moved" = changed by something other than this form (a save of this form stores the form's own values)
+        bool moved = (sx.InstanceCount != _seenInstanceCount && sx.InstanceCount != _instanceCount)
+            || (remaining != _seenRemaining && remaining != _remaining) || sx.LastOccurrence != _last;
+        if (_instanceCount == _seenInstanceCount) _instanceCount = sx.InstanceCount;
+        _seenInstanceCount = sx.InstanceCount;
+        if (_remaining == _seenRemaining && remaining is { } r && _endType == SxEndType.AfterOccurrences && r <= _total) _remaining = r;
+        _seenRemaining = remaining;
+        _last = sx.LastOccurrence;
+        _deferred = sx.Deferred.Count;
+        if (moved) _advanced = true;
+    }
+
+    private void LoadCreated()
+    {
+        bool before = _advanced;
+        _created = Id is not { } id ? new() : ReadOr(new List<CreatedVm>(), book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            if (_loaded && !_missing && service.Find(id) is { } stored) FollowPosition(stored);
+            return service.Find(id) is not { } sx ? new List<CreatedVm>()
+                : service.GetCreatedTransactions(sx).Select(t => new CreatedVm(t.PostedDate, t.Num, t.Description, Money.Format(Bk.Magnitude(t), t.Currency))).ToList();
+        });
+        if (_advanced && !before) Changed();                    // the next occurrences depend on the last one
+    }
+
+    private static string UnitName(PeriodType p) => p switch { PeriodType.Day => "day", PeriodType.Week => "week", PeriodType.Year => "year", _ => "month" };
+
+    private static string? FormulaError(string text) =>
+        string.IsNullOrWhiteSpace(text) || Formula.TryParse(text, out _, out string? error) ? null : error ?? "Invalid formula.";
+
+    /// <summary>Balance hint of a template when all its formulas are plain numbers.</summary>
+    private static string Balance(TemplateVm t)
+    {
+        var sum = Rational.Zero;
+        foreach (var s in t.Splits)
+        {
+            foreach (var (text, sign) in new[] { (s.Debit, 1), (s.Credit, -1) })
+            {
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                if (!Formula.TryParse(text, out var f, out _) || f!.Variables.Count > 0 || !f.TryEvaluate(null, out var v, out _)) return "";
+                sum += sign > 0 ? v : v.Negate();
+            }
+        }
+        return sum.IsZero ? "Debits and credits balance." : $"Out of balance by {Bk.Plain(sum.Abs())}.";
+    }
+
+    private void SetStart(DateOnly? date)
+    {
+        // recurrences counted from the old start date follow it
+        if (date is { } d)
+            foreach (var r in _schedule.Where(r => r.Start == _start)) r.Start = d;
+        _start = date;
+        Changed();
+    }
+
+    private void Quick(QuickFrequency frequency)
+    {
+        var start = _start ?? _schedule.FirstOrDefault()?.Start ?? DateOnly.FromDateTime(DateTime.Today);
+        var r = ScheduledTransactionService.QuickRecurrence(frequency, start);
+        _schedule = new() { new RecVm { Period = r.Period, Multiplier = r.Multiplier, Start = r.Start, Weekend = r.Weekend } };
+        Changed();
+    }
+
+    private void AddRecurrence()
+    {
+        _schedule.Add(new RecVm { Start = _start ?? _schedule.LastOrDefault()?.Start ?? DateOnly.FromDateTime(DateTime.Today) });
+        Changed();
+    }
+
+    private void AddTemplate()
+    {
+        var t = new TemplateVm { Description = _name };
+        t.Splits.Add(new SplitVm());
+        t.Splits.Add(new SplitVm());
+        _templates.Add(t);
+    }
+
+    /// <summary>Recomputes everything derived from the form: schedule text, next occurrences and variables.</summary>
+    private void Changed()
+    {
+        var schedule = _schedule.Select(r => r.ToRecurrence()).ToList();
+        _summary = schedule.Count == 0 ? "" : Recurrence.ToCompactString(schedule);
+        _preview = new();
+        if (_start is { } start && schedule.Count > 0)
+        {
+            var reference = start.AddDays(-1);
+            if (_last is { } last && last > reference) reference = last;
+            for (int i = 0; i < 6; i++)
+            {
+                if (Recurrence.NextInstance(schedule, reference) is not { } next) break;
+                if (_endType == SxEndType.OnDate && _endDate is { } end && next > end) break;
+                _preview.Add(next);
+                reference = next;
+            }
+        }
+        _variables = _templates.SelectMany(t => t.Splits).SelectMany(s => new[] { s.Debit, s.Credit })
+            .SelectMany(text => Formula.TryParse(text, out var f, out _) ? f!.Variables : Array.Empty<string>())
+            .Where(v => v != "i").Distinct().OrderBy(v => v, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Copies the form into a scheduled transaction (a scratch copy for validation, then the real one).</summary>
+    private void Fill(ScheduledTransaction sx)
+    {
+        sx.Name = _name.Trim();
+        sx.Enabled = _enabled;
+        sx.AutoCreate = _auto;
+        sx.AutoCreateNotify = _auto && _notify;
+        sx.AdvanceCreateDays = _advCreate;
+        sx.AdvanceRemindDays = _advRemind;
+        sx.InstanceCount = _instanceCount;
+        sx.StartDate = _start;
+        sx.Schedule = _schedule.Select(r => r.ToRecurrence()).ToList();
+        switch (_endType)
+        {
+            case SxEndType.OnDate: sx.EndOnDate(_endDate!.Value); break;
+            case SxEndType.AfterOccurrences: sx.EndAfter(_total, _remaining); break;
+            default: sx.EndNever(); break;
+        }
+        sx.Templates = _templates.Select(t => new TemplateTransaction
+        {
+            Description = t.Description.Trim(),
+            Num = t.Num.Trim(),
+            Notes = string.IsNullOrWhiteSpace(t.Notes) ? null : t.Notes.Trim(),
+            Currency = string.IsNullOrEmpty(t.Currency) ? null : t.Currency,
+            Splits = t.Splits.Select(s => new TemplateSplit { AccountId = s.AccountId ?? Guid.Empty, Memo = s.Memo.Trim(), Action = s.Action.Trim(), DebitFormula = s.Debit.Trim(), CreditFormula = s.Credit.Trim() }).ToList(),
+        }).ToList();
+    }
+
+    private void Save(bool confirmed)
+    {
+        _confirm = new();
+        _issues = new();
+        Error = null;
+        Changed();
+        _nameError = string.IsNullOrWhiteSpace(_name) ? "Enter a name." : null;
+        _startError = _start is null ? "Enter the date of the first occurrence." : null;
+        _endError = _endType == SxEndType.OnDate && _endDate is null ? "Enter the end date."
+            : _endType == SxEndType.OnDate && _endDate < _start ? "The end date is before the first occurrence."
+            : _endType == SxEndType.AfterOccurrences && _total < 1 ? "Enter at least one occurrence."
+            : _endType == SxEndType.AfterOccurrences && _remaining is { } rem && (rem < 0 || rem > _total) ? "The remaining occurrences must be between 0 and the total."
+            : null;
+        if (_advCreate < 0 || _advRemind < 0 || _instanceCount < 0) _issues.Add("The advance days and the instance counter cannot be negative.");
+        // drop completely empty split rows, complain about half-filled ones
+        // (only once the form is valid: a refused save must not take the rows the user still wants to fill in)
+        static bool Blank(SplitVm s) => s.AccountId is null && string.IsNullOrWhiteSpace(s.Debit) && string.IsNullOrWhiteSpace(s.Credit) && string.IsNullOrWhiteSpace(s.Memo);
+        // a template is added before the name is typed: without this the created transactions had no description
+        foreach (var t in _templates.Where(t => string.IsNullOrWhiteSpace(t.Description))) t.Description = _name.Trim();
+        if (_templates.SelectMany(t => t.Splits).Any(s => s.AccountId is null && !Blank(s))) _issues.Add("Choose an account for every template split.");
+        if (_templates.SelectMany(t => t.Splits).Any(s => FormulaError(s.Debit) is not null || FormulaError(s.Credit) is not null)) _issues.Add("Correct the formulas marked in the template.");
+        if (_nameError is not null || _startError is not null || _endError is not null || _issues.Count > 0) return;
+        foreach (var t in _templates) t.Splits.RemoveAll(Blank);
+        _templates.RemoveAll(t => t.Splits.Count == 0 && _templates.Count > 1);
+
+        var confirmations = new List<string>();
+        var errors = new List<string>();
+        Guid savedId = Guid.Empty;
+        Guid? id = Id;
+        string? failure = Exec(book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            var existing = id is { } g ? service.Find(g) ?? throw new AccountingException(ErrorCode.NotFound, "The scheduled transaction no longer exists.") : null;
+            // validate a scratch copy carrying the same id (so the duplicate-name check ignores the entity itself)
+            var scratch = service.NewWithDefaults();
+            if (existing is not null)
+            {
+                FollowPosition(existing);                       // the position may have moved since the form was loaded
+                scratch.Id = existing.Id;
+                scratch.LastOccurrence = existing.LastOccurrence;
+            }
+            Fill(scratch);
+            foreach (var issue in service.Validate(scratch))
+                (issue.Severity == SxIssueSeverity.Error ? errors : confirmations).Add(issue.Message);
+            if (errors.Count > 0 || (confirmations.Count > 0 && !confirmed)) return;
+            if (existing is not null)
+            {
+                Fill(existing);
+                service.Update(existing);
+                savedId = existing.Id;
+            }
+            else
+            {
+                var sx = service.NewWithDefaults();
+                Fill(sx);
+                savedId = service.Add(sx).Id;
+            }
+        });
+        if (failure is not null) { Error = failure; return; }
+        if (errors.Count > 0) { _issues = errors; return; }
+        if (savedId == Guid.Empty) { _confirm = confirmations; return; }
+        Toasts.Success($"'{_name.Trim()}' saved.");
+        Nav.NavigateTo(AreaNav.Scheduled);
+    }
+}

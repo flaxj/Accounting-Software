@@ -1,0 +1,151 @@
+@page "/banking/reconcile/{AccountId:guid}/history"
+@inherits BankingPage
+
+<PageTitle>Reconcile history</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="@("Reconcile history: " + _name)" Subtitle="Finished, postponed and undone statements of this account, latest first"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Reconcile", AreaNav.Reconcile), new Crumb(_name, $"{AreaNav.Reconcile}/{AccountId}"), new Crumb("History") })">
+    <Actions>
+        @if (CanEdit && _exists)
+        {
+            <a class="btn btn-primary" href="@($"{AreaNav.Reconcile}/{AccountId}")"><Icon Name="reconcile" /> Reconcile</a>
+            <button type="button" class="btn" disabled="@(!_canUndo)" @onclick="() => _confirmUndo = true">Undo last reconciliation</button>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (!_exists)
+    {
+        <EmptyState Icon="warning" Title="Account not found" Text="This account does not exist in the open book.">
+            <a class="btn btn-primary" href="@AreaNav.Reconcile">Back to the account list</a>
+        </EmptyState>
+    }
+    else
+    {
+        <FormError Message="@Error" />
+        <dl class="kv card mb-4">
+            <dt>Last statement date</dt><dd>@(_lastDate is null ? "never reconciled" : Money.Date(_lastDate))</dd>
+            <dt>Last statement balance</dt><dd>@(_lastBalance is { } lb ? Money.Format(lb, _commodity, showCommodity: true) : "-")</dd>
+            <dt>Statement interval</dt><dd>@_interval</dd>
+            <dt>Postponed statement</dt><dd>@(_postponed is null ? "none" : Money.Date(_postponed))</dd>
+        </dl>
+
+        <DataTable TItem="Row" Items="_rows" PageSize="25" Caption="Reconcile history" Key="r => r.Id" OnRowClick="@((Row r) => Select(r))" EmptyText="This account has not been reconciled yet."
+                   RowClass="@(r => r.Id == _selected ? "selected" : null)">
+            <Column TItem="Row" Title="Statement date" SortBy="r => r.Date">
+                <Template Context="r"><span class="@(r.Kind == ReconcileHistoryKind.Undone ? "bk-strike" : null)">@Money.Date(r.Date)</span></Template>
+            </Column>
+            <Column TItem="Row" Title="Result" Value="r => r.Kind.ToString()">
+                <Template Context="r">
+                    <Badge Kind="@(r.Kind switch { ReconcileHistoryKind.Finished => "success", ReconcileHistoryKind.Postponed => "warning", _ => "neutral" })" Text="@r.Kind.ToString()" />
+                </Template>
+            </Column>
+            <Column TItem="Row" Title="Starting balance" Numeric SortBy="r => r.Starting">
+                <Template Context="r"><MoneyText Value="r.Starting" Commodity="_commodity" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Ending balance" Numeric SortBy="r => r.Ending">
+                <Template Context="r"><MoneyText Value="r.Ending" Commodity="_commodity" /></Template>
+            </Column>
+            <Column TItem="Row" Title="Difference" Numeric SortBy="r => r.Difference">
+                <Template Context="r"><MoneyText Value="r.Difference" Commodity="_commodity" BlankZero /></Template>
+            </Column>
+            <Column TItem="Row" Title="Transactions" Numeric Value="r => r.Count" />
+            <Column TItem="Row" Title="Sub-accounts" Value="@(r => r.Children ? "included" : "")" />
+            <Column TItem="Row" Title="By" Value="r => r.By" />
+            <Column TItem="Row" Title="At" Value="r => Money.DateTime(r.At)" SortBy="r => r.At" />
+            <Column TItem="Row" Title="Details" Sortable="false">
+                <Template Context="r"><button type="button" class="btn btn-sm" @onclick="() => Select(r)" @onclick:stopPropagation="true">Show transactions</button></Template>
+            </Column>
+        </DataTable>
+
+        @if (_selected is not null)
+        {
+            <section class="bk-section" aria-label="Transactions of the selected statement">
+                <h2>Transactions of the statement of @Money.Date(_selectedDate)</h2>
+                <DataTable Items="_splits" PageSize="50" Caption="Transactions of the selected statement" SearchText="s => s.Description + ' ' + s.Num"
+                           EmptyText="The transactions of this statement no longer exist.">
+                    <Column TItem="SplitRow" Title="Date" Value="s => Money.Date(s.Date)" SortBy="s => s.Date" InitialSort="asc" />
+                    <Column TItem="SplitRow" Title="Num" Value="s => s.Num" />
+                    <Column TItem="SplitRow" Title="Description" Value="s => s.Description" />
+                    <Column TItem="SplitRow" Title="Account" Value="s => s.Account" />
+                    <Column TItem="SplitRow" Title="Amount" Numeric SortBy="s => s.Amount">
+                        <Template Context="s"><MoneyText Value="s.Amount" Commodity="_commodity" /></Template>
+                    </Column>
+                    <Column TItem="SplitRow" Title="Current state" Value="s => s.State" />
+                </DataTable>
+            </section>
+        }
+    }
+</RequireBook>
+
+<ConfirmDialog Visible="_confirmUndo" Title="Undo the last reconciliation?" ConfirmText="Undo" Danger
+               Message="The transactions of the last finished statement get their previous state back and the statement date and balance before it are restored."
+               OnConfirm="Undo" OnCancel="() => _confirmUndo = false" />
+
+@code {
+    [Parameter] public Guid AccountId { get; set; }
+
+    private sealed record Row(Guid Id, DateOnly Date, ReconcileHistoryKind Kind, Rational Starting, Rational Ending, Rational Difference, int Count, bool Children, string By, DateTimeOffset At);
+    private sealed record SplitRow(DateOnly Date, string Num, string Description, string Account, Rational Amount, string State);
+
+    private bool _exists = true, _canUndo, _confirmUndo;
+    private string _name = "";
+    private Commodity? _commodity;
+    private DateOnly? _lastDate, _postponed;
+    private Rational? _lastBalance;
+    private string _interval = "";
+    private List<Row> _rows = new();
+    private List<SplitRow> _splits = new();
+    private Guid? _selected;
+    private DateOnly? _selectedDate;
+
+    protected override void OnParametersSet() => Load();
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        Guid id = AccountId;
+        ReadOr(0, book =>
+        {
+            var account = book.FindAccount(id);
+            _exists = account is not null && !account.IsRoot;
+            if (account is null || !_exists) { _name = "account"; _rows = new(); _splits = new(); return 0; }
+            _name = account.FullName;
+            _commodity = account.Commodity;
+            var info = StatementInfoStore.Read(account);
+            _lastDate = info.LastDate;
+            _lastBalance = info.LastBalance is { } lb ? account.ToDisplaySign(lb) : null;
+            _postponed = info.PostponeDate;
+            _interval = info.IntervalMonths > 0 ? $"{Bk.Int(info.IntervalMonths)} month(s)" : info.IntervalDays > 0 ? $"{Bk.Int(info.IntervalDays)} day(s)" : "not set";
+            var svc = new ReconciliationService(book);
+            var history = svc.GetHistory(account);
+            _rows = history.Reverse().Select(h => new Row(h.Id, h.StatementDate, h.Kind, account.ToDisplaySign(h.StartingBalance), account.ToDisplaySign(h.EndingBalance),
+                account.ToDisplaySign(h.Difference), h.SplitIds.Count, h.IncludedChildren, h.EnteredBy, h.EnteredAt)).ToList();
+            _canUndo = history.Any(h => h.Kind == ReconcileHistoryKind.Finished);
+            var selected = history.FirstOrDefault(h => h.Id == _selected);
+            if (selected is null) { _selected = null; _splits = new(); }
+            else
+            {
+                _selectedDate = selected.StatementDate;
+                _splits = svc.GetHistorySplits(selected).Select(s => new SplitRow(s.Transaction.PostedDate, s.Transaction.Num, s.Transaction.Description,
+                    s.Account?.Name ?? "", (s.Account ?? account).ToDisplaySign(s.Amount), Bk.StateName(s.ReconcileState))).ToList();
+            }
+            return 0;
+        });
+    }
+
+    private void Select(Row row)
+    {
+        _selected = _selected == row.Id ? null : row.Id;
+        Load();
+    }
+
+    private void Undo()
+    {
+        _confirmUndo = false;
+        Guid id = AccountId;
+        Try(book => new ReconciliationService(book).UndoLast(book.GetAccount(id)), "The last reconciliation was undone.");
+    }
+}

@@ -1,0 +1,15 @@
+@* Link strip that switches between related reports shown on one page. *@
+<nav class="btn-group no-print" aria-label="@AriaLabel" style="flex-wrap: wrap">
+    @foreach (var item in Items)
+    {
+        <a class="btn @(item.Id == Active ? "active" : "")" href="@item.Href" aria-current="@(item.Id == Active ? "page" : null)">@item.Label</a>
+    }
+</nav>
+
+@code {
+    public sealed record Item(string Id, string Label, string Href);
+
+    [Parameter, EditorRequired] public IReadOnlyList<Item> Items { get; set; } = Array.Empty<Item>();
+    [Parameter] public string? Active { get; set; }
+    [Parameter] public string AriaLabel { get; set; } = "Reports";
+}

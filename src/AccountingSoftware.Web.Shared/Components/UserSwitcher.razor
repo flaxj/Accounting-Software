@@ -1,0 +1,25 @@
+@* The password-less user switcher of the top bar. Choosing a user stores it in a cookie (through the
+   /api/session/user endpoint) and reloads the page, so every circuit of the browser uses the same user. *@
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<label class="user-switcher">
+    <Icon Name="user" />
+    <span class="sr-only">Signed-in user</span>
+    <select class="input input-select" aria-label="Signed-in user" @onchange="OnChange">
+        @foreach (var u in User.Users)
+        {
+            <option value="@u.Name" selected="@(u.Name == User.Name)">@u.DisplayName - @u.RoleLabel</option>
+        }
+    </select>
+</label>
+
+@code {
+    private void OnChange(ChangeEventArgs e)
+    {
+        string name = e.Value?.ToString() ?? "";
+        if (!User.SwitchTo(name)) return;
+        string back = "/" + Nav.ToBaseRelativePath(Nav.Uri);
+        Nav.NavigateTo($"/api/session/user?name={Uri.EscapeDataString(name)}&returnUrl={Uri.EscapeDataString(back)}", forceLoad: true);
+    }
+}

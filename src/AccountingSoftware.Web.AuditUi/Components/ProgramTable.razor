@@ -1,0 +1,295 @@
+@* The audit program (planned procedures): nature, timing and extent, status and sign-offs. Depending on the mode the
+   auditor edits the plan (step 6) or records the performance of procedures (the steps of Phase II and III). *@
+<DataTable TItem="PlannedProcedure" Items="_rows" PageSize="25" Caption="Audit program" SearchText="Search" SearchPlaceholder="Filter procedures..." Key="p => p.Id"
+           EmptyText="@(Ctx.E.Program.Count == 0 ? "The audit program has not been generated yet (step 6)." : "No procedures planned for this step.")" OnRowClick="Open">
+    <Toolbar>
+        @if (Ctx.CanEdit)
+        {
+            <button type="button" class="btn btn-sm" @onclick="NewCustom"><Icon Name="plus" /> Add procedure</button>
+            <button type="button" class="btn btn-sm" @onclick="ReviewAll" title="Reviews every performed procedure that you did not perform yourself"
+                    disabled="@(!Ctx.E.Program.Any(p => p.Status == ProcedureStatus.Performed && p.ReviewedBy is null && p.PerformedBy != Ctx.UserName))">
+                <Icon Name="check" /> Review all performed procedures
+            </button>
+        }
+    </Toolbar>
+    <ChildContent>
+        @if (Step is null)
+        {
+            <Column TItem="PlannedProcedure" Title="Step" SortBy="p => (int)p.Step" Width="56px"><Template Context="p"><a href="@Ctx.StepHref(p.Step)" title="@L.Step(p.Step)" @onclick:stopPropagation>@((int)p.Step)</a></Template></Column>
+        }
+        <Column TItem="PlannedProcedure" Title="Procedure" Value="p => L.Test(p.Test)">
+            <Template Context="p"><span title="@p.Description">@L.Test(p.Test)</span>@if (p.IsCustom) { <span class="muted small"> (edited)</span> }</Template>
+        </Column>
+        <Column TItem="PlannedProcedure" Title="Area" Value="p => L.Area(p.Area)" />
+        <Column TItem="PlannedProcedure" Title="Nature" Value="p => L.Of(p.Nature)" />
+        <Column TItem="PlannedProcedure" Title="Evidence method" Value="p => L.Method(p.Method)" />
+        <Column TItem="PlannedProcedure" Title="Timing" Value="p => L.Of(p.Timing)" />
+        <Column TItem="PlannedProcedure" Title="Extent" SortBy="p => (int)p.Extent" Value="p => L.Of(p.Extent)" />
+        <Column TItem="PlannedProcedure" Title="Sample" Numeric SortBy="p => p.SampleSize ?? int.MaxValue" Value="@(p => p.SampleSize is { } n ? L.Int(n) : "all")" />
+        <Column TItem="PlannedProcedure" Title="Status" SortBy="p => (int)p.Status">
+            <Template Context="p"><Badge Kind="@L.Kind(p.Status)" Text="@L.Of(p.Status)" /></Template>
+        </Column>
+        <Column TItem="PlannedProcedure" Title="Performed" Value="p => p.PerformedBy" />
+        <Column TItem="PlannedProcedure" Title="Reviewed" Value="p => p.ReviewedBy">
+            <Template Context="p">
+                @if (p.ReviewedBy is not null) { @p.ReviewedBy }
+                else if (p.Status == ProcedureStatus.Performed) { <Badge Kind="warning" Text="Not reviewed" /> }
+            </Template>
+        </Column>
+    </ChildContent>
+</DataTable>
+
+<Modal Visible="@(_open is not null)" Title="@(_open is null ? "Procedure" : _new ? "Add procedure" : L.Test(_open.Test))" Size="lg" OnClose="Close" CloseOnBackdrop="false">
+    <ChildContent>
+        @if (_open is { } p)
+        {
+            <FormError Message="@_error" />
+            @if (!_new)
+            {
+                <dl class="au-kv au-section">
+                    <dt>Step</dt><dd><a href="@Ctx.StepHref(p.Step)">@((int)p.Step). @L.Step(p.Step)</a></dd>
+                    <dt>Status</dt><dd><Badge Kind="@L.Kind(p.Status)" Text="@L.Of(p.Status)" />
+                        @if (p.PerformedBy is not null) { <span class="muted small"> @Ctx.UserLabel(p.PerformedBy), @L.Time(p.PerformedAt)</span> }</dd>
+                    <dt>Reviewed</dt><dd>@(p.ReviewedBy is null ? "-" : $"{Ctx.UserLabel(p.ReviewedBy)}, {L.Time(p.ReviewedAt)}")</dd>
+                    @if (p.ResultSummary.Length > 0) { <dt>Result</dt><dd>@p.ResultSummary</dd> }
+                    @if (p.NotPerformedReason is not null) { <dt>Not performed because</dt><dd>@p.NotPerformedReason</dd> }
+                </dl>
+            }
+            @if (_new || CanEditPlan(p))
+            {
+                <form id="pt-edit" class="form" @onsubmit="SavePlan" @onsubmit:preventDefault novalidate>
+                    <div class="form-grid">
+                        @if (_new || p.Test == AuditTest.Custom)
+                        {
+                            <FormField Label="Step" For="pt-step">
+                                <select id="pt-step" class="input input-select" @bind="_d.Step" disabled="@(!_new)">
+                                    @foreach (var s in ProcedureSteps) { <option value="@s">@((int)s). @L.Step(s)</option> }
+                                </select>
+                            </FormField>
+                            <FormField Label="Area" For="pt-area">
+                                <select id="pt-area" class="input input-select" @bind="_d.Area">
+                                    @foreach (var a in Enum.GetValues<AccountArea>()) { <option value="@a">@L.Area(a)</option> }
+                                </select>
+                            </FormField>
+                            <FormField Label="Evidence-collection method" For="pt-method">
+                                <select id="pt-method" class="input input-select" @bind="_d.Method">
+                                    @foreach (var m in Enum.GetValues<EvidenceMethod>()) { <option value="@m">@L.Method(m)</option> }
+                                </select>
+                            </FormField>
+                        }
+                        <FormField Label="Timing" For="pt-timing">
+                            <select id="pt-timing" class="input input-select" @bind="_d.Timing">
+                                @foreach (var t in Enum.GetValues<ProcedureTiming>()) { <option value="@t">@L.Of(t)</option> }
+                            </select>
+                        </FormField>
+                        <FormField Label="Extent" For="pt-extent">
+                            <select id="pt-extent" class="input input-select" @bind="_d.Extent">
+                                @foreach (var x in Enum.GetValues<EvidenceExtent>()) { <option value="@x">@L.Of(x)</option> }
+                            </select>
+                        </FormField>
+                        <FormField Label="Sample size" For="pt-sample" Hint="Leave empty to examine the whole population." Error="@_sampleError">
+                            <input id="pt-sample" class="input" inputmode="numeric" @bind="_sample" />
+                        </FormField>
+                    </div>
+                    <FormField Label="Description" For="pt-desc" Required Error="@_descError">
+                        <textarea id="pt-desc" class="input" rows="2" @bind="_d.Description"></textarea>
+                    </FormField>
+                    <fieldset class="fieldset">
+                        <legend>Assertions addressed</legend>
+                        <div class="au-checks">
+                            @foreach (var a in Enum.GetValues<Assertion>())
+                            {
+                                <label class="checkbox"><input type="checkbox" checked="@_d.Assertions.Contains(a)" @onchange="args => Toggle(a, (bool)args.Value!)" /> @L.Of(a)</label>
+                            }
+                        </div>
+                    </fieldset>
+                    <div class="form-actions">
+                        <button type="submit" class="btn btn-primary">@(_new ? "Add procedure" : "Save changes")</button>
+                        @if (!_new) { <button type="button" class="btn btn-danger" @onclick="Remove"><Icon Name="trash" /> Remove from the program</button> }
+                    </div>
+                </form>
+            }
+            else if (!_new)
+            {
+                <p class="au-section">@p.Description</p>
+                <p class="muted small">Assertions: @(p.Assertions.Count == 0 ? "none" : string.Join(", ", p.Assertions.Select(a => L.Of(a))))</p>
+            }
+            @if (!_new && Ctx.CanEdit && !Ctx.E.Step(p.Step).IsDone)
+            {
+                @if (p.Status != ProcedureStatus.Performed)
+                {
+                    <form class="form" @onsubmit="Perform" @onsubmit:preventDefault novalidate>
+                        <fieldset class="fieldset">
+                            <legend>Record the procedure as performed</legend>
+                            @if (p.Test != AuditTest.Custom && p.Test != AuditTest.CountObservation)
+                            {
+                                <p class="muted small">This procedure is normally performed by running it on the page of its step, which records the result itself. Record it by hand only when it was carried out outside the system.</p>
+                            }
+                            <FormField Label="Result summary" For="pt-result" Required Error="@_resultError">
+                                <textarea id="pt-result" class="input" rows="2" @bind="_result"></textarea>
+                            </FormField>
+                            <div class="form-actions"><button type="submit" class="btn">Record as performed</button></div>
+                        </fieldset>
+                    </form>
+                    <form class="form" @onsubmit="NotPerformed" @onsubmit:preventDefault novalidate>
+                        <fieldset class="fieldset">
+                            <legend>Could not be performed (limitation of scope)</legend>
+                            <div class="form-grid">
+                                <FormField Label="Reason" For="pt-np" Required Error="@_npError"><input id="pt-np" class="input" @bind="_npReason" /></FormField>
+                                <FormField Label="Significance" For="pt-sig">
+                                    <select id="pt-sig" class="input input-select" @bind="_npSignificance">
+                                        @foreach (var s in Enum.GetValues<ScopeSignificance>()) { <option value="@s">@L.Of(s)</option> }
+                                    </select>
+                                </FormField>
+                            </div>
+                            <label class="checkbox"><input type="checkbox" @bind="_npClient" /> Imposed by the client</label>
+                            <div class="form-actions"><button type="submit" class="btn btn-danger">Record as not performed</button></div>
+                        </fieldset>
+                    </form>
+                }
+            }
+            @if (!_new && Ctx.CanEdit && p.Status == ProcedureStatus.Performed && p.ReviewedBy is null)
+            {
+                bool own = p.PerformedBy == Ctx.UserName;
+                <div class="au-inline">
+                    <button type="button" class="btn btn-primary" disabled="@own" @onclick="Review"><Icon Name="check" /> Review (as @Ctx.UserName)</button>
+                    @if (own) { <span class="muted small">The reviewer must differ from the person who performed the procedure.</span> }
+                </div>
+            }
+        }
+    </ChildContent>
+    <Footer><button type="button" class="btn" @onclick="Close">Close</button></Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    /// <summary>Only the procedures of this step; null = the whole program.</summary>
+    [Parameter] public AuditStepId? Step { get; set; }
+
+    private static readonly AuditStepId[] ProcedureSteps =
+    {
+        AuditStepId.PerformTestsOfControls, AuditStepId.PerformSubstantiveTestsOfTransactions,
+        AuditStepId.PerformAnalyticalProcedures, AuditStepId.PerformTestsOfDetailsOfBalances,
+    };
+
+    private IReadOnlyList<PlannedProcedure> _rows = Array.Empty<PlannedProcedure>();
+    private PlannedProcedure? _open;
+    private PlannedProcedure _d = new();
+    private bool _new, _npClient;
+    private string _sample = "", _result = "", _npReason = "";
+    private ScopeSignificance _npSignificance;
+    private string? _error, _sampleError, _descError, _resultError, _npError;
+
+    protected override void OnParametersSet()
+    {
+        _rows = Ctx.E.Program.Where(p => Step is null || p.Step == Step).ToList();
+        if (_open is not null && !_new) _open = Ctx.E.Program.FirstOrDefault(p => p.Id == _open.Id);
+    }
+
+    private static string Search(PlannedProcedure p) => $"{L.Test(p.Test)} {L.Area(p.Area)} {L.Of(p.Nature)} {L.Method(p.Method)} {p.Description} {p.Status}";
+
+    // catalogue procedures: while the plan step is open; auditor-defined ones: while their own step is open
+    private bool CanEditPlan(PlannedProcedure p) =>
+        Ctx.CanEdit && p.Status == ProcedureStatus.Planned && !Ctx.E.Step(p.Step).IsDone
+        && (p.Test == AuditTest.Custom || !Ctx.E.Step(AuditStepId.DevelopOverallAuditPlanAndAuditProgram).IsDone);
+
+    private void Reset() { _error = _sampleError = _descError = _resultError = _npError = null; _result = _npReason = ""; _npClient = false; _npSignificance = ScopeSignificance.Limited; }
+
+    private void Open(PlannedProcedure p)
+    {
+        Reset(); _new = false; _open = p;
+        _d = new PlannedProcedure { Step = p.Step, Area = p.Area, Method = p.Method, Timing = p.Timing, Extent = p.Extent, Description = p.Description, Assertions = p.Assertions.ToList() };
+        _sample = p.SampleSize?.ToString(CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private void NewCustom()
+    {
+        Reset(); _new = true;
+        _d = new PlannedProcedure { Step = Step is { } s && ProcedureSteps.Contains(s) ? s : AuditStepId.PerformTestsOfDetailsOfBalances, Method = EvidenceMethod.Inspection };
+        _open = _d; _sample = "";
+    }
+
+    private void Close() { _open = null; _new = false; }
+
+    private void Toggle(Assertion a, bool on) { _d.Assertions.Remove(a); if (on) _d.Assertions.Add(a); }
+
+    private static ProcedureNature NatureOf(AuditStepId step) => step switch
+    {
+        AuditStepId.PerformTestsOfControls => ProcedureNature.TestOfControls,
+        AuditStepId.PerformSubstantiveTestsOfTransactions => ProcedureNature.SubstantiveTestOfTransactions,
+        AuditStepId.PerformAnalyticalProcedures => ProcedureNature.AnalyticalProcedure,
+        _ => ProcedureNature.TestOfDetailsOfBalances,
+    };
+
+    private void SavePlan()
+    {
+        int? size = null;
+        _sampleError = null;
+        if (_sample.Trim().Length > 0)
+        {
+            if (int.TryParse(_sample.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= 0) size = n;
+            else _sampleError = "Enter a whole number, or leave the field empty.";
+        }
+        _descError = string.IsNullOrWhiteSpace(_d.Description) ? "Describe the procedure." : null;
+        if (_sampleError is not null || _descError is not null || _open is null) return;
+        var d = _d;
+        bool ok;
+        if (_new)
+        {
+            var p = new PlannedProcedure
+            {
+                Step = d.Step, Area = d.Area, Test = AuditTest.Custom, Nature = NatureOf(d.Step), Method = d.Method, Timing = d.Timing, Extent = d.Extent,
+                SampleSize = size, Description = d.Description.Trim(), Assertions = d.Assertions.ToList(),
+            };
+            ok = Ctx.Act((a, e) => a.AddProcedure(e, p), "Procedure added to the program.");
+        }
+        else
+        {
+            var id = _open.Id;
+            ok = Ctx.Act((a, e) => a.UpdateProcedure(e, id, x =>
+            {
+                x.Timing = d.Timing; x.Extent = d.Extent; x.SampleSize = size; x.Description = d.Description.Trim(); x.Assertions = d.Assertions.ToList();
+                x.Area = d.Area; x.Method = d.Method;
+            }), "Procedure updated.");
+        }
+        if (ok) Close(); else _error = Ctx.Error;
+    }
+
+    private void Remove()
+    {
+        if (_open is null) return;
+        var id = _open.Id;
+        if (Ctx.Act((a, e) => a.RemoveProcedure(e, id), "Procedure removed from the program.")) Close(); else _error = Ctx.Error;
+    }
+
+    private void Perform()
+    {
+        _resultError = string.IsNullOrWhiteSpace(_result) ? "Summarise the result." : null;
+        if (_resultError is not null || _open is null) return;
+        var (id, text) = (_open.Id, _result.Trim());
+        if (Ctx.Act((a, e) => a.CompleteProcedure(e, id, text), "Procedure recorded as performed.")) Close(); else _error = Ctx.Error;
+    }
+
+    private void NotPerformed()
+    {
+        _npError = string.IsNullOrWhiteSpace(_npReason) ? "Give the reason." : null;
+        if (_npError is not null || _open is null) return;
+        var (id, reason, sig, client) = (_open.Id, _npReason.Trim(), _npSignificance, _npClient);
+        if (Ctx.Act((a, e) => a.MarkProcedureNotPerformed(e, id, reason, sig, client), "Recorded as not performed; a scope limitation was added.")) Close(); else _error = Ctx.Error;
+    }
+
+    private void Review()
+    {
+        if (_open is null) return;
+        var id = _open.Id;
+        if (Ctx.Act((a, e) => a.ReviewProcedure(e, id), "Procedure reviewed.")) Close(); else _error = Ctx.Error;
+    }
+
+    private void ReviewAll()
+    {
+        int n = 0;
+        if (Ctx.Act((a, e) => n = a.ReviewAllProcedures(e))) Toasts.Success($"{n} procedure(s) reviewed.");
+    }
+
+    [Inject] private ToastService Toasts { get; set; } = default!;
+}

@@ -1,0 +1,73 @@
+@* SVG line chart, one value axis, a marker with a hover tooltip on every point. No external assets. *@
+<figure class="chart @Class">
+    @if (!string.IsNullOrEmpty(Title))
+    {
+        <figcaption>@Title</figcaption>
+    }
+    @if (_series.Count > 1)
+    {
+        <ChartLegend Names="@_series.Select(s => s.Name).ToList()" />
+    }
+    @if (_series.Count == 0 || Categories.Count == 0)
+    {
+        <p class="muted">No data for this chart.</p>
+    }
+    else
+    {
+        <svg class="chart-svg" viewBox="0 0 @W @Height" role="img" aria-label="@(AriaLabel ?? Title ?? "Line chart")" preserveAspectRatio="xMidYMid meet">
+            @foreach (var tick in ChartMath.Ticks(_axis))
+            {
+                <line class="chart-grid @(tick == 0 ? "chart-zero" : "")" x1="@Left" x2="@(W - Right)" y1="@ChartMath.F(Y(tick))" y2="@ChartMath.F(Y(tick))" />
+                @ChartMath.Text(Left - 6, Y(tick) + 3.5, "end", ChartMath.AxisLabel(tick))
+            }
+            @for (int c = 0; c < Categories.Count; c += _labelEvery)
+            {
+                @ChartMath.Text(X(c), Height - 8, "middle", Categories[c])
+            }
+            @for (int s = 0; s < _series.Count; s++)
+            {
+                var values = _series[s].Values;
+                string points = string.Join(" ", Enumerable.Range(0, Math.Min(values.Count, Categories.Count)).Select(i => ChartMath.F(X(i)) + "," + ChartMath.F(Y(values[i]))));
+                <polyline class="chart-line" points="@points" stroke="@ChartMath.Color(s)" fill="none" />
+                @for (int i = 0; i < Math.Min(values.Count, Categories.Count); i++)
+                {
+                    <circle class="chart-point" cx="@ChartMath.F(X(i))" cy="@ChartMath.F(Y(values[i]))" r="@(_dense ? 2 : 3.5)" fill="@ChartMath.Color(s)" />
+                    <circle class="chart-hit" cx="@ChartMath.F(X(i))" cy="@ChartMath.F(Y(values[i]))" r="9">
+                        <title>@_series[s].Name, @Categories[i]: @Format(values[i])</title>
+                    </circle>
+                }
+            }
+        </svg>
+    }
+</figure>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<string> Categories { get; set; } = Array.Empty<string>();
+    [Parameter, EditorRequired] public IReadOnlyList<ChartSeriesModel> Series { get; set; } = Array.Empty<ChartSeriesModel>();
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public int Height { get; set; } = 260;
+    [Parameter] public Func<double, string>? ValueFormat { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private const int W = 640, Left = 54, Right = 14, Top = 10, Bottom = 26;
+    private IReadOnlyList<ChartSeriesModel> _series = Array.Empty<ChartSeriesModel>();
+    private (double Min, double Max, double Step) _axis;
+    private int _labelEvery = 1;
+    private bool _dense;
+
+    protected override void OnParametersSet()
+    {
+        _series = ChartMath.Fold(Series);
+        var all = _series.SelectMany(s => s.Values).DefaultIfEmpty(0).ToList();
+        _axis = ChartMath.Axis(all.Min(), all.Max());
+        int n = Math.Max(1, Categories.Count);
+        int maxLabels = Math.Max(1, (W - Left - Right) / 78);
+        _labelEvery = Math.Max(1, (int)Math.Ceiling(n / (double)maxLabels));
+        _dense = n > 40;
+    }
+
+    private double X(int i) => Categories.Count <= 1 ? (Left + W - Right) / 2.0 : Left + 8 + (W - Left - Right - 16) * i / (double)(Categories.Count - 1);
+    private double Y(double v) => Top + (Height - Top - Bottom) * (1 - (v - _axis.Min) / (_axis.Max - _axis.Min));
+    private string Format(double v) => ValueFormat?.Invoke(v) ?? ChartMath.ValueLabel(v);
+}

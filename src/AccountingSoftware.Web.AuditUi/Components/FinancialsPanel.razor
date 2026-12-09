@@ -1,0 +1,70 @@
+@* The figures under audit, read live from the book: totals and every account of the audited period against the
+   comparative period, grouped by audit area. *@
+@if (_error is not null) { <FormError Message="@_error" /> }
+else if (_rows is null) { <p class="muted">Loading the figures...</p> }
+else
+{
+    <div class="grid grid-4 au-section">
+        @foreach (var t in _totals)
+        {
+            <div class="tile"><div class="tile-label">@t.Label</div><div class="tile-value">@Ctx.M(t.Current)</div><div class="tile-note">comparative @Ctx.M(t.Prior)</div></div>
+        }
+    </div>
+    <DataTable TItem="Row" Items="_rows" PageSize="25" Caption="Accounts under audit" Key="r => r.Id" SearchText="@(r => r.Name + " " + L.Area(r.Area))" SearchPlaceholder="Filter accounts or areas..."
+               OnRowClick="@((Row r) => _account = r.Id)" EmptyText="The book has no balances in the audited or the comparative period.">
+        <Column TItem="Row" Title="Area" Value="r => L.Area(r.Area)" InitialSort="asc" />
+        <Column TItem="Row" Title="Account" Value="r => r.Name" />
+        <Column TItem="Row" Title="Type" Value="r => r.Type" />
+        <Column TItem="Row" Title="Audited period" Numeric SortBy="r => r.Current"><Template Context="r">@Ctx.M(r.Current)</Template></Column>
+        <Column TItem="Row" Title="Comparative" Numeric SortBy="r => r.Prior"><Template Context="r">@Ctx.M(r.Prior)</Template></Column>
+        <Column TItem="Row" Title="Change" Numeric SortBy="r => r.Current - r.Prior"><Template Context="r"><span class="@((r.Current - r.Prior).IsNegative ? "neg" : "")">@Ctx.M(r.Current - r.Prior)</span></Template></Column>
+        <Column TItem="Row" Title="%" Numeric SortBy="@(r => r.Prior.IsZero ? Rational.Zero : (r.Current - r.Prior) / r.Prior.Abs())">
+            <Template Context="r">@(r.Prior.IsZero ? "n/a" : L.Pct((r.Current - r.Prior) / r.Prior.Abs()))</Template></Column>
+    </DataTable>
+    <p class="muted small mt-2">Amounts in @Ctx.V.Currency with their natural sign (assets and expenses as debits, liabilities, equity and income as credits). Balance-sheet accounts as at the period end; income and expenses as the movement of the period without closing entries.</p>
+}
+
+<Modal Visible="@(_account is not null)" Title="Account" Size="lg" OnClose="() => _account = null">
+    <ChildContent>@if (_account is { } id) { <SourceView AccountId="id" /> }</ChildContent>
+    <Footer><button type="button" class="btn" @onclick="() => _account = null">Close</button></Footer>
+</Modal>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+
+    private sealed record Row(Guid Id, string Name, string Type, AccountArea Area, Rational Current, Rational Prior);
+    private sealed record Total(string Label, Rational Current, Rational Prior);
+
+    private List<Row>? _rows;
+    private List<Total> _totals = new();
+    private string? _error;
+    private Guid? _account;
+    private long _version = -1;
+    private Guid _for;
+
+    protected override void OnParametersSet()
+    {
+        if (_version == Ctx.V.Version && _for == Ctx.Id) return;
+        _version = Ctx.V.Version; _for = Ctx.Id;
+        try
+        {
+            (_rows, _totals) = Ctx.Query((a, e) =>
+            {
+                var cur = a.GetFinancials(e); var prior = a.GetPriorFinancials(e);
+                var rows = cur.Lines.Select(l => new Row(l.AccountId, l.FullName, l.Type.ToString(), l.Area, l.Amount, prior.Of(l.AccountId)))
+                    .Concat(prior.Lines.Where(p => cur.Lines.All(l => l.AccountId != p.AccountId)).Select(p => new Row(p.AccountId, p.FullName, p.Type.ToString(), p.Area, Rational.Zero, p.Amount)))
+                    .ToList();
+                var totals = new List<Total>
+                {
+                    new("Total assets", cur.TotalAssets, prior.TotalAssets), new("Total liabilities", cur.TotalLiabilities, prior.TotalLiabilities),
+                    new("Equity", cur.Equity, prior.Equity), new("Revenue", cur.TotalRevenue, prior.TotalRevenue),
+                    new("Expenses", cur.TotalExpenses, prior.TotalExpenses), new("Net income", cur.NetIncome, prior.NetIncome),
+                    new("Income before tax", cur.PreTaxIncome, prior.PreTaxIncome), new("Income tax expense", cur.IncomeTaxExpense, prior.IncomeTaxExpense),
+                };
+                return (rows, totals);
+            });
+            _error = null;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); _rows = null; }
+    }
+}

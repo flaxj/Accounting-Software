@@ -1,0 +1,245 @@
+@page "/ledger/commodities"
+@inherits BookComponentBase
+
+<PageTitle>Commodities</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Commodities" Subtitle="Currencies, securities and other units the book's accounts are kept in"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Commodities") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="OpenNew"><Icon Name="plus" /> New commodity</button>
+        <a class="btn" href="/ledger/prices"><Icon Name="line" /> Price database</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        <DataTable Items="Shown" PageSize="50" Caption="Commodities" SearchText="@(r => r.Unique + " " + r.FullName + " " + r.Cusip)"
+                   SearchPlaceholder="Filter by symbol or name" Key="r => r.Unique" EmptyText="No commodity matches.">
+            <Toolbar>
+                <label class="checkbox"><input type="checkbox" @bind="_usedOnly" /> Only commodities in use</label>
+                <label class="lg-inline">Namespace
+                    <select class="input" style="width:auto" @bind="_namespace" aria-label="Namespace">
+                        <option value="">All</option>
+                        @foreach (var ns in _namespaces)
+                        {
+                            <option value="@ns">@ns</option>
+                        }
+                    </select>
+                </label>
+                <span class="muted small">Default currency: @_defaultCurrency</span>
+            </Toolbar>
+            <ChildContent>
+                <Column TItem="Row" Title="Namespace" Value="r => r.Namespace" Width="9rem" />
+                <Column TItem="Row" Title="Symbol" Value="r => r.Mnemonic" Width="7rem" InitialSort="asc" />
+                <Column TItem="Row" Title="Name" Value="r => r.FullName" />
+                <Column TItem="Row" Title="Shown as" Value="r => r.Symbol" Width="6rem" />
+                <Column TItem="Row" Title="Fraction" Numeric SortBy="r => r.Fraction" Width="7rem">
+                    <Template Context="r"><span title="@($"{Money.Places(r.Fraction).ToString(CultureInfo.InvariantCulture)} decimal places")">1/@r.Fraction.ToString(CultureInfo.InvariantCulture)</span></Template>
+                </Column>
+                <Column TItem="Row" Title="ISIN / CUSIP" Value="r => r.Cusip" Width="9rem" />
+                <Column TItem="Row" Title="Quotes" SortBy="r => r.Quote" Width="10rem">
+                    <Template Context="r">@if (r.Quote) {<Badge Text="@(string.IsNullOrEmpty(r.QuoteSource) ? "On" : r.QuoteSource)" Kind="info" Title="Online quotes requested" />}</Template>
+                </Column>
+                <Column TItem="Row" Title="Accounts" Numeric Value="r => r.Accounts" Width="6rem" />
+                <Column TItem="Row" Title="Prices" Numeric SortBy="r => r.Prices" Width="6rem">
+                    <Template Context="r">
+                        @if (r.Prices > 0)
+                        {
+                            <a href="@($"/ledger/prices?commodity={Uri.EscapeDataString(r.Unique)}")">@r.Prices.ToString(CultureInfo.InvariantCulture)</a>
+                        }
+                        else
+                        {
+                            <span class="muted">0</span>
+                        }
+                    </Template>
+                </Column>
+                <Column TItem="Row" Title="Actions" Sortable="false" Width="9rem" Class="no-print">
+                    <Template Context="r">
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(r)" aria-label="@("Edit " + r.Unique)">Edit</button>
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit || r.IsDefault)" @onclick="() => _remove = r" aria-label="@("Remove " + r.Unique)" title="@(r.IsDefault ? "The default currency cannot be removed" : "Remove")"><Icon Name="trash" Size="12" /></button>
+                    </Template>
+                </Column>
+            </ChildContent>
+        </DataTable>
+        <p class="muted small">ISO 4217 currencies are built in. Securities, funds and other units are added here and then used as the commodity of an account. A commodity that is used by an account, a transaction or a price cannot be removed.</p>
+    </div>
+
+    <Modal Visible="_formOpen" Title="@(_isNew ? "New commodity" : "Edit commodity " + _f.Unique)" Size="lg" OnClose="() => _formOpen = false" CloseOnBackdrop="false">
+        <ChildContent>
+            <div class="form lg-wide">
+                <FormError Message="@_formError" />
+                <EnterArea Class="form-grid" OnEnter="Save">
+                    <FormField Label="Namespace / exchange" For="cm-ns" Required Error="@_nsError" Hint="For example NASDAQ, NYSE, FUND. Currencies use CURRENCY.">
+                        <input id="cm-ns" class="input" list="cm-ns-list" @bind="_f.Namespace" maxlength="40" disabled="@(!_isNew)" autocomplete="off" />
+                    </FormField>
+                    <FormField Label="Symbol / abbreviation" For="cm-mn" Required Error="@_mnError">
+                        <input id="cm-mn" class="input" @bind="_f.Mnemonic" maxlength="40" disabled="@(!_isNew)" autocomplete="off" />
+                    </FormField>
+                    <FormField Label="Full name" For="cm-name"><input id="cm-name" class="input" @bind="_f.FullName" maxlength="120" autocomplete="off" /></FormField>
+                    <FormField Label="Fraction traded" For="cm-frac" Required Error="@_fracError" Hint="Smallest unit: 100 = 0.01, 10000 = 0.0001, 1 = whole units.">
+                        <select id="cm-frac" class="input" @bind="_f.Fraction">
+                            @foreach (int fr in Fractions)
+                            {
+                                <option value="@fr">1/@fr.ToString(CultureInfo.InvariantCulture)</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="ISIN, CUSIP or other code" For="cm-cusip"><input id="cm-cusip" class="input" @bind="_f.Cusip" maxlength="40" autocomplete="off" /></FormField>
+                    <FormField Label="Display symbol" For="cm-sym" Hint="Shown instead of the abbreviation, e.g. $ (optional)."><input id="cm-sym" class="input" @bind="_f.UserSymbol" maxlength="10" autocomplete="off" /></FormField>
+                    <FormField Label="Quote source" For="cm-src" Hint="Name of the source that supplies online quotes (optional)."><input id="cm-src" class="input" @bind="_f.QuoteSource" maxlength="60" autocomplete="off" /></FormField>
+                    <FormField Label="Quote time zone" For="cm-tz" Hint="Time zone of the quotes, e.g. America/New_York (optional)."><input id="cm-tz" class="input" @bind="_f.QuoteTimeZone" maxlength="60" autocomplete="off" /></FormField>
+                </EnterArea>
+                <label class="checkbox"><input type="checkbox" @bind="_f.Quote" /> Get online quotes for this commodity</label>
+                <datalist id="cm-ns-list">
+                    @foreach (var ns in _namespaces)
+                    {
+                        <option value="@ns"></option>
+                    }
+                </datalist>
+            </div>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _formOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="Save">@(_isNew ? "Create commodity" : "Save")</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="_remove is not null" Title="Remove commodity?" Message="@($"Remove {_remove?.Unique} from the book? This is only possible while nothing uses it.")"
+                   Danger ConfirmText="Remove" OnConfirm="Remove" OnCancel="() => _remove = null" />
+</RequireBook>
+
+@code {
+    private sealed record Row(string Unique, string Namespace, string Mnemonic, string FullName, string Symbol, int Fraction, string Cusip,
+        bool Quote, string QuoteSource, int Accounts, int Prices, bool IsDefault, bool Used);
+
+    private sealed class Form
+    {
+        public string Unique { get; set; } = "";
+        public string Namespace { get; set; } = "";
+        public string Mnemonic { get; set; } = "";
+        public string FullName { get; set; } = "";
+        public int Fraction { get; set; } = 10000;
+        public string Cusip { get; set; } = "";
+        public string UserSymbol { get; set; } = "";
+        public string QuoteSource { get; set; } = "";
+        public string QuoteTimeZone { get; set; } = "";
+        public bool Quote { get; set; }
+    }
+
+    private static readonly int[] StandardFractions = { 1, 10, 100, 1000, 10000, 100000, 1000000, 100000000 };
+
+    private IReadOnlyList<Row> _rows = Array.Empty<Row>();
+    private IReadOnlyList<string> _namespaces = Array.Empty<string>();
+    private string _defaultCurrency = "";
+    private bool _usedOnly = true;
+    private string _namespace = "";
+    private bool _formOpen, _isNew;
+    private Form _f = new();
+    private string? _formError, _nsError, _mnError, _fracError;
+    private Row? _remove;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+    private IReadOnlyList<Row> Shown => _rows.Where(r => (!_usedOnly || r.Used) && (_namespace.Length == 0 || r.Namespace == _namespace)).ToList();
+    private IEnumerable<int> Fractions => StandardFractions.Contains(_f.Fraction) ? StandardFractions : StandardFractions.Append(_f.Fraction).OrderBy(x => x);
+
+    protected override void OnBookChanged()
+    {
+        (_rows, _namespaces, _defaultCurrency) = ReadOr<(IReadOnlyList<Row>, IReadOnlyList<string>, string)>((Array.Empty<Row>(), Array.Empty<string>(), ""), book =>
+        {
+            var accounts = book.Accounts.Where(a => a.Commodity is not null).GroupBy(a => a.Commodity!.UniqueName).ToDictionary(g => g.Key, g => g.Count());
+            var prices = new Dictionary<string, int>();
+            foreach (var p in book.Prices.All)
+            {
+                prices[p.Commodity.UniqueName] = prices.GetValueOrDefault(p.Commodity.UniqueName) + 1;
+                if (!prices.ContainsKey(p.Currency.UniqueName)) prices[p.Currency.UniqueName] = 0;
+            }
+            var def = book.DefaultCurrency;
+            var rows = book.Commodities.All.Where(c => c.Namespace != Commodity.TemplateNamespace).Select(c =>
+            {
+                int ac = accounts.GetValueOrDefault(c.UniqueName);
+                bool priced = prices.ContainsKey(c.UniqueName);
+                return new Row(c.UniqueName, c.Namespace, c.Mnemonic, c.FullName, c.Symbol, c.Fraction, c.Cusip, c.QuoteFlag, c.QuoteSource ?? "",
+                    ac, prices.GetValueOrDefault(c.UniqueName), c.Equiv(def), ac > 0 || priced || c.Equiv(def) || c.UsageCount > 0 || !c.IsCurrency);
+            }).ToList();
+            return (rows, book.Commodities.Namespaces.Where(n => n != Commodity.TemplateNamespace).ToList(), def.UniqueName);
+        });
+    }
+
+    private void OpenNew()
+    {
+        _formError = _nsError = _mnError = _fracError = null;
+        _f = new Form { Namespace = _namespace.Length > 0 && _namespace != Commodity.CurrencyNamespace ? _namespace : "" };
+        _isNew = true; _formOpen = true;
+    }
+
+    private void OpenEdit(Row r)
+    {
+        _formError = _nsError = _mnError = _fracError = null;
+        var form = ReadOr<Form?>(null, book => book.Commodities.LookupUnique(r.Unique) is { } c
+            ? new Form
+            {
+                Unique = c.UniqueName, Namespace = c.Namespace, Mnemonic = c.Mnemonic, FullName = c.FullName, Fraction = c.Fraction, Cusip = c.Cusip,
+                UserSymbol = c.UserSymbol ?? "", QuoteSource = c.QuoteSource ?? "", QuoteTimeZone = c.QuoteTimeZone, Quote = c.QuoteFlag,
+            }
+            : null);
+        if (form is null) { Toasts.Warning("The commodity no longer exists."); return; }
+        _f = form; _isNew = false; _formOpen = true;
+    }
+
+    private void Save()
+    {
+        var f = _f;
+        _nsError = string.IsNullOrWhiteSpace(f.Namespace) ? "Enter the namespace (exchange)." : null;
+        _mnError = string.IsNullOrWhiteSpace(f.Mnemonic) ? "Enter the symbol." : null;
+        _fracError = f.Fraction is < 1 or > Commodity.MaxFraction ? "Choose a fraction." : null;
+        if (_nsError is not null || _mnError is not null || _fracError is not null) return;
+        bool isNew = _isNew;
+        _formError = Errors.Try(() => User.Execute(book =>
+        {
+            Commodity c;
+            if (isNew)
+            {
+                if (book.Commodities.Lookup(f.Namespace.Trim(), f.Mnemonic.Trim()) is not null)
+                    throw new AccountingException(ErrorCode.Duplicate, $"The commodity {f.Namespace.Trim()}::{f.Mnemonic.Trim()} already exists.");
+                c = book.Commodities.Add(f.Namespace.Trim(), f.Mnemonic.Trim(), f.FullName.Trim(), f.Fraction);
+            }
+            else
+            {
+                c = book.Commodities.LookupUnique(f.Unique) ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.");
+                if (c.FullName != f.FullName.Trim()) c.FullName = f.FullName.Trim();
+                if (c.Fraction != f.Fraction)
+                {
+                    if (book.Accounts.Any(a => ReferenceEquals(a.Commodity, c) && a.HasSplits) || book.Transactions.Any(t => ReferenceEquals(t.Currency, c)))
+                        throw new AccountingException(ErrorCode.InvalidState, $"The fraction of {c.UniqueName} cannot be changed: transactions already use it.");
+                    c.Fraction = f.Fraction;
+                }
+            }
+            if (c.Cusip != f.Cusip.Trim()) c.Cusip = f.Cusip.Trim();
+            string? symbol = f.UserSymbol.Trim().Length > 0 ? f.UserSymbol.Trim() : null;
+            if (c.UserSymbol != symbol) c.UserSymbol = symbol;
+            string? source = f.QuoteSource.Trim().Length > 0 ? f.QuoteSource.Trim() : null;
+            if (c.QuoteSource != source) c.QuoteSource = source;
+            if (c.QuoteTimeZone != f.QuoteTimeZone.Trim()) c.QuoteTimeZone = f.QuoteTimeZone.Trim();
+            if (c.QuoteFlag != f.Quote) book.Commodities.UserSetQuoteFlag(c, f.Quote);
+            book.MarkDirty();
+        }));
+        if (_formError is not null) return;
+        _formOpen = false;
+        Toasts.Success(isNew ? "Commodity created." : "Commodity saved.");
+    }
+
+    private void Remove()
+    {
+        if (_remove is not { } r) return;
+        _remove = null;
+        Try(book =>
+        {
+            var c = book.Commodities.LookupUnique(r.Unique) ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.");
+            if (c.Equiv(book.DefaultCurrency)) throw new AccountingException(ErrorCode.InvalidState, "The default currency cannot be removed.");
+            if (book.Prices.All.Any(p => ReferenceEquals(p.Commodity, c) || ReferenceEquals(p.Currency, c)))
+                throw new AccountingException(ErrorCode.InvalidState, $"{c.UniqueName} has prices in the price database; remove them first.");
+            book.Commodities.Remove(c);
+        }, $"{r.Unique} removed.");
+    }
+}

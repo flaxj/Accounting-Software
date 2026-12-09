@@ -1,0 +1,134 @@
+@inherits StepBase
+@* Phase II, step 8: perform substantive tests of transactions. *@
+
+<section class="card au-section">
+    <div class="card-header"><strong>Approved price list</strong>
+        <Badge Kind="@(E.PriceList.Count == 0 ? "warning" : "success")" Text="@(E.PriceList.Count == 0 ? "Not loaded" : $"{E.PriceList.Count} item(s)")" />
+        <span class="muted small">Used by the pricing-accuracy test: unit prices on sales invoices are compared with it.</span></div>
+    @if (E.PriceList.Count > 0)
+    {
+        <div class="table-wrap">
+            <table class="table table-dense">
+                <caption class="sr-only">Approved price list</caption>
+                <thead><tr><th scope="col">Item</th><th scope="col" class="num">Unit price</th><th scope="col">Valid from</th><th scope="col">Valid to</th></tr></thead>
+                <tbody>
+                    @foreach (var p in E.PriceList.Take(_allPrices ? int.MaxValue : 8))
+                    {
+                        <tr><td>@p.Item</td><td class="num money">@Ctx.M(p.UnitPrice)</td><td>@Money.Date(p.ValidFrom)</td><td>@Money.Date(p.ValidTo)</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (E.PriceList.Count > 8 && !_allPrices) { <button type="button" class="link" @onclick="() => _allPrices = true">Show all @E.PriceList.Count</button> }
+    }
+    @if (Editable)                                                        @* not while the step is blocked *@
+    {
+        <details class="mt-2" open="@(E.PriceList.Count == 0)">
+            <summary>Load or replace the price list</summary>
+            <form class="form" @onsubmit="LoadPrices" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_priceError" />
+                <FormField Label="Price list" For="s8-prices" Hint="One item per line: item name; unit price; valid from (optional, yyyy-mm-dd); valid to (optional). The item name is matched against invoice line descriptions.">
+                    <textarea id="s8-prices" class="input mono" rows="5" @bind="_prices" placeholder="Consulting hour; 120.00"></textarea>
+                </FormField>
+                <div class="form-actions">
+                    <button type="submit" class="btn">Load price list</button>
+                    @if (_demoPrices.Count > 0)
+                    {
+                        <button type="button" class="btn" @onclick="UseDemoPrices">Fill in the demo company's approved price list</button>
+                    }
+                    <FileUpload Accept=".csv,.txt" Label="Read from a file..." OnUpload="ReadPriceFile" Id="s8-price-file" />
+                </div>
+            </form>
+        </details>
+    }
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Substantive tests of transactions</strong>
+        <span class="muted small">Cutoff window @E.Settings.CutoffDays day(s); vouching from @(E.Settings.VouchingMinimumAmount is { } v ? Ctx.M(v) : "the clearly-trivial threshold"). <a href="@Ctx.Href("settings")">Change parameters</a></span></div>
+    <TestRunner Step="Step" Tests="Tests" RunAll="@((a, e, o) => a.RunSubstantiveTestsOfTransactions(e, o))" RunAllLabel="Run all nine substantive tests of transactions" />
+</section>
+
+@if (E.InterimDate is { } interim)
+{
+    <section class="card au-section">
+        <div class="card-header"><strong>Hard close: interim balances as at @Money.Date(interim)</strong>
+            <Badge Kind="@(E.InterimBalances.Count == 0 ? "warning" : "success")" Text="@(E.InterimBalances.Count == 0 ? "Not captured" : $"{E.InterimBalances.Count} balance(s) captured")" /></div>
+        <p class="muted small">Capture the balances once the interim work is done. The roll-forward of Phase III starts from them, so an entry dated on or before the interim date that changes later shows up as a difference.
+            If you do not capture them, they are captured when this step is completed.</p>
+        <FormError Message="@_interimError" />
+        @if (E.InterimBalances.Count > 0) { <p>Captured by @Ctx.UserLabel(E.InterimBalances[0].CapturedBy), @Money.DateTime(E.InterimBalances[0].CapturedAt).</p> }
+        @if (Editable)
+        {
+            <button type="button" class="btn" @onclick="@(() => _interimError = Do((a, e) => a.CaptureInterimBalances(e), "Interim balances captured."))">@(E.InterimBalances.Count == 0 ? "Capture interim balances" : "Capture again")</button>
+        }
+    </section>
+}
+
+@code {
+    protected override AuditStepId Step => AuditStepId.PerformSubstantiveTestsOfTransactions;
+
+    private static readonly TestRunner.TestDef[] Tests =
+    {
+        new(AuditTest.PostingChecking, true, (a, e, o) => a.RunPostingCheck(e, o)),
+        new(AuditTest.CastingChecking, false, (a, e, _) => a.RunCastingCheck(e)),
+        new(AuditTest.Recomputation, true, (a, e, o) => a.RunRecomputation(e, o)),
+        new(AuditTest.PricingAccuracy, true, (a, e, o) => a.RunPricingAccuracyTest(e, o)),
+        new(AuditTest.Cutoff, false, (a, e, _) => a.RunCutoffTest(e)),
+        new(AuditTest.DuplicateDetection, false, (a, e, _) => a.RunDuplicateDetection(e)),
+        new(AuditTest.SequenceCompleteness, false, (a, e, _) => a.RunSequenceCompletenessTest(e)),
+        new(AuditTest.Vouching, true, (a, e, o) => a.RunVouching(e, o)),
+        new(AuditTest.Tracing, true, (a, e, o) => a.RunTracing(e, o)),
+    };
+
+    private string _prices = "";
+    private string? _priceError, _interimError;
+    private bool _allPrices, _loaded;
+    private List<ApprovedPrice> _demoPrices = new();
+
+    protected override void OnParametersSet()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        try
+        {
+            _demoPrices = Ctx.Query((a, _) => DemoData.IsDemo(a.Book)
+                ? (a.Book.Slots.Get<List<DemoData.DemoPrice>>(DemoData.PriceListSlot) ?? DemoData.PriceList.ToList())
+                    .Select(p => new ApprovedPrice { Item = p.Item, UnitPrice = p.UnitPrice }).ToList()
+                : new List<ApprovedPrice>());
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex) || ex is System.Text.Json.JsonException) { _demoPrices = new(); }
+        if (E.PriceList.Count > 0) _prices = Format(E.PriceList);
+    }
+
+    private static string Format(IEnumerable<ApprovedPrice> prices) =>
+        string.Join("\n", prices.Select(p => $"{p.Item}; {Parse.Raw(p.UnitPrice)}" + (p.ValidFrom is not null || p.ValidTo is not null ? $"; {Money.Date(p.ValidFrom)}; {Money.Date(p.ValidTo)}" : "")));
+
+    private void UseDemoPrices() => _prices = Format(_demoPrices);
+
+    private void ReadPriceFile(UploadedFile file) => _prices = file.Text.Replace("\r", "", StringComparison.Ordinal).Trim();
+
+    private void LoadPrices()
+    {
+        var list = new List<ApprovedPrice>();
+        int n = 0;
+        foreach (string raw in _prices.Split('\n'))
+        {
+            n++;
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split(line.Contains(';') ? ';' : ',').Select(x => x.Trim()).ToArray();
+            if (parts.Length < 2 || parts[0].Length == 0 || !Parse.TryRational(parts[1], out var price) || price.IsNegative)
+            {
+                if (n == 1 && list.Count == 0 && parts.Length >= 2 && !Parse.TryRational(parts[1], out _)) continue;   // a header line
+                _priceError = $"Line {n} is not 'item; unit price': {line}"; return;
+            }
+            DateOnly? from = null, to = null;
+            if (parts.Length > 2 && parts[2].Length > 0) { if (Money.TryParseDate(parts[2], out var d)) from = d; else { _priceError = $"Line {n}: '{parts[2]}' is not a date (yyyy-mm-dd)."; return; } }
+            if (parts.Length > 3 && parts[3].Length > 0) { if (Money.TryParseDate(parts[3], out var d)) to = d; else { _priceError = $"Line {n}: '{parts[3]}' is not a date (yyyy-mm-dd)."; return; } }
+            list.Add(new ApprovedPrice { Item = parts[0], UnitPrice = price, ValidFrom = from, ValidTo = to });
+        }
+        if (list.Count == 0) { _priceError = "Enter at least one item with its unit price."; return; }
+        _priceError = Do((a, e) => a.LoadPriceList(e, list), $"Price list loaded: {list.Count} item(s). Run the pricing-accuracy test again to apply it.");
+    }
+}

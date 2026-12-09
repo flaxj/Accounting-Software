@@ -1,0 +1,23 @@
+@* A figure tile: label, value (an amount in a commodity, or plain text) and an optional note. *@
+<div class="tile">
+    <p class="tile-label">@Label</p>
+    <p class="tile-value @(Negative ? "neg" : "")" title="@Display">@Display</p>
+    @if (!string.IsNullOrEmpty(Note) || ChildContent is not null)
+    {
+        <p class="tile-note">@Note@ChildContent</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    /// <summary>An exact amount, formatted with the commodity's fraction.</summary>
+    [Parameter] public Rational? Amount { get; set; }
+    [Parameter] public Commodity? Commodity { get; set; }
+    /// <summary>Plain text value (used when Amount is not given).</summary>
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public string? Note { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private string Display => Amount is { } a ? Money.Format(a, Commodity, showCommodity: Commodity is not null) : Text ?? "";
+    private bool Negative => Amount is { IsNegative: true };
+}

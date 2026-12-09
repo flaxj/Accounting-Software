@@ -1,0 +1,73 @@
+@* Select box of commodities bound to the unique name ("CURRENCY::USD", "NASDAQ::ACME"). Commodities used by the
+   book come first; Kind limits the list to currencies or securities. *@
+@inherits BookComponentBase
+
+<select id="@Id" class="input input-select @Class" disabled="@Disabled" aria-label="@AriaLabel" @onchange="OnChange">
+    @if (AllowEmpty)
+    {
+        <option value="" selected="@(string.IsNullOrEmpty(Value))">@EmptyText</option>
+    }
+    @if (_used.Count > 0)
+    {
+        <optgroup label="Used in this book">
+            @foreach (var c in _used)
+            {
+                <option value="@c.UniqueName" selected="@(c.UniqueName == Value)">@c.Label</option>
+            }
+        </optgroup>
+    }
+    @if (_others.Count > 0)
+    {
+        <optgroup label="@(Kind == CommodityKind.Securities ? "Other securities" : "All currencies")">
+            @foreach (var c in _others)
+            {
+                <option value="@c.UniqueName" selected="@(c.UniqueName == Value)">@c.Label</option>
+            }
+        </optgroup>
+    }
+</select>
+
+@code {
+    private sealed record Option(string UniqueName, string Label);
+
+    /// <summary>Unique name of the selected commodity (NAMESPACE::MNEMONIC), or null.</summary>
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+    [Parameter] public CommodityKind Kind { get; set; } = CommodityKind.Currencies;
+    [Parameter] public bool AllowEmpty { get; set; }
+    [Parameter] public string EmptyText { get; set; } = "(book default)";
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private List<Option> _used = new(), _others = new();
+
+    protected override void OnBookChanged() => Load();
+    protected override void OnParametersSet() => Load();
+
+    private void Load()
+    {
+        (_used, _others) = ReadOr((new List<Option>(), new List<Option>()), book =>
+        {
+            bool Wanted(Commodity c) => c.Namespace != Commodity.TemplateNamespace && Kind switch
+            {
+                CommodityKind.Currencies => c.IsCurrency,
+                CommodityKind.Securities => !c.IsCurrency,
+                _ => true,
+            };
+            var inUse = new HashSet<string> { book.DefaultCurrency.UniqueName };
+            foreach (var a in book.Accounts) if (a.Commodity is { } c) inUse.Add(c.UniqueName);
+            var all = book.Commodities.All.Where(Wanted).ToList();
+            Option Make(Commodity c) => new(c.UniqueName, string.IsNullOrEmpty(c.FullName) ? c.Mnemonic : $"{c.Mnemonic} - {c.FullName}");
+            return (all.Where(c => inUse.Contains(c.UniqueName)).OrderBy(c => c.Mnemonic, StringComparer.Ordinal).Select(Make).ToList(),
+                    all.Where(c => !inUse.Contains(c.UniqueName)).OrderBy(c => c.Mnemonic, StringComparer.Ordinal).Select(Make).ToList());
+        });
+    }
+
+    private Task OnChange(ChangeEventArgs e)
+    {
+        string text = e.Value?.ToString() ?? "";
+        return ValueChanged.InvokeAsync(text.Length == 0 ? null : text);
+    }
+}

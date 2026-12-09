@@ -1,0 +1,56 @@
+@page "/insights/reports/budget"
+@page "/insights/reports/budget/{Id}"
+@inherits BookComponentBase
+
+<PageTitle>Budget reports</PageTitle>
+<PageHeader Title="Budget reports" Subtitle="@Current.Description"
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Budget reports") })">
+    <ReportSwitch Items="Items" Active="@Current.Id" AriaLabel="Budget reports" />
+</PageHeader>
+
+<RequireBook>
+    @if (_budgets == 0)
+    {
+        <div class="alert alert-info" role="status"><Icon Name="info" /><span>This book has no budget yet. Budget reports need a budget; <a href="/insights/budgets">create one under Budgets</a> first.</span></div>
+    }
+    <ReportWorkspace @key="Current.Id" ReportId="@Current.Id" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is BudgetFlowData flow)
+            {
+                <div class="grid grid-2">
+                    <StatTile Label="Remaining to budget" Amount="flow.RemainingBudgeted" Commodity="flow.Currency" Note="Budgeted income less budgeted expenses and transfers." />
+                    <StatTile Label="Remaining actual" Amount="flow.RemainingActual" Commodity="flow.Currency" Note="Actual income less actual expenses and transfers." />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private sealed record Entry(string Id, string Label, string Description);
+
+    private static readonly Entry[] Entries =
+    {
+        new("budget-report", "Budget vs actual", "Budgeted and actual amounts per account and period, with differences."),
+        new("budget-income-statement", "Budget income statement", "Income statement with budgeted figures beside the actual ones."),
+        new("budget-balance-sheet", "Budget balance sheet", "Balance sheet projected with the budget."),
+        new("budget-flow", "Budget flow", "Income, expenses and transfers of one budget period."),
+        new("budget-barchart", "Budget chart", "Budget against actual for one account over the budget periods."),
+    };
+
+    private static readonly ReportSwitch.Item[] Items = Entries.Select(e => new ReportSwitch.Item(e.Id, e.Label, Ui.Reports + "/budget/" + e.Id)).ToArray();
+
+    private static readonly string[] Keys =
+    {
+        "budget", "account", "rangeStart", "rangeEnd", "period", "periodManual", "usePeriodRange", "accumulate", "runningSum", "chartKind",
+        "showBudget", "showActual", "showDifference", "showTotal", "depth", "currency",
+    };
+
+    [Parameter] public string? Id { get; set; }
+
+    private int _budgets;
+
+    private Entry Current => Entries.FirstOrDefault(e => e.Id == Id) ?? Entries[0];
+
+    protected override void OnBookChanged() => _budgets = ReadOr(0, book => new BudgetService(book).All.Count);
+}

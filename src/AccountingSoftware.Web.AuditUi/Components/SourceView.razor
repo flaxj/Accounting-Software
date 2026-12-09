@@ -1,0 +1,102 @@
+@* Drill-down from a finding, sample item or evidence link to the underlying transaction, business document and
+   account, read from the book. Links into the ledger and business pages are shown when those pages exist. *@
+@if (_info is null || !_info.Any)
+{
+    <p class="muted small">No ledger record is linked.</p>
+}
+else
+{
+    @if (_info.Document is { } d)
+    {
+        <div class="au-section">
+            <h3 class="au-h3">@d.Type @d.Number</h3>
+            <dl class="au-kv">
+                <dt>Party</dt><dd>@d.Party</dd>
+                <dt>Document date</dt><dd>@Money.Date(d.Opened)</dd>
+                <dt>Posted</dt><dd>@(d.Posted is null ? "not posted" : Money.Date(d.Posted))</dd>
+                <dt>Total</dt><dd class="money">@Ctx.M(d.Total)</dd>
+                @if (d.Notes.Length > 0) { <dt>Notes</dt><dd>@d.Notes</dd> }
+            </dl>
+            @if (d.Lines.Count > 0)
+            {
+                <div class="table-wrap mt-2">
+                    <table class="table table-dense">
+                        <caption class="sr-only">Lines of @d.Type @d.Number</caption>
+                        <thead><tr><th scope="col">Line</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Unit price</th></tr></thead>
+                        <tbody>
+                            @foreach (var line in d.Lines.Take(40))
+                            {
+                                <tr><td>@line.Description</td><td class="num">@Parse.Short(line.Quantity)</td><td class="num">@Ctx.M(line.Price)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            @if (LedgerLinks.Document(d.Id) is { } href) { <p class="mt-2"><a href="@href">Open the document in Business</a></p> }
+        </div>
+    }
+    @if (_info.Party is { } party) { <p><span class="muted">Party:</span> @party</p> }
+    @if (_info.Transaction is { } t)
+    {
+        <div class="au-section">
+            <h3 class="au-h3">Transaction @Money.Date(t.Date) @(t.Num.Length > 0 ? "#" + t.Num : "") @if (t.Voided) { <Badge Kind="danger" Text="Voided" /> }</h3>
+            <dl class="au-kv">
+                <dt>Description</dt><dd>@t.Description</dd>
+                <dt>Entered by</dt><dd>@t.EnteredBy, @Money.DateTime(t.EnteredAt)</dd>
+                <dt>Approved by</dt><dd>@(t.ApprovedBy is null ? "not approved" : $"{t.ApprovedBy}, {L.Time(t.ApprovedAt)}")</dd>
+                <dt>Supporting documents</dt><dd>@(t.Documents.Count == 0 ? "none recorded" : string.Join(", ", t.Documents))</dd>
+                @if (!string.IsNullOrEmpty(t.Notes)) { <dt>Notes</dt><dd>@t.Notes</dd> }
+            </dl>
+            <div class="table-wrap mt-2">
+                <table class="table table-dense">
+                    <caption class="sr-only">Splits of the transaction</caption>
+                    <thead><tr><th scope="col">Account</th><th scope="col">Memo</th><th scope="col">Reconciled</th><th scope="col" class="num">Debit</th><th scope="col" class="num">Credit</th></tr></thead>
+                    <tbody>
+                        @foreach (var s in t.Splits)
+                        {
+                            <tr class="@(s.Highlight ? "au-hl" : "")">
+                                <td>
+                                    @if (s.AccountId is { } aid && LedgerLinks.Account(aid) is { } ahref) { <a href="@ahref">@s.Account</a> } else { @s.Account }
+                                </td>
+                                <td>@s.Memo</td>
+                                <td>@L.Words(s.Reconciled)</td>
+                                <td class="num">@(s.Value.IsPositive ? Money.Number(s.Value, t.Places) : "")</td>
+                                <td class="num">@(s.Value.IsNegative ? Money.Number(s.Value.Abs(), t.Places) : "")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (LedgerLinks.Transaction(t.Id) is { } href) { <p class="mt-2"><a href="@href">Open the transaction in the ledger</a></p> }
+        </div>
+    }
+    @if (_info.Account is { } a)
+    {
+        <p>
+            <span class="muted">Account:</span>
+            @if (LedgerLinks.Account(a.Id) is { } href) { <a href="@href">@a.Name</a> } else { @a.Name }
+            @if (a.Code.Length > 0) { <span class="muted"> (@a.Code)</span> }
+            <span class="muted">, @L.Words(a.Type), balance </span><span class="money">@Money.Number(a.Balance, a.Places)</span>
+        </p>
+    }
+}
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter] public Guid? TransactionId { get; set; }
+    [Parameter] public Guid? SplitId { get; set; }
+    [Parameter] public Guid? AccountId { get; set; }
+    [Parameter] public Guid? EntityId { get; set; }
+
+    private SourceInfo? _info;
+    private (Guid?, Guid?, Guid?, Guid?, long) _key;
+
+    protected override void OnParametersSet()
+    {
+        var key = (TransactionId, SplitId, AccountId, EntityId, Ctx.V.Version);
+        if (_info is not null && key == _key) return;
+        _key = key;
+        try { _info = Ctx.Query((a, _) => SourceInfo.Load(a.Book, TransactionId, SplitId, AccountId, EntityId)); }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _info = new SourceInfo(); }
+    }
+}

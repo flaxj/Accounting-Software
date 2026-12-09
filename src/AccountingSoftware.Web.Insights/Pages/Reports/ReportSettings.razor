@@ -1,0 +1,85 @@
+@page "/insights/reports/settings"
+@inherits BookComponentBase
+
+<PageTitle>Report settings</PageTitle>
+<PageHeader Title="Report settings" Subtitle="Header details printed on every report and the start of the accounting period."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Settings") })" />
+
+<RequireBook>
+    <form class="form card" style="max-width: 46rem" @onsubmit="Save" @onsubmit:preventDefault novalidate>
+        <FormError Message="@Error" />
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only." : "Your role cannot change report settings.")</span></div>
+        }
+        <div class="form-grid">
+            <FormField Label="Company" For="rs-company" Hint="Set under Book > Company information.">
+                <input id="rs-company" class="input" value="@_company" disabled />
+            </FormField>
+            <FormField Label="Prepared by" For="rs-preparer">
+                <input id="rs-preparer" class="input" @bind="_preparer" maxlength="120" disabled="@(!CanEdit)" />
+            </FormField>
+            <FormField Label="Prepared for" For="rs-for">
+                <input id="rs-for" class="input" @bind="_preparedFor" maxlength="120" disabled="@(!CanEdit)" />
+            </FormField>
+            <FormField Label="Accounting period starts in" For="rs-month" Hint="Used by the 'accounting period' relative dates.">
+                <select id="rs-month" class="input input-select" @bind="_month" disabled="@(!CanEdit)">
+                    @for (int m = 1; m <= 12; m++)
+                    {
+                        <option value="@m">@CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(m)</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="On day" For="rs-day" Error="@_dayError">
+                <input id="rs-day" class="input" type="number" min="1" max="31" step="1" @bind="_day" disabled="@(!CanEdit)" />
+            </FormField>
+        </div>
+        <FormField Label="Comments" For="rs-comments" Hint="Printed with every report.">
+            <textarea id="rs-comments" class="input" rows="3" @bind="_comments" maxlength="1000" disabled="@(!CanEdit)"></textarea>
+        </FormField>
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary" disabled="@(!CanEdit)">Save settings</button>
+        </div>
+    </form>
+</RequireBook>
+
+@code {
+    private string _company = "", _preparer = "", _preparedFor = "", _comments = "";
+    private int _month = 1, _day = 1;
+    private string? _dayError;
+    private bool _loaded;
+    private readonly BookIdentity _loadedFrom = new();      // the book the form was filled from
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    protected override void OnBookChanged()
+    {
+        // do not overwrite what the user is typing, unless another book was opened meanwhile (Open switches books
+        // in one step and raises Changed once, with IsOpen true)
+        if (_loaded && Host.IsOpen && _loadedFrom.IsCurrent(Host)) return;
+        _loaded = Host.IsOpen;
+        if (!Host.IsOpen) return;
+        _loadedFrom.Remember(Host);
+        _dayError = null;
+        (_company, _preparer, _preparedFor, _comments, _month, _day) = Read(book =>
+        {
+            var s = AccountingSoftware.Reports.ReportSettings.For(book);
+            return (s.CompanyName, s.Preparer, s.PreparedFor, s.Comments, s.PeriodStartMonth, s.PeriodStartDay);
+        });
+    }
+
+    private void Save()
+    {
+        _dayError = _day < 1 || _day > DateTime.DaysInMonth(2001, Math.Clamp(_month, 1, 12)) ? "Enter a day that exists in that month." : null;
+        if (_dayError is not null) return;
+        Try(book =>
+        {
+            var s = AccountingSoftware.Reports.ReportSettings.For(book);
+            s.Preparer = _preparer.Trim();
+            s.PreparedFor = _preparedFor.Trim();
+            s.Comments = _comments.Trim();
+            s.PeriodStartMonth = _month;
+            s.PeriodStartDay = _day;
+        }, "Report settings saved.");
+    }
+}

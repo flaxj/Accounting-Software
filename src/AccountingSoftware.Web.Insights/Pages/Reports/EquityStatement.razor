@@ -1,0 +1,26 @@
+@page "/insights/reports/equity-statement"
+
+<PageTitle>Equity statement</PageTitle>
+<PageHeader Title="Equity statement" Subtitle="How capital changed over a period: income, investments, withdrawals and unrealized gains."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Equity statement") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="equity-statement" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is EquityStatementData d)
+            {
+                <div class="grid grid-4">
+                    <StatTile Label="Capital at start" Amount="d.StartCapital" Commodity="d.Currency" Note="@Money.Date(d.From)" />
+                    <StatTile Label="Net income" Amount="d.NetIncome" Commodity="d.Currency" />
+                    <StatTile Label="Investments less withdrawals" Amount="@(d.Investments - d.Withdrawals)" Commodity="d.Currency"
+                              Note="@("In " + Money.Format(d.Investments, d.Currency) + ", out " + Money.Format(d.Withdrawals, d.Currency))" />
+                    <StatTile Label="Capital at end" Amount="d.EndCapital" Commodity="d.Currency" Note="@("Increase " + Money.Format(d.CapitalIncrease, d.Currency))" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "currency", "priceSource" };
+}

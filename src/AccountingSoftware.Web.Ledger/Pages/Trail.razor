@@ -1,0 +1,293 @@
+@page "/ledger/trail"
+@inherits BookComponentBase
+
+<PageTitle>Transaction journal</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Transaction journal" Subtitle="Append-only audit trail: every change with user, time and the before/after image"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger", "/ledger"), new Crumb("Transaction journal") })">
+    <Actions>
+        <DownloadButton Label="Export (TSV)" FileName="transaction-journal.tsv" ContentType="text/tab-separated-values" Text="BuildTsv" Disabled="@(_rows.Count == 0)" />
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        @if (Txn is not null)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="info" />
+                <span>Showing the records of one transaction (@(_txnText ?? "deleted transaction")).
+                    <a href="/ledger/trail">Show the whole journal</a>@if (_txnText is not null) {<span> - <a href="@($"/ledger/transactions/{Txn}")">open the transaction</a></span>}</span>
+            </div>
+        }
+        <DataTable TItem="Row" Items="Shown" PageSize="100" Caption="Transaction journal" Key="r => r.Sequence" OnRowClick="Open"
+                   SearchText="@(r => r.Text)" SearchPlaceholder="Filter by text" EmptyText="No journal record matches the filters.">
+            <Toolbar>
+                <label class="lg-inline">User
+                    <select class="input" style="width:auto" @bind="_user" aria-label="User">
+                        <option value="">All</option>
+                        @foreach (var u in _users)
+                        {
+                            <option value="@u">@u</option>
+                        }
+                    </select>
+                </label>
+                <label class="lg-inline">Record
+                    <select class="input" style="width:auto" @bind="_kind" aria-label="Record kind">
+                        <option value="">All</option>
+                        <option value="Commit">Commit (saved state)</option>
+                        <option value="Begin">Begin (state before a change)</option>
+                        <option value="Delete">Delete</option>
+                        <option value="Rollback">Rollback</option>
+                        <option value="Event">Event (master data)</option>
+                    </select>
+                </label>
+                <label class="lg-inline">Operation
+                    <select class="input" style="width:auto" @bind="_operation" aria-label="Operation or event category">
+                        <option value="">All</option>
+                        @foreach (var o in _operations)
+                        {
+                            <option value="@o">@o</option>
+                        }
+                    </select>
+                </label>
+                <label class="lg-inline">From <DateInput @bind-Value="_from" AriaLabel="Recorded from date" /></label>
+                <label class="lg-inline">To <DateInput @bind-Value="_to" AriaLabel="Recorded to date" /></label>
+                <label class="checkbox"><input type="checkbox" @bind="_overridesOnly" /> Overrides only</label>
+                <span class="muted small">@Shown.Count.ToString(CultureInfo.InvariantCulture) of @_rows.Count.ToString(CultureInfo.InvariantCulture) records</span>
+            </Toolbar>
+            <ChildContent>
+                <Column TItem="Row" Title="#" Numeric Value="r => r.Sequence" InitialSort="desc" Width="5rem" />
+                <Column TItem="Row" Title="Recorded" Value="r => r.Time" Width="10.5rem" />
+                <Column TItem="Row" Title="User" Value="r => r.User" Width="7rem" />
+                <Column TItem="Row" Title="Record" Value="r => r.Kind" Width="6rem" />
+                <Column TItem="Row" Title="Operation" Value="r => r.Operation" Width="11rem" />
+                <Column TItem="Row" Title="Posted" Value="r => r.Posted" Width="6.5rem" />
+                <Column TItem="Row" Title="Description" Value="r => r.Description" />
+                <Column TItem="Row" Title="Change" Sortable="false">
+                    <Template Context="r">
+                        @if (r.Property.Length > 0)
+                        {
+                            <span class="mono small">@r.Property: @Clip(r.Old) &rarr; @Clip(r.New)</span>
+                        }
+                        else if (r.Splits > 0)
+                        {
+                            <span class="muted small">@r.Splits.ToString(CultureInfo.InvariantCulture) splits, <MoneyText Value="r.Total" Commodity="r.Currency" ShowCommodity="@(r.Currency is not null)" /></span>
+                        }
+                    </Template>
+                </Column>
+                <Column TItem="Row" Title="Flags" Sortable="false" Width="6rem">
+                    <Template Context="r">@if (r.Override) {<Badge Text="Override" Kind="warning" Title="Read-only protection was overridden" />}</Template>
+                </Column>
+            </ChildContent>
+        </DataTable>
+        <p class="muted small no-print">Click a record for its full content. Begin records hold the state before a change, Commit records the state after it; events record master data (accounts, commodities, prices, module entities, slots).</p>
+    </div>
+
+    <Modal Visible="_detail is not null" Title="@($"Journal record #{_detail?.Sequence.ToString(CultureInfo.InvariantCulture)}")" Size="xl" OnClose="() => _detail = null">
+        @if (_detail is { } d)
+        {
+            <dl class="kv">
+                <dt>Recorded</dt><dd>@d.Time by <strong>@d.User</strong></dd>
+                <dt>Record</dt><dd>@d.Kind @d.Operation @if (d.Override) {<Badge Text="Read-only override" Kind="warning" />}</dd>
+                @foreach (var (label, value) in d.Fields)
+                {
+                    <dt>@label</dt><dd class="@(label is "Old value" or "New value" or "Entity" ? "mono" : null)">@value</dd>
+                }
+            </dl>
+            @if (d.SplitRows.Count > 0)
+            {
+                <div class="table-wrap">
+                    <div class="table-scroll">
+                        <table class="table table-dense" aria-label="Split image">
+                            <thead><tr><th scope="col">Account</th><th scope="col">Memo</th><th scope="col">Action</th><th scope="col">R</th><th scope="col" class="num">Value</th><th scope="col" class="num">Amount</th><th scope="col">Other</th></tr></thead>
+                            <tbody>
+                                @foreach (var s in d.SplitRows)
+                                {
+                                    <tr>
+                                        <td>@s.Account</td><td>@s.Memo</td><td>@s.Action</td><td class="mono">@s.State</td>
+                                        <td class="num @(s.Value.IsNegative ? "neg" : "")">@Figure(s.Value, s.ValueCommodity, false)</td>
+                                        <td class="num @(s.Amount.IsNegative ? "neg" : "")">@Figure(s.Amount, s.AmountCommodity, s.AmountForeign)</td>
+                                        <td class="small muted">@s.Other</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+            <div class="lg-actions mt-2">
+                @if (d.TransactionId is { } tid)
+                {
+                    if (d.TransactionExists)
+                    {
+                        <a class="btn" href="@($"/ledger/transactions/{tid}")">Open the transaction</a>
+                    }
+                    <a class="btn" href="@($"/ledger/trail?txn={tid}")" @onclick="() => _detail = null">All records of this transaction</a>
+                }
+                @if (d.AccountId is { } aid)
+                {
+                    <a class="btn" href="@($"/ledger/register/{aid}")">Open the account</a>
+                }
+            </div>
+        }
+    </Modal>
+</RequireBook>
+
+@code {
+    /// <summary>Show only the records of this transaction.</summary>
+    [SupplyParameterFromQuery(Name = "txn")] public Guid? Txn { get; set; }
+
+    private sealed record Row(long Sequence, string Time, string Day, string User, string Kind, string Operation, string Posted, string Description,
+        string Property, string Old, string New, int Splits, Rational Total, Commodity? Currency, bool Override, Guid? TransactionId, string Text);
+    private sealed record SplitRow(string Account, string Memo, string Action, string State, Rational Value, Rational Amount, string Other,
+        Commodity? ValueCommodity, Commodity? AmountCommodity, bool AmountForeign);
+    private sealed record Detail(long Sequence, string Time, string User, string Kind, string Operation, bool Override, IReadOnlyList<(string, string)> Fields,
+        IReadOnlyList<SplitRow> SplitRows, Guid? TransactionId, bool TransactionExists, Guid? AccountId);
+
+    private IReadOnlyList<Row> _rows = Array.Empty<Row>();
+    private IReadOnlyList<string> _users = Array.Empty<string>();
+    private IReadOnlyList<string> _operations = Array.Empty<string>();
+    private string _user = "", _kind = "", _operation = "";
+    private DateOnly? _from, _to;
+    private bool _overridesOnly;
+    private string? _txnText;
+    private Detail? _detail;
+    private Guid? _loadedTxn = Guid.Empty;
+
+    private IReadOnlyList<Row> Shown
+    {
+        get
+        {
+            string from = _from is { } f ? Money.Date(f) : "", to = _to is { } t ? Money.Date(t) : "";
+            if (_user.Length == 0 && _kind.Length == 0 && _operation.Length == 0 && from.Length == 0 && to.Length == 0 && !_overridesOnly) return _rows;
+            return _rows.Where(r => (_user.Length == 0 || r.User == _user) && (_kind.Length == 0 || r.Kind == _kind)
+                && (_operation.Length == 0 || r.Operation == _operation) && (!_overridesOnly || r.Override)
+                && (from.Length == 0 || string.CompareOrdinal(r.Day, from) >= 0) && (to.Length == 0 || string.CompareOrdinal(r.Day, to) <= 0)).ToList();
+        }
+    }
+
+    /// <summary>
+    /// A journal figure with the commodity's fraction and grouping; when the commodity is no longer known (the
+    /// account or the currency was removed after the record was written) the plain number is shown.
+    /// </summary>
+    private static string Figure(Rational value, Commodity? commodity, bool showCommodity) =>
+        commodity is null ? LedgerMaps.Rate(value, 6) : Money.Format(value, commodity, showCommodity);
+
+    private static string Clip(string s) => s.Length > 60 ? s[..57] + "..." : s.Length == 0 ? "(empty)" : s;
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedTxn != Txn) Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void Load()
+    {
+        var txn = Txn;
+        _loadedTxn = txn;
+        (_rows, _txnText) = ReadOr<(IReadOnlyList<Row>, string?)>((Array.Empty<Row>(), null), book =>
+        {
+            IEnumerable<JournalEntry> entries = txn is { } id ? book.Journal.ForTransaction(id) : book.Journal.Entries;
+            var rows = new List<Row>();
+            var currencies = new Dictionary<string, Commodity?>(StringComparer.Ordinal);
+            foreach (var e in entries)
+            {
+                Commodity? currency = null;
+                if (e.Currency is { Length: > 0 } cn && !currencies.TryGetValue(cn, out currency))
+                    currencies[cn] = currency = book.Commodities.LookupUnique(cn);
+                var local = book.Clock.ToLocalDate(e.Timestamp);
+                string operation = e.Kind == JournalKind.Event ? e.Category ?? "" : e.Operation?.ToString() ?? "";
+                string description = e.Kind == JournalKind.Event ? e.Message ?? "" : $"{e.Num} {e.Description}".Trim();
+                var total = e.Splits.Aggregate(Rational.Zero, (sum, s) => s.Value.IsPositive ? sum + s.Value : sum);
+                rows.Add(new Row(e.Sequence, LedgerMaps.Time(e.Timestamp), Money.Date(local), e.User, e.Kind.ToString(), operation, Money.Date(e.PostedDate),
+                    description, e.Property ?? "", e.OldValue ?? "", e.NewValue ?? "", e.Splits.Count, total, currency, e.OverrodeReadOnly, e.TransactionId,
+                    string.Join(' ', e.User, operation, description, e.Property, e.OldValue, e.NewValue, e.Notes, string.Join(' ', e.Splits.Select(s => s.AccountName + " " + s.Memo)))));
+            }
+            return (rows, txn is { } t && book.FindTransaction(t) is { } found ? found.ToString() : null);
+        });
+        _users = _rows.Select(r => r.User).Distinct().OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList();
+        _operations = _rows.Select(r => r.Operation).Where(o => o.Length > 0).Distinct().OrderBy(o => o, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void Open(Row row)
+    {
+        _detail = ReadOr<Detail?>(null, book =>
+        {
+            var entries = book.Journal.Entries;
+            int index = (int)Math.Min(row.Sequence - 1, entries.Count - 1);
+            var e = index >= 0 && entries[index].Sequence == row.Sequence ? entries[index] : entries.FirstOrDefault(x => x.Sequence == row.Sequence);
+            if (e is null) return null;
+            var fields = new List<(string, string)>();
+            void Add(string label, string? value) { if (!string.IsNullOrEmpty(value)) fields.Add((label, value)); }
+            if (e.Kind == JournalKind.Event)
+            {
+                Add("Category", e.Category);
+                Add("Message", e.Message);
+                Add("Entity", e.EntityId?.ToString());
+                if (e.EntityId is { } eid) Add("Entity is", Describe(book, eid));
+                Add("Property", e.Property);
+                Add("Old value", e.OldValue);
+                Add("New value", e.NewValue);
+            }
+            else
+            {
+                Add("Transaction", e.TransactionId?.ToString());
+                Add("Posted date", Money.Date(e.PostedDate));
+                Add("Number", e.Num);
+                Add("Description", e.Description);
+                Add("Notes", e.Notes);
+                Add("Currency", e.Currency);
+                Add("Entered", e.EnteredAt is { } at ? $"{e.EnteredBy} {LedgerMaps.Time(at)}" : null);
+                Add("Originally entered", e.OriginalEnteredAt is { } oat ? $"{e.OriginalEnteredBy} {LedgerMaps.Time(oat)}" : null);
+                Add("Approved", e.ApprovedAt is { } apt ? $"{e.ApprovedBy} {LedgerMaps.Time(apt)}" : null);
+                Add("Read-only reason", e.ReadOnlyReason);
+                Add("Void reason", e.VoidReason);
+                Add("Closing entry", e.IsClosing ? "yes" : null);
+                Add("Due date", Money.Date(e.DueDate));
+                Add("Documents", e.DocumentReferences is { Count: > 0 } docs ? string.Join(", ", docs) : null);
+                Add("Reversed by", e.ReversedBy?.ToString());
+                Add("Reversal of", e.ReversalOf?.ToString());
+                Add("Message", e.Message);
+            }
+            var txnCurrency = e.Currency is { Length: > 0 } ecn ? book.Commodities.LookupUnique(ecn) : null;
+            var splits = e.Splits.Select(s =>
+            {
+                // the amount is in the account's commodity, as far as the account still exists
+                var amountCommodity = s.AccountId is { } said ? book.FindAccount(said)?.Commodity : null;
+                return new SplitRow(s.AccountName.Length > 0 ? s.AccountName : "(no account)", s.Memo, s.Action, LedgerMaps.StateText(s.State),
+                    s.Value, s.Amount, string.Join(", ", new[]
+                    {
+                        s.ReconciledDate is { } rd ? "reconciled " + Money.Date(rd) : null, s.LotId is not null ? "lot" : null,
+                        s.OnlineId is { Length: > 0 } oid ? "online id " + oid : null, s.IsStockSplit ? "stock split" : null,
+                    }.Where(x => x is not null)), txnCurrency, amountCommodity,
+                    amountCommodity is not null && (txnCurrency is null || !amountCommodity.Equiv(txnCurrency)));
+            }).ToList();
+            Guid? account = e.EntityId is { } aid && book.FindAccount(aid) is not null ? aid : null;
+            return new Detail(e.Sequence, LedgerMaps.Time(e.Timestamp), e.User, e.Kind.ToString(), e.Kind == JournalKind.Event ? "" : e.Operation?.ToString() ?? "",
+                e.OverrodeReadOnly, fields, splits, e.TransactionId, e.TransactionId is { } tid && book.FindTransaction(tid) is not null, account);
+        });
+    }
+
+    private static string? Describe(Book book, Guid id) => book.FindAny(id) switch
+    {
+        Account a => "Account " + a.FullName,
+        Transaction t => "Transaction " + t,
+        Split s => "Split in " + (s.Account?.FullName ?? "(no account)"),
+        null => null,
+        var other => other.GetType().Name,
+    };
+
+    private string BuildTsv()
+    {
+        static string C(string s) => s.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+        var sb = new System.Text.StringBuilder("sequence\trecorded\tuser\trecord\toperation\tposted\tdescription\tproperty\told\tnew\tsplits\toverride\ttransaction\r\n");
+        foreach (var r in Shown.OrderBy(r => r.Sequence))
+            sb.Append(r.Sequence.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(r.Time).Append('\t').Append(C(r.User)).Append('\t').Append(r.Kind).Append('\t')
+              .Append(C(r.Operation)).Append('\t').Append(r.Posted).Append('\t').Append(C(r.Description)).Append('\t').Append(C(r.Property)).Append('\t')
+              .Append(C(r.Old)).Append('\t').Append(C(r.New)).Append('\t').Append(r.Splits.ToString(CultureInfo.InvariantCulture)).Append('\t')
+              .Append(r.Override ? "yes" : "").Append('\t').Append(r.TransactionId?.ToString() ?? "").Append("\r\n");
+        return sb.ToString();
+    }
+}

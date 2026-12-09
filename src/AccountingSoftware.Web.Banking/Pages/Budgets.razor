@@ -1,0 +1,169 @@
+@page "/banking/budgets"
+@inherits BankingPage
+@inject NavigationManager Nav
+
+<PageTitle>Budgets</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Budgets" Subtitle="Planned amounts per account and period, compared with what really happened"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Budgets") })">
+    <Actions>
+        <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="OpenNew"><Icon Name="plus" /> New budget</button>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <DataTable TItem="Row" Items="_rows" PageSize="25" Caption="Budgets" Key="r => r.Id" SearchText="r => r.Name + ' ' + r.Description" EmptyText="No budget exists yet.">
+        <Column TItem="Row" Title="Name" Value="r => r.Name" InitialSort="asc">
+            <Template Context="r">
+                <a href="@($"{AreaNav.Budgets}/{r.Id}")">@r.Name</a>
+                @if (r.IsDefault)
+                {
+                    <Badge Kind="success" Text="default" />
+                }
+            </Template>
+        </Column>
+        <Column TItem="Row" Title="Description" Value="r => r.Description" />
+        <Column TItem="Row" Title="Periods" Value="r => r.Periods" />
+        <Column TItem="Row" Title="From" Value="r => Money.Date(r.From)" SortBy="r => r.From" />
+        <Column TItem="Row" Title="To" Value="r => Money.Date(r.To)" SortBy="r => r.To" />
+        <Column TItem="Row" Title="Accounts" Numeric Value="r => Bk.Int(r.Accounts)" SortBy="r => r.Accounts" />
+        <Column TItem="Row" Title="Actions" Sortable="false">
+            <Template Context="r">
+                <a class="btn btn-sm" href="@($"{AreaNav.Budgets}/{r.Id}")"><Icon Name="edit" /> Edit</a>
+                <a class="btn btn-sm" href="@($"{AreaNav.Budgets}/{r.Id}/report")"><Icon Name="chart" /> Budget vs actual</a>
+                <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => Clone(r)">Copy</button>
+                <button type="button" class="btn btn-sm" disabled="@(!CanEdit || r.IsDefault)" @onclick="() => SetDefault(r)">Make default</button>
+                <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit)" @onclick="() => _delete = r"><Icon Name="trash" /> Delete</button>
+            </Template>
+        </Column>
+    </DataTable>
+</RequireBook>
+
+<ConfirmDialog Visible="_delete is not null" Title="Delete budget" Danger ConfirmText="Delete"
+               Message="@($"Delete the budget '{_delete?.Name}' with all its amounts and notes?")" OnConfirm="Delete" OnCancel="() => _delete = null" />
+
+<Modal Visible="_new" Title="New budget" Size="md" OnClose="() => _new = false">
+    <ChildContent>
+        <form class="form" id="budget-new" @onsubmit="Create" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Name" For="bn-name" Required Error="@_nameError">
+                <input id="bn-name" class="input" maxlength="120" @bind="_name" />
+            </FormField>
+            <FormField Label="Description" For="bn-desc">
+                <input id="bn-desc" class="input" maxlength="300" @bind="_description" />
+            </FormField>
+            <div class="form-grid">
+                <FormField Label="Period" For="bn-period">
+                    <select id="bn-period" class="input" @bind="_period">
+                        <option value="Week">Week</option>
+                        <option value="Month">Month</option>
+                        <option value="EndOfMonth">Month (ending on the last day)</option>
+                        <option value="Year">Year</option>
+                    </select>
+                </FormField>
+                <FormField Label="Every" For="bn-mult" Hint="3 with Month = quarterly.">
+                    <input id="bn-mult" type="number" min="1" max="60" class="input bk-narrow" @bind="_multiplier" />
+                </FormField>
+                <FormField Label="First period starts" For="bn-start" Required Error="@_startError">
+                    <DateInput Id="bn-start" @bind-Value="_start" />
+                </FormField>
+                <FormField Label="Number of periods" For="bn-count" Required Error="@_countError">
+                    <input id="bn-count" type="number" min="1" max="@Budget.MaxPeriods" class="input bk-narrow" @bind="_count" />
+                </FormField>
+            </div>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _new = false">Cancel</button>
+        <button type="submit" form="budget-new" class="btn btn-primary">Create and open</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed record Row(Guid Id, string Name, string Description, string Periods, DateOnly From, DateOnly To, int Accounts, bool IsDefault);
+
+    private List<Row> _rows = new();
+    private Row? _delete;
+
+    private bool _new;
+    private string _name = "", _description = "";
+    private PeriodType _period = PeriodType.Month;
+    private int _multiplier = 1, _count = 12;
+    private DateOnly? _start;
+    private string? _dialogError, _nameError, _startError, _countError;
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr(new List<Row>(), book =>
+        {
+            var service = new BudgetService(book);
+            var def = service.All.Count > 0 ? service.GetDefault() : null;
+            return service.All.Select(b => new Row(b.Id, b.Name, b.Description, $"{Bk.Int(b.NumPeriods)} x {b.Recurrence.ToCompactString()}",
+                b.GetPeriodStart(0), b.GetPeriodEnd(b.NumPeriods - 1), b.AccountIds.Count, ReferenceEquals(b, def))).ToList();
+        });
+    }
+
+    private void OpenNew()
+    {
+        var today = ReadOr(DateOnly.FromDateTime(DateTime.Today), book => book.Clock.Today());
+        _name = $"Budget {Bk.Int(today.Year)}";
+        _description = "";
+        _period = PeriodType.Month;
+        _multiplier = 1;
+        _count = 12;
+        _start = new DateOnly(today.Year, 1, 1);
+        _dialogError = _nameError = _startError = _countError = null;
+        _new = true;
+    }
+
+    private void Create()
+    {
+        _nameError = string.IsNullOrWhiteSpace(_name) ? "Enter a name." : null;
+        _startError = _start is null ? "Enter the start date." : null;
+        _countError = _count < 1 || _count > Budget.MaxPeriods ? $"Enter 1 to {Bk.Int(Budget.MaxPeriods)} periods." : _multiplier < 1 || _multiplier > 60 ? "The period multiplier must be 1 to 60." : null;
+        if (_nameError is not null || _startError is not null || _countError is not null) return;
+        Guid id = Guid.Empty;
+        _dialogError = Exec(book =>
+        {
+            var service = new BudgetService(book);
+            bool first = service.All.Count == 0;
+            var budget = service.Create(_name.Trim(), Recurrence.Create(_multiplier, _period, _start!.Value), _count, _description.Trim());
+            if (first) service.SetDefault(budget);
+            id = budget.Id;
+        });
+        if (_dialogError is not null) return;
+        _new = false;
+        Toasts.Success("Budget created.");
+        Nav.NavigateTo($"{AreaNav.Budgets}/{id}");
+    }
+
+    private void Clone(Row row) => Try(book =>
+    {
+        var service = new BudgetService(book);
+        service.Clone(service.Find(row.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The budget no longer exists."));
+    }, $"'{row.Name}' copied.");
+
+    private void SetDefault(Row row) => Try(book =>
+    {
+        var service = new BudgetService(book);
+        service.SetDefault(service.Find(row.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The budget no longer exists."));
+    }, $"'{row.Name}' is now the default budget.");
+
+    private void Delete()
+    {
+        if (_delete is not { } row) return;
+        _delete = null;
+        Try(book =>
+        {
+            var service = new BudgetService(book);
+            if (service.Find(row.Id) is { } b) service.Delete(b);
+        }, $"'{row.Name}' deleted.");
+    }
+}

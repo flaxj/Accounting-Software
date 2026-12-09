@@ -1,0 +1,489 @@
+@* Process payment: choose the owner, the receivable / payable account and the open documents and pre-payments to
+   settle; record a payment or refund, offset documents against each other, leave a pre-payment, or write off. *@
+@inherits BookComponentBase
+
+<Modal Visible="Visible" Title="@(_writeOff ? "Write off" : "Process payment")" Size="xl" OnClose="Close" CloseOnBackdrop="false">
+    <ChildContent>
+        <form id="@_formId" class="form" @onsubmit="Submit" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_error" />
+            @if (_hint is not null)
+            {
+                <div class="alert alert-warning" role="status">@_hint</div>
+            }
+            <div class="btn-group mb-2" role="group" aria-label="Kind of entry">
+                <button type="button" class="btn @(_writeOff ? "" : "active")" aria-pressed="@(_writeOff ? "false" : "true")" @onclick="() => SetMode(false)">Payment or refund</button>
+                <button type="button" class="btn @(_writeOff ? "active" : "")" aria-pressed="@(_writeOff ? "true" : "false")" @onclick="() => SetMode(true)">Write-off</button>
+            </div>
+            <div class="form-grid">
+                <FormField Label="Customer, vendor or employee" For="pay-owner" Required Error="@_ownerError">
+                    <OwnerSelect Id="pay-owner" Value="@_ownerKey" ValueChanged="OwnerChanged" Options="_owners" Disabled="@(OwnerKey is not null)" />
+                </FormField>
+                <FormField Label="@(_customer ? "Receivable account" : "Payable account")" For="pay-post" Required Error="@_postError">
+                    <AccountPicker Id="pay-post" Value="_postId" ValueChanged="PostChanged" Types="@Biz.PostTypes(_customer ? OwnerType.Customer : OwnerType.Vendor)"
+                                   Filter="@PostFilter" AllowClear="false" />
+                </FormField>
+                <FormField Label="Date" For="pay-date" Required Error="@_dateError"><DateInput Id="pay-date" @bind-Value="_date" Required /></FormField>
+            </div>
+
+            <div class="card card-flush mt-2">
+                <div class="card-header">
+                    <h3>Open documents and pre-payments</h3>
+                    <span class="spacer"></span>
+                    <span class="muted small">@_selected.Count selected, balance <strong>@Fmt(SelectedTotal)</strong> @_currencyCode</span>
+                </div>
+                @if (_candidates.Count == 0)
+                {
+                    <p class="muted" style="padding: var(--sp-3)">@(_ownerKey is null ? "Choose an owner to see what is open." : "Nothing is open for this owner in this account. A payment will be kept as a pre-payment.")</p>
+                }
+                else
+                {
+                    <div class="table-scroll" style="max-height: 260px">
+                        <table class="table table-dense">
+                            <caption class="sr-only">Open documents and pre-payments</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col" style="width: 2.5em"><input type="checkbox" aria-label="Select all" checked="@(_selected.Count == _candidates.Count)" @onchange="ToggleAll" /></th>
+                                    <th scope="col">Type</th><th scope="col">Number</th><th scope="col">Date</th><th scope="col">Due</th>
+                                    <th scope="col" class="num">Open balance</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var c in _candidates)
+                                {
+                                    <tr @key="c.LotId">
+                                        <td><input type="checkbox" aria-label="@("Select " + c.Type + " " + c.Number)" checked="@_selected.Contains(c.LotId)" @onchange="e => Toggle(c.LotId, e)" /></td>
+                                        <td>@c.Type</td>
+                                        <td>@c.Number</td>
+                                        <td class="nowrap">@Money.Date(c.Date)</td>
+                                        <td class="nowrap">@Money.Date(c.Due) @if (c.Overdue) {<Badge Kind="danger" Text="Overdue" />}</td>
+                                        <td class="num @(c.Balance.IsNegative ? "neg" : "")">@Fmt(c.Balance)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+            <p class="field-hint">Positive balances are owed @(_customer ? "by the customer" : "to the vendor or employee"); negative ones are credit notes and pre-payments.</p>
+
+            @if (_writeOff)
+            {
+                <div class="form-grid">
+                    <FormField Label="Write-off account" For="pay-wo" Required Error="@_transferError" Hint="Usually a bad-debt expense (or an income) account.">
+                        <AccountPicker Id="pay-wo" @bind-Value="_writeOffId" Types="@WriteOffTypes" />
+                    </FormField>
+                    <FormField Label="Memo" For="pay-womemo"><input id="pay-womemo" class="input" @bind="_memo" maxlength="120" /></FormField>
+                </div>
+                <p class="field-hint">Each selected document is settled for what is still open on it. Pre-payments cannot be written off.</p>
+            }
+            else
+            {
+                <div class="form-grid">
+                    <FormField Label="Direction" For="pay-dir">
+                        <select id="pay-dir" class="input input-select" @bind="Direction">
+                            <option value="pay">@(_customer ? "Payment received" : "Payment made")</option>
+                            <option value="refund">@(_customer ? "Refund paid to the customer" : "Refund received")</option>
+                        </select>
+                    </FormField>
+                    <FormField Label="@("Amount (" + _currencyCode + ")")" For="pay-amount" Error="@_amountError"
+                               Hint="Zero offsets the selected items against each other without moving money.">
+                        <AmountInput Id="pay-amount" @bind-Value="_amount" Fraction="_fraction" AllowNegative="false" />
+                    </FormField>
+                    <FormField Label="@(_refund == _customer ? "Paid from" : "Deposit to")" For="pay-transfer" Error="@_transferError">
+                        <AccountPicker Id="pay-transfer" Value="_transferId" ValueChanged="TransferChanged" Filter="@TransferFilter" />
+                    </FormField>
+                    @if (_transferCurrency is not null)
+                    {
+                        <FormField Label="@("Exchange rate (" + _transferCurrency + " per " + _currencyCode + ")")" For="pay-rate" Required Error="@_rateError">
+                            <QtyInput Id="pay-rate" @bind-Value="_rate" ErrorChanged="@(e => _rateText = e)" />
+                        </FormField>
+                    }
+                    <FormField Label="Number" For="pay-num" Hint="Cheque or reference number."><input id="pay-num" class="input" @bind="_num" maxlength="40" /></FormField>
+                    <FormField Label="Memo" For="pay-memo"><input id="pay-memo" class="input" @bind="_memo" maxlength="120" /></FormField>
+                </div>
+                <div class="row">
+                    <button type="button" class="btn btn-sm" @onclick="AmountFromSelection" disabled="@(_selected.Count == 0)">Set amount to the selection</button>
+                    <label class="checkbox"><input type="checkbox" @bind="_autoPay" /> When nothing is selected, apply to the oldest open documents (otherwise keep as a pre-payment)</label>
+                </div>
+                <details class="mt-2">
+                    <summary>Use an existing ledger transaction (for example an imported bank line)</summary>
+                    <div class="form-grid mt-2">
+                        <FormField Label="Existing transaction" For="pay-existing"
+                                   Hint="Unassigned transactions in the chosen bank account within 90 days of the date. Its other splits are replaced by the payment.">
+                            <select id="pay-existing" class="input input-select" value="@Biz.Guid(_existingId)" @onchange="ExistingChanged" disabled="@(_transferId is null)">
+                                <option value="">(create a new transaction)</option>
+                                @foreach (var x in _existing)
+                                {
+                                    <option value="@Biz.Guid(x.Id)">@x.Label</option>
+                                }
+                            </select>
+                        </FormField>
+                    </div>
+                </details>
+            }
+            @if (User.CanApprove)
+            {
+                <label class="checkbox mt-2"><input type="checkbox" @bind="_override" /> Override the locked period (changes to read-only transactions are journaled as overrides)</label>
+            }
+            <p class="field-hint">@Summary</p>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="Close">Close</button>
+        <button type="submit" form="@_formId" class="btn btn-primary" disabled="@(!CanEdit)">@SubmitLabel</button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    /// <summary>Fixes the owner (key "Type:guid"); jobs resolve to their customer or vendor.</summary>
+    [Parameter] public string? OwnerKey { get; set; }
+    /// <summary>Pre-selects one posted document (and its owner and account).</summary>
+    [Parameter] public Guid? InvoiceId { get; set; }
+    /// <summary>Open in write-off mode.</summary>
+    [Parameter] public bool WriteOffMode { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>Raised after something was recorded (the dialog stays open only when a hint needs attention).</summary>
+    [Parameter] public EventCallback OnDone { get; set; }
+
+    private sealed record Candidate(Guid LotId, Guid? InvoiceId, string Type, string Number, DateOnly Date, DateOnly? Due, Rational Balance, bool Overdue);
+    private sealed record Existing(Guid Id, string Label, DateOnly Date, Rational Amount);
+    private sealed record Outcome(int Skipped, Rational PrePayment, int Count);
+
+    private static readonly OwnerType[] PayOwnerTypes = { OwnerType.Customer, OwnerType.Vendor, OwnerType.Employee };
+    private static readonly AccountType[] WriteOffTypes = { AccountType.Expense, AccountType.Income };
+    private readonly string _formId = "pay-form-" + Guid.NewGuid().ToString("N")[..8];
+
+    private bool _wasVisible, _writeOff, _customer = true, _refund, _autoPay, _override;
+    private string? _error, _hint, _ownerError, _postError, _dateError, _amountError, _transferError, _rateError;
+    private string? _ownerKey, _transferCurrency, _rateText;
+    private string _currencyName = "", _currencyCode = "", _num = "", _memo = "";
+    private int _fraction = 100;
+    private Guid? _postId, _transferId, _writeOffId, _existingId;
+    private DateOnly? _date;
+    private Rational? _amount;
+    private Rational _rate = Rational.One;
+    private List<OwnerOption> _owners = new();
+    private List<Candidate> _candidates = new();
+    private List<Existing> _existing = new();
+    private readonly HashSet<Guid> _selected = new();
+
+    private string Direction { get => _refund ? "refund" : "pay"; set => _refund = value == "refund"; }
+    private bool CanEdit => User.CanEditLedger && !Host.IsReadOnly;
+    private Rational SelectedTotal => _candidates.Where(c => _selected.Contains(c.LotId)).Aggregate(Rational.Zero, (a, c) => a + c.Balance);
+    private string Fmt(Rational value) => Money.Number(value, Money.Places(_fraction));
+    private Func<Account, bool> PostFilter => a => _currencyName.Length == 0 || a.Commodity?.UniqueName == _currencyName;
+    private Func<Account, bool> TransferFilter => a => a.Type is not (AccountType.Receivable or AccountType.Payable);
+
+    private string SubmitLabel => _writeOff ? "Write off" : (_amount ?? Rational.Zero).IsZero ? "Offset selected" : _refund ? "Record refund" : "Record payment";
+
+    private string Summary
+    {
+        get
+        {
+            if (!CanEdit) return Host.IsReadOnly ? "The book is read-only." : "Your role cannot record payments.";
+            if (_writeOff) return "";
+            var amount = _amount ?? Rational.Zero;
+            if (amount.IsZero) return "No money moves: the selected documents, credit notes and pre-payments are offset against each other.";
+            if (_selected.Count == 0)
+                return _autoPay ? "The amount is applied to the oldest open documents; any rest stays as a pre-payment." : "The whole amount is kept as a pre-payment for later documents.";
+            var open = SelectedTotal;
+            if (!_refund && amount > open && open.IsPositive) return "The amount exceeds the selection: " + Fmt(amount - open) + " " + _currencyCode + " will stay as a pre-payment.";
+            if (!_refund && amount < open) return "Partial payment: " + Fmt(open - amount) + " " + _currencyCode + " of the selection stays open.";
+            return "";
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (Visible && !_wasVisible) Open();
+        _wasVisible = Visible;
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (Visible) LoadCandidates(keepSelection: true);
+    }
+
+    private void Open()
+    {
+        _error = _hint = _ownerError = _postError = _dateError = _amountError = _transferError = _rateError = null;
+        _writeOff = WriteOffMode; _refund = false; _override = false;
+        _num = ""; _memo = WriteOffMode ? "Write-off" : "";
+        _transferId = _writeOffId = _existingId = null; _transferCurrency = null; _rate = Rational.One; _rateText = null;
+        _existing = new(); _selected.Clear(); _candidates = new(); _amount = null;
+        _ownerKey = OwnerKey; _postId = null;
+        try
+        {
+            ReadOr(false, book =>
+            {
+                var biz = book.Business();
+                _date = book.Clock.Today();
+                if (InvoiceId is { } id && biz.Invoices.Find(id) is { Owner: not null } inv)
+                {
+                    _ownerKey = Biz.Key(biz.EndOwnerOf(inv.Owner));
+                    _postId = inv.PostedAccountId;
+                }
+                else if (Biz.ParseOwner(_ownerKey) is { } o && biz.FindOwner(o) is not null) _ownerKey = Biz.Key(biz.EndOwnerOf(o));
+                // active owners, plus inactive ones that still have something open (labelled "(inactive)"): a former
+                // customer's last invoice must still be payable or written off from here
+                var postAccounts = book.Accounts.Where(a => a.Type is AccountType.Receivable or AccountType.Payable && !a.Placeholder).ToList();
+                bool HasOpen(OwnerOption option)
+                {
+                    if (Biz.ParseOwner(option.Key) is not { } r) return false;
+                    try { return postAccounts.Any(a => biz.GetOpenLots(r, a).Count > 0); }
+                    catch (AccountingException) { return false; }
+                }
+                _owners = Biz.OwnerOptions(book, PayOwnerTypes, activeOnly: false)
+                    .Where(option => option.Active || option.Key == _ownerKey || HasOpen(option)).ToList();
+                return true;
+            });
+            OwnerSetup(keepPost: _postId is not null);
+            if (InvoiceId is { } preset)
+            {
+                var c = _candidates.FirstOrDefault(x => x.InvoiceId == preset);
+                if (c is not null) { _selected.Add(c.LotId); AmountFromSelection(); }
+            }
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _error = Errors.Friendly(ex); }
+    }
+
+    private void SetMode(bool writeOff)
+    {
+        _writeOff = writeOff;
+        _error = _transferError = null;
+        if (writeOff && _memo.Length == 0) _memo = "Write-off";
+    }
+
+    private void OwnerChanged(string? key)
+    {
+        _ownerKey = key;
+        _selected.Clear();
+        _amount = null;
+        OwnerSetup(keepPost: false);
+    }
+
+    /// <summary>Reads the owner's kind, currency, default account and auto-pay preference, then the candidates.</summary>
+    private void OwnerSetup(bool keepPost)
+    {
+        ReadOr(false, book =>
+        {
+            var biz = book.Business();
+            if (Biz.ParseOwner(_ownerKey) is not { } owner || biz.FindOwner(owner) is null)
+            {
+                _customer = true; _currencyName = ""; _currencyCode = ""; _fraction = 100;
+                if (!keepPost) _postId = null;
+                return false;
+            }
+            var end = biz.EndOwnerOf(owner);
+            _customer = end.Type == OwnerType.Customer;
+            var currency = biz.CurrencyOf(end);
+            _currencyName = currency.UniqueName; _currencyCode = currency.Mnemonic; _fraction = currency.Fraction;
+            _autoPay = _customer ? biz.Options.AutoPayInvoices : biz.Options.AutoPayBills;
+            if (!keepPost || _postId is null || book.FindAccount(_postId.Value) is null)
+            {
+                var type = biz.PostAccountTypeFor(end);
+                var last = biz.GetLastPostedAccount(end);
+                if (last is not null && (last.Type != type || last.Commodity is null || !last.Commodity.Equiv(currency))) last = null;
+                // prefer the account that actually holds open items of the owner
+                var withOpen = book.Accounts.Where(a => a.Type == type && a.Commodity is { } c && c.Equiv(currency))
+                    .FirstOrDefault(a => biz.GetOpenLots(end, a).Count > 0);
+                _postId = (last is not null && biz.GetOpenLots(end, last).Count > 0 ? last : withOpen ?? last ?? Biz.OnlyPostAccount(book, type, currency))?.Id;
+            }
+            return true;
+        });
+        LoadCandidates(keepSelection: false);
+    }
+
+    private void PostChanged(Guid? id)
+    {
+        _postId = id;
+        _selected.Clear();
+        LoadCandidates(keepSelection: false);
+    }
+
+    private void LoadCandidates(bool keepSelection)
+    {
+        _candidates = ReadOr(new List<Candidate>(), book =>
+        {
+            var biz = book.Business();
+            if (Biz.ParseOwner(_ownerKey) is not { } owner || biz.FindOwner(owner) is null) return new List<Candidate>();
+            if (_postId is not { } pid || book.FindAccount(pid) is not { } post) return new List<Candidate>();
+            bool customer = biz.EndOwnerOf(owner).Type == OwnerType.Customer;
+            var today = book.Clock.Today();
+            return biz.GetOpenDocuments(owner, post).Select(d =>
+            {
+                var balance = customer ? d.Balance : d.Balance.Negate();
+                return new Candidate(d.Lot.Id, d.Invoice?.Id, d.Type, d.Number, d.Date, d.DueDate, balance, d.Invoice is not null && d.DueDate is { } due && due < today && balance.IsPositive);
+            }).ToList();
+        });
+        if (keepSelection) _selected.RemoveWhere(id => _candidates.All(c => c.LotId != id));
+        else _selected.Clear();
+    }
+
+    private void Toggle(Guid id, ChangeEventArgs e)
+    {
+        if (e.Value is true) _selected.Add(id); else _selected.Remove(id);
+    }
+
+    private void ToggleAll(ChangeEventArgs e)
+    {
+        _selected.Clear();
+        if (e.Value is true) foreach (var c in _candidates) _selected.Add(c.LotId);
+    }
+
+    private void AmountFromSelection()
+    {
+        var total = SelectedTotal;
+        _refund = total.IsNegative;
+        _amount = total.Abs();
+    }
+
+    private void TransferChanged(Guid? id)
+    {
+        _transferId = id;
+        _existingId = null;
+        _transferCurrency = ReadOr<string?>(null, book =>
+            id is { } t && book.FindAccount(t)?.Commodity is { } c && c.UniqueName != _currencyName ? c.Mnemonic : null);
+        if (_transferCurrency is null) _rateText = null;   // the rate box is gone, and with it any rejected text
+        if (_transferCurrency is not null)
+        {
+            // suggest the latest known rate
+            _rate = ReadOr(Rational.Zero, book =>
+            {
+                var from = book.Commodities.LookupUnique(_currencyName);
+                var to = book.FindAccount(id!.Value)?.Commodity;
+                if (from is null || to is null) return Rational.Zero;
+                try { var r = book.Prices.GetRate(from, to); return r.IsPositive ? r.Round(6).Reduce() : Rational.Zero; }
+                catch (AccountingException) { return Rational.Zero; }
+            });
+        }
+        LoadExisting();
+    }
+
+    private void LoadExisting()
+    {
+        _existing = ReadOr(new List<Existing>(), book =>
+        {
+            if (_transferId is not { } tid || book.FindAccount(tid) is not { } transfer) return new List<Existing>();
+            var biz = book.Business();
+            var date = _date ?? book.Clock.Today();
+            DateOnly from = date.AddDays(-90), to = date.AddDays(90);
+            return transfer.Splits.Select(s => s.Transaction).Distinct()
+                .Where(t => t.PostedDate >= from && t.PostedDate <= to && !t.IsVoided
+                            && biz.GetTransactionType(t) == BusinessTransactionType.None && t.Splits.All(s => s.LotId is null))
+                .OrderByDescending(t => t.PostedDate).Take(150)
+                .Select(t =>
+                {
+                    var amount = t.Splits.Where(s => ReferenceEquals(s.Account, transfer)).Aggregate(Rational.Zero, (a, s) => a + s.Amount);
+                    string label = Money.Date(t.PostedDate) + "  " + (t.Num.Length > 0 ? t.Num + "  " : "") + t.Description + "  " + Money.Format(amount, transfer.Commodity);
+                    return new Existing(t.Id, label, t.PostedDate, amount);
+                }).ToList();
+        });
+        if (_existingId is { } e && _existing.All(x => x.Id != e)) _existingId = null;
+    }
+
+    private void ExistingChanged(ChangeEventArgs e)
+    {
+        _existingId = Biz.ParseGuid(e.Value?.ToString());
+        if (_existing.FirstOrDefault(x => x.Id == _existingId) is { } x)
+        {
+            _date = x.Date;
+            // money into the bank account: a customer payment or a vendor refund
+            _refund = x.Amount.IsPositive != _customer;
+            if (_transferCurrency is null) _amount = x.Amount.Abs();
+        }
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+
+    private async Task Submit()
+    {
+        _error = _hint = null;
+        var owner = Biz.ParseOwner(_ownerKey);
+        _ownerError = owner is null ? "Choose who the payment is for." : null;
+        _postError = _postId is null ? "Choose the account the documents were posted to." : null;
+        _dateError = _date is null ? "Enter the date." : null;
+        _amountError = _transferError = _rateError = null;
+        var amount = _amount ?? Rational.Zero;
+        if (_writeOff)
+        {
+            if (_writeOffId is null) _transferError = "Choose the account to write off against.";
+            if (!_candidates.Any(c => _selected.Contains(c.LotId) && c.InvoiceId is not null)) _error = "Select at least one document to write off.";
+        }
+        else
+        {
+            if (amount.IsNegative) _amountError = "Enter a positive amount and choose the direction.";
+            else if (amount.IsZero && _selected.Count < 2) _amountError = "Enter an amount, or select at least two items to offset against each other.";
+            if (!amount.IsZero && _transferId is null) _transferError = "Choose the bank or cash account.";
+            if (!amount.IsZero && _transferCurrency is not null && _rateText is not null) _rateError = "Correct the exchange rate first.";
+            else if (!amount.IsZero && _transferCurrency is not null && !_rate.IsPositive) _rateError = "Enter the exchange rate.";
+        }
+        if (_ownerError is not null || _postError is not null || _dateError is not null || _amountError is not null || _transferError is not null
+            || _rateError is not null || _error is not null) return;
+        if (!CanEdit) { _error = Summary; return; }
+
+        var selected = _candidates.Where(c => _selected.Contains(c.LotId)).ToList();
+        var date = _date!.Value;
+        Outcome? outcome;
+        bool ok;
+        if (_writeOff)
+        {
+            ok = Try(book =>
+            {
+                var biz = book.Business();
+                var account = book.GetAccount(_writeOffId!.Value);
+                int count = 0;
+                foreach (var c in selected.Where(c => c.InvoiceId is not null))
+                    if (biz.Invoices.Find(c.InvoiceId!.Value) is { } inv && biz.WriteOff(inv, account, date, _memo.Trim().Length > 0 ? _memo.Trim() : "Write-off") is not null) count++;
+                return new Outcome(0, Rational.Zero, count);
+            }, out outcome);
+            if (ok) Toasts.Success(outcome!.Count == 1 ? "1 document written off." : outcome.Count + " documents written off.");
+        }
+        else
+        {
+            ok = Try(book =>
+            {
+                var biz = book.Business();
+                var post = book.GetAccount(_postId!.Value);
+                var end = biz.EndOwnerOf(owner!);
+                bool customer = end.Type == OwnerType.Customer;
+                var lots = selected.Select(c => book.Lots.Find(c.LotId)).Where(l => l is not null).Cast<Lot>().ToList();
+                using var lockOverride = LockOverride.Begin(book, _override, "Payment processed with the locked-period override");
+                var result = biz.ApplyPayment(new PaymentRequest
+                {
+                    Owner = owner!, PostAccount = post,
+                    TransferAccount = _transferId is { } t ? book.GetAccount(t) : null,
+                    Amount = customer != _refund ? amount : amount.Negate(),
+                    ExchangeRate = _transferCurrency is null ? Rational.One : _rate,
+                    Date = date, Memo = _memo.Trim(), Num = _num.Trim(),
+                    Lots = lots, AutoPay = _autoPay,
+                    ExistingTransaction = !amount.IsZero && _existingId is { } x ? book.FindTransaction(x) : null,
+                    OverrideReadOnly = _override,
+                });
+                var rest = result.PrePaymentLot is { } lot ? lot.GetBalance(book).Abs() : Rational.Zero;
+                return new Outcome(result.SkippedReadOnlySteps, rest, 1);
+            }, out outcome);
+            if (ok)
+            {
+                Toasts.Success(amount.IsZero ? "Selected items offset." : _refund ? "Refund recorded." : "Payment recorded.");
+                if (outcome!.PrePayment.IsPositive) Toasts.Info(Fmt(outcome.PrePayment) + " " + _currencyCode + " remains as a pre-payment.");
+            }
+        }
+        if (!ok) { _error = Error; return; }
+
+        _selected.Clear();
+        _amount = null; _existingId = null; _num = "";
+        LoadCandidates(keepSelection: false);
+        LoadExisting();
+        if (outcome!.Skipped > 0)
+        {
+            _hint = outcome.Skipped + " step(s) were skipped because they would change a transaction in the locked period; the affected items stay open. "
+                    + (User.CanApprove ? "Tick 'Override the locked period', select the items and use 'Offset selected' to finish." : "Ask an approver to apply them with the override.");
+            await OnDone.InvokeAsync();
+            return;
+        }
+        await OnDone.InvokeAsync();
+        await OnClose.InvokeAsync();
+    }
+}

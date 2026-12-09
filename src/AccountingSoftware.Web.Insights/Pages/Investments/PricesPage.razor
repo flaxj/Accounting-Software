@@ -1,0 +1,383 @@
+@page "/insights/investments/prices"
+@inherits BookComponentBase
+@inject NavigationManager Nav
+
+<PageTitle>Prices</PageTitle>
+<PageHeader Title="Price history" Subtitle="The price list of the book: chart and table per security or currency, with entry, correction and clean-up."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Prices") })">
+    <InvestNav Active="prices" />
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <div class="card form-row no-print">
+            <FormField Label="Security or currency" For="pr-commodity">
+                <select id="pr-commodity" class="input input-select" @onchange="GoCommodity">
+                    <option value="" selected="@(_selected is null)">(choose)</option>
+                    @foreach (var c in _commodities)
+                    {
+                        <option value="@c.Unique" selected="@(c.Unique == _selected)">@c.Label (@c.Count)</option>
+                    }
+                </select>
+            </FormField>
+            @if (_view is { Currencies.Count: > 1 } multi)
+            {
+                <FormField Label="Priced in" For="pr-currency">
+                    <select id="pr-currency" class="input input-select" @onchange="e => { _currency = e.Value?.ToString(); Load(); }">
+                        @foreach (var c in multi.Currencies)
+                        {
+                            <option value="@c.Unique" selected="@(c.Unique == multi.CurrencyUnique)">@c.Label</option>
+                        }
+                    </select>
+                </FormField>
+            }
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || _selected is null)" @onclick="OpenAdd"><Icon Name="plus" /> Add price</button>
+            <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="OpenRemoveOld">Remove old prices</button>
+            <button type="button" class="btn btn-danger" disabled="@(!CanEdit || _view is null)" @onclick="AskDeleteCommodity"><Icon Name="trash" /> Delete commodity</button>
+            <a class="btn" href="@(Ui.Invest + "/quotes")">Update from CSV</a>
+        </div>
+
+        <FormError Message="@Error" />
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only; prices can be viewed but not changed." : "Your role can view prices but not change them.")</span></div>
+        }
+
+        @if (_view is null)
+        {
+            <EmptyState Icon="chart" Title="Choose a security or currency" Text="Pick an entry above to see its price history. The number in brackets is the count of stored prices." />
+        }
+        else
+        {
+            var v = _view;
+            <div class="grid grid-4">
+                <StatTile Label="Latest price" Text="@(v.Rows.Count == 0 ? "none" : Ui.Price(v.Rows[0].Value) + " " + v.CurrencyCode)" Note="@(v.Rows.Count == 0 ? "" : Money.Date(v.Rows[0].Date))" />
+                <StatTile Label="Prices stored" Text="@v.Rows.Count.ToString(CultureInfo.InvariantCulture)" Note="@("in " + v.CurrencyCode)" />
+                <StatTile Label="Highest" Text="@(v.Rows.Count == 0 ? "" : Ui.Price(v.Rows.Max(r => r.Value)!))" />
+                <StatTile Label="Lowest" Text="@(v.Rows.Count == 0 ? "" : Ui.Price(v.Rows.Min(r => r.Value)!))" />
+            </div>
+
+            @if (v.Rows.Count > 1)
+            {
+                <section class="card" aria-label="Price chart">
+                    <LineChart Categories="v.ChartDates" Series="v.ChartSeries" Title="@(v.Name + " in " + v.CurrencyCode)" AriaLabel="@("Price history of " + v.Name)" Height="280" ValueFormat="@(d => d.ToString("#,0.####", CultureInfo.InvariantCulture))" />
+                </section>
+            }
+
+            <section class="card card-flush" aria-labelledby="pr-table-heading">
+                <div class="card-header">
+                    <h2 id="pr-table-heading">@v.Name prices in @v.CurrencyCode</h2>
+                    <DownloadButton Label="CSV" FileName="@(v.Symbol + "-prices.csv")" Text="@(() => Csv(v))" Disabled="@(v.Rows.Count == 0)" />
+                </div>
+                <DataTable TItem="PriceRow" Items="v.Rows" PageSize="50" Caption="Stored prices, newest first" Key="@(r => r.Id)" EmptyText="No prices are stored for this pair.">
+                    <Column TItem="PriceRow" Title="Date" Value="@(r => Money.Date(r.Date))" InitialSort="desc" />
+                    <Column TItem="PriceRow" Title="Price" Numeric SortBy="@(r => r.Value)"><Template Context="r">@Ui.Price(r.Value)</Template></Column>
+                    <Column TItem="PriceRow" Title="Type" Value="@(r => r.Type)" />
+                    <Column TItem="PriceRow" Title="Source" Value="@(r => Ui.Humanize(r.Source.ToString()))" />
+                    <Column TItem="PriceRow" Title="Actions" Sortable="false" Align="right">
+                        <Template Context="r">
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenEdit(r)" aria-label="@("Edit the price of " + Money.Date(r.Date))"><Icon Name="edit" /> Edit</button>
+                            <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => _deleteId = r.Id" aria-label="@("Delete the price of " + Money.Date(r.Date))"><Icon Name="trash" /> Delete</button>
+                        </Template>
+                    </Column>
+                </DataTable>
+            </section>
+        }
+    </div>
+
+    <Modal Visible="_formOpen" Title="@(_editId is null ? "Add price" : "Edit price")" Size="sm" OnClose="() => _formOpen = false">
+        <ChildContent>
+            <form class="form" @onsubmit="() => SavePrice(false)" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_formError" />
+                <FormField Label="Date" For="pf-date" Required><DateInput Id="pf-date" Value="_fDate" ValueChanged="d => { _fDate = d; ResetConfirm(); }" Required /></FormField>
+                <FormField Label="Currency" For="pf-currency" Required><CommodityPicker Id="pf-currency" Value="@_fCurrency" ValueChanged="c => { _fCurrency = c; ResetConfirm(); }" /></FormField>
+                <FormField Label="Price" For="pf-value" Required Hint="Units of the currency for one unit of the security.">
+                    <AmountInput @key="_formVersion" Id="pf-value" @bind-Value="_fValue" ErrorChanged="m => _valueInvalid = m is not null" Fraction="1000000" AllowNegative="false" />
+                </FormField>
+                <FormField Label="Type" For="pf-type">
+                    <select id="pf-type" class="input input-select" @bind="_fType">
+                        @foreach (string t in PriceEditor.PriceTypes) { <option value="@t">@t</option> }
+                    </select>
+                </FormField>
+                @if (_confirmReplace)
+                {
+                    <div class="alert alert-warning" role="alert"><Icon Name="warning" /><span>A price already exists for that day (@_existingText). Save again to replace it.</span></div>
+                }
+                <button type="submit" class="sr-only" tabindex="-1">Save</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _formOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="() => SavePrice(_confirmReplace)">@(_confirmReplace ? "Replace existing price" : "Save")</button>
+        </Footer>
+    </Modal>
+
+    <Modal Visible="_removeOpen" Title="Remove old prices" Size="sm" OnClose="() => _removeOpen = false">
+        <ChildContent>
+            <form class="form" @onsubmit="RemoveOld" @onsubmit:preventDefault novalidate>
+                <FormError Message="@_formError" />
+                <FormField Label="Remove prices dated before" For="ro-date" Required><DateInput Id="ro-date" @bind-Value="_roBefore" Required /></FormField>
+                <fieldset>
+                    <legend>Which prices</legend>
+                    <label class="checkbox"><input type="checkbox" @bind="_roQuote" /> Fetched quotes</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_roUser" /> Entered by the user</label>
+                    <label class="checkbox"><input type="checkbox" @bind="_roApp" /> Added by the program (from transactions)</label>
+                </fieldset>
+                <FormField Label="Keep" For="ro-keep">
+                    <select id="ro-keep" class="input input-select" @bind="_roKeep">
+                        <option value="@PriceRemoveKeep.None">Nothing (delete all of them)</option>
+                        <option value="@PriceRemoveKeep.LastWeekly">The last price of each week</option>
+                        <option value="@PriceRemoveKeep.LastMonthly">The last price of each month</option>
+                        <option value="@PriceRemoveKeep.LastQuarterly">The last price of each quarter</option>
+                        <option value="@PriceRemoveKeep.LastPeriod">The last price of each fiscal year</option>
+                        <option value="@PriceRemoveKeep.Scaled">Scaled: weekly beyond 6 months, monthly beyond a year</option>
+                    </select>
+                </FormField>
+                <label class="checkbox"><input type="checkbox" @bind="_roOnlySelected" disabled="@(_view is null)" /> Only @(_view?.Name ?? "the selected commodity")</label>
+                <button type="submit" class="sr-only" tabindex="-1">Remove</button>
+            </form>
+        </ChildContent>
+        <Footer>
+            <button type="button" class="btn" @onclick="() => _removeOpen = false">Cancel</button>
+            <button type="button" class="btn btn-danger" @onclick="RemoveOld">Remove</button>
+        </Footer>
+    </Modal>
+
+    <ConfirmDialog Visible="@(_deleteId is not null)" Title="Delete this price?" Danger ConfirmText="Delete" Message="The price is removed from the price list. Reports that value holdings on that day fall back to the nearest other price."
+                   OnConfirm="DeletePrice" OnCancel="() => _deleteId = null" />
+
+    <ConfirmDialog Visible="_deleteCommodity" Title="Delete commodity?" Danger ConfirmText="Delete commodity" Message="@_deleteCommodityText"
+                   OnConfirm="DeleteCommodity" OnCancel="() => _deleteCommodity = false" />
+</RequireBook>
+
+@code {
+    private sealed record CommodityOption(string Unique, string Label, int Count);
+    private sealed record PriceRow(Guid Id, DateOnly Date, Rational Value, string Type, PriceSource Source);
+    private sealed record View(string Name, string Symbol, string CurrencyUnique, string CurrencyCode, List<CommodityOption> Currencies, List<PriceRow> Rows,
+        IReadOnlyList<string> ChartDates, IReadOnlyList<ChartSeriesModel> ChartSeries);
+
+    [SupplyParameterFromQuery(Name = "commodity")] public string? Commodity { get; set; }
+
+    private List<CommodityOption> _commodities = new();
+    private View? _view;
+    private string? _selected, _currency, _appliedQuery;
+    private bool _formOpen, _confirmReplace, _removeOpen, _deleteCommodity, _valueInvalid;
+    private int _formVersion;
+    private Guid? _editId, _deleteId;
+    private DateOnly? _fDate, _roBefore;
+    private string? _fCurrency, _formError, _existingText, _deleteCommodityText;
+    private Rational? _fValue;
+    private string _fType = "last";
+    private bool _roQuote = true, _roUser, _roApp, _roOnlySelected;
+    private PriceRemoveKeep _roKeep = PriceRemoveKeep.LastMonthly;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    protected override void OnParametersSet()
+    {
+        if (_appliedQuery == (Commodity ?? "")) return;
+        _appliedQuery = Commodity ?? "";
+        _selected = string.IsNullOrEmpty(Commodity) ? null : Commodity;
+        _currency = null;
+        Load();
+    }
+
+    protected override void OnBookChanged() => Load();
+
+    private void GoCommodity(ChangeEventArgs e)
+    {
+        string? unique = e.Value?.ToString();
+        Nav.NavigateTo(Ui.Invest + "/prices" + (string.IsNullOrEmpty(unique) ? "" : "?commodity=" + Uri.EscapeDataString(unique)));
+    }
+
+    private void Load()
+    {
+        _commodities = ReadOr(new List<CommodityOption>(), book =>
+        {
+            var counts = book.Prices.All.GroupBy(p => p.Commodity).ToDictionary(g => g.Key, g => g.Count());
+            return book.Commodities.All
+                .Where(c => !c.IsCurrency || counts.ContainsKey(c))
+                .OrderBy(c => c.IsCurrency).ThenBy(c => c.Mnemonic, StringComparer.OrdinalIgnoreCase)
+                .Select(c => new CommodityOption(c.UniqueName, c.Mnemonic + (string.IsNullOrEmpty(c.FullName) || c.FullName == c.Mnemonic ? "" : " - " + c.FullName), counts.GetValueOrDefault(c)))
+                .ToList();
+        });
+        _view = _selected is not { } unique || !Host.IsOpen ? null : ReadOr<View?>(null, book =>
+        {
+            var commodity = book.Commodities.LookupUnique(unique);
+            if (commodity is null) return null;
+            var all = book.Prices.GetPrices(commodity);
+            var currencies = all.Select(p => p.Currency).Distinct().ToList();
+            var currency = currencies.FirstOrDefault(c => c.UniqueName == _currency) ?? currencies.FirstOrDefault(c => ReferenceEquals(c, new QuoteService(book, new QuoteSourceRegistry()).GetQuoteCurrency(commodity)))
+                ?? currencies.FirstOrDefault() ?? new QuoteService(book, new QuoteSourceRegistry()).GetQuoteCurrency(commodity);
+            var rows = all.Where(p => ReferenceEquals(p.Currency, currency)).OrderByDescending(p => p.Time)
+                .Select(p => new PriceRow(p.Id, p.Date, p.Value, p.Type ?? "", p.Source)).ToList();
+            // chart: oldest first, thinned to at most 240 points so the SVG stays light
+            var asc = rows.AsEnumerable().Reverse().ToList();
+            int step = Math.Max(1, (int)Math.Ceiling(asc.Count / 240.0));
+            var points = asc.Where((_, i) => i % step == 0 || i == asc.Count - 1).ToList();
+            return new View(commodity.Mnemonic + (string.IsNullOrEmpty(commodity.FullName) || commodity.FullName == commodity.Mnemonic ? "" : " - " + commodity.FullName), commodity.Mnemonic,
+                currency.UniqueName, currency.Mnemonic, currencies.Select(c => new CommodityOption(c.UniqueName, c.Mnemonic, 0)).ToList(), rows,
+                points.Select(p => Money.Date(p.Date)).ToList(),
+                new[] { new ChartSeriesModel(commodity.Mnemonic, points.Select(p => p.Value.ToDouble()).ToList()) });
+        });
+        if (_view is null && _selected is not null && Host.IsOpen && _commodities.All(c => c.Unique != _selected)) _selected = null;
+    }
+
+    private static string Csv(View v)
+    {
+        var sb = new System.Text.StringBuilder("symbol,date,price,currency,type\n");
+        foreach (var r in v.Rows)
+            sb.Append(v.Symbol).Append(',').Append(Money.Date(r.Date)).Append(',').Append(r.Value.ToDouble().ToString("0.######", CultureInfo.InvariantCulture)).Append(',')
+              .Append(v.CurrencyCode).Append(',').Append(r.Type).Append('\n');
+        return sb.ToString();
+    }
+
+    // ---- add / edit
+
+    /// <summary>The same-day confirmation belongs to one date and currency: changing either asks again.</summary>
+    private void ResetConfirm()
+    {
+        _confirmReplace = false;
+        _existingText = null;
+    }
+
+    /// <summary>A fresh price box for the dialog (no rejected text from the last time).</summary>
+    private void ResetForm()
+    {
+        _formError = null;
+        _valueInvalid = false;
+        _formVersion++;
+        ResetConfirm();
+    }
+
+    private void OpenAdd()
+    {
+        _editId = null;
+        _fDate = ReadOr<DateOnly?>(null, book => book.Clock.Today());
+        _fCurrency = _view?.CurrencyUnique;
+        _fValue = null;
+        _fType = "last";
+        ResetForm();
+        _formOpen = true;
+    }
+
+    private void OpenEdit(PriceRow row)
+    {
+        _editId = row.Id;
+        _fDate = row.Date;
+        _fCurrency = _view?.CurrencyUnique;
+        _fValue = row.Value;
+        _fType = PriceEditor.PriceTypes.Contains(row.Type) ? row.Type : "unknown";
+        ResetForm();
+        _formOpen = true;
+    }
+
+    private void SavePrice(bool replace)
+    {
+        if (_fDate is not { } date) { _formError = "Enter the date."; return; }
+        if (_valueInvalid) { _formError = "Correct the price first; nothing was saved."; return; }
+        if (_fValue is not { IsPositive: true } value) { _formError = "Enter a price greater than zero."; return; }
+        if (string.IsNullOrEmpty(_fCurrency)) { _formError = "Choose the currency."; return; }
+        _formError = null;
+        bool ok = Try(book =>
+        {
+            var editor = new PriceEditor(book);
+            var commodity = book.Commodities.LookupUnique(_selected ?? "") ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.");
+            var entry = new PriceEntry(commodity, book.Commodities.LookupUnique(_fCurrency), date, value, PriceSource.EditDialog, _fType);
+            Price? existing = _editId is { } id ? book.Prices.All.FirstOrDefault(p => p.Id == id) : null;
+            if (_editId is not null && existing is null) throw new AccountingException(ErrorCode.NotFound, "The price no longer exists.");
+            var result = existing is null ? editor.Save(entry, replace) : editor.Replace(existing, entry, replace);
+            return (result.Status, Errors: string.Join(" ", result.Errors ?? Array.Empty<string>()),
+                Existing: result.Existing is { } x ? Ui.Price(x.Value) + " " + x.Currency.Mnemonic + ", " + Ui.Humanize(x.Source.ToString()).ToLowerInvariant() : null);
+        }, out var outcome);
+        if (!ok) { _formError = Error; return; }
+        switch (outcome.Status)
+        {
+            case PriceSaveStatus.Saved:
+                _formOpen = false;
+                _currency = _fCurrency;
+                Toasts.Success("Price saved.");
+                Load();
+                break;
+            case PriceSaveStatus.NeedsConfirmation:
+                _confirmReplace = true;
+                _existingText = outcome.Existing;
+                break;
+            case PriceSaveStatus.Invalid:
+                _formError = outcome.Errors.Length > 0 ? outcome.Errors : "The price is not valid.";
+                break;
+            default:
+                _formError = "The price was not stored: a price from a preferred source already exists for that day.";
+                break;
+        }
+    }
+
+    private void DeletePrice()
+    {
+        var id = _deleteId;
+        _deleteId = null;
+        Try(book =>
+        {
+            var price = book.Prices.All.FirstOrDefault(p => p.Id == id) ?? throw new AccountingException(ErrorCode.NotFound, "The price no longer exists.");
+            new PriceEditor(book).Delete(price);
+        }, "Price deleted.");
+    }
+
+    // ---- remove old
+
+    private void OpenRemoveOld()
+    {
+        _roBefore ??= ReadOr<DateOnly?>(null, book => book.Clock.Today().AddYears(-1));
+        _roOnlySelected = _view is not null;
+        _formError = null;
+        _removeOpen = true;
+    }
+
+    private void RemoveOld()
+    {
+        if (_roBefore is not { } before) { _formError = "Enter the cut-off date."; return; }
+        PriceRemoveSource sources = 0;
+        if (_roQuote) sources |= PriceRemoveSource.Quote;
+        if (_roUser) sources |= PriceRemoveSource.User;
+        if (_roApp) sources |= PriceRemoveSource.App;
+        if (sources == 0) { _formError = "Tick at least one kind of price."; return; }
+        _formError = null;
+        if (!Try(book =>
+            {
+                IEnumerable<Commodity>? only = _roOnlySelected && _selected is not null && book.Commodities.LookupUnique(_selected) is { } c ? new[] { c } : null;
+                return new PriceEditor(book).RemoveOld(only, before, sources, _roKeep);
+            }, out int removed)) { _formError = Error; return; }
+        _removeOpen = false;
+        Toasts.Success(removed == 0 ? "No prices matched; nothing was removed." : removed + " prices removed.");
+    }
+
+    // ---- delete commodity
+
+    private void AskDeleteCommodity()
+    {
+        if (_selected is null) return;
+        var check = ReadOr<(bool Can, string? Message)?>(null, book =>
+        {
+            var c = book.Commodities.LookupUnique(_selected);
+            if (c is null) return null;
+            var r = new PriceEditor(book).CheckDeleteCommodity(c);
+            return (r.CanDelete, r.Message);
+        });
+        if (check is not { } result) return;
+        if (!result.Can) { Error = result.Message; return; }
+        Error = null;
+        _deleteCommodityText = result.Message ?? "The commodity is not used by any account and has no prices. Delete it from the book?";
+        _deleteCommodity = true;
+    }
+
+    private void DeleteCommodity()
+    {
+        _deleteCommodity = false;
+        if (!Try(book =>
+            {
+                var c = book.Commodities.LookupUnique(_selected ?? "") ?? throw new AccountingException(ErrorCode.NotFound, "The commodity no longer exists.");
+                new PriceEditor(book).DeleteCommodity(c, deletePrices: true);
+            }, "Commodity deleted.")) return;
+        Nav.NavigateTo(Ui.Invest + "/prices");
+    }
+}

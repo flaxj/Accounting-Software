@@ -1,0 +1,678 @@
+@page "/banking/reconcile/{AccountId:guid}"
+@inherits BankingPage
+@inject NavigationManager Nav
+
+<PageTitle>Reconcile @_name</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="@("Reconcile " + _name)" Subtitle="@Subtitle"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Reconcile", AreaNav.Reconcile), new Crumb(_name) })">
+    <Actions>
+        <a class="btn" href="@($"{AreaNav.Reconcile}/{AccountId}/history")"><Icon Name="trail" /> History</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (!_exists)
+    {
+        <EmptyState Icon="warning" Title="Account not found" Text="This account does not exist in the open book.">
+            <a class="btn btn-primary" href="@AreaNav.Reconcile">Back to the account list</a>
+        </EmptyState>
+    }
+    else if (ReadOnlyReason is not null && _phase != Phase.Done)
+    {
+        <div class="alert alert-info" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason Reconciling changes the book.</span></div>
+    }
+    else if (_phase == Phase.Start)
+    {
+        <ol class="bk-steps" aria-label="Steps">
+            <li class="current">Statement</li>
+            <li>Mark transactions</li>
+            <li>Finish</li>
+        </ol>
+        <form class="form card" @onsubmit="Begin" @onsubmit:preventDefault novalidate>
+            <h2 class="mt-0">Statement information</h2>
+            <FormError Message="@Error" />
+            @if (_fromPostponed)
+            {
+                <div class="alert alert-warning" role="status">
+                    <Icon Name="info" />
+                    <span>These values come from a postponed reconciliation.
+                        <button type="button" class="link" @onclick="DiscardPostponed">Discard the postponed statement</button></span>
+                </div>
+            }
+            <div class="form-grid">
+                <FormField Label="Statement date" For="rec-date" Required Error="@_dateError"
+                           Hint="@(_daysAhead > 0 ? $"This date is {Bk.Int(_daysAhead)} day(s) in the future." : null)">
+                    <DateInput Id="rec-date" Value="_date" ValueChanged="DateChanged" Required />
+                </FormField>
+                <FormField Label="@("Ending balance" + (_commodity is null ? "" : " (" + _commodity.Mnemonic + ")"))" For="rec-ending" Required Error="@_endingError"
+                           Hint="As printed on the statement. Arithmetic is allowed.">
+                    <AmountInput Id="rec-ending" Value="_ending" ValueChanged="EndingChanged" Commodity="_commodity" />
+                </FormField>
+            </div>
+            @if (_canChildren)
+            {
+                <label class="checkbox"><input type="checkbox" checked="@_children" @onchange="ChildrenChanged" /> Include sub-accounts</label>
+            }
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Start reconciling</button>
+                @if (_interestKind != InterestEntryKind.None)
+                {
+                    <button type="button" class="btn" @onclick="OpenInterest">@InterestButton</button>
+                }
+                <a class="btn btn-ghost" href="@AreaNav.Reconcile">Cancel</a>
+            </div>
+        </form>
+    }
+    else if (_phase == Phase.Marking)
+    {
+        <ol class="bk-steps" aria-label="Steps">
+            <li class="done">Statement</li>
+            <li class="current">Mark transactions</li>
+            <li>Finish</li>
+        </ol>
+        <FormError Message="@Error" />
+        <div class="bk-toolbar no-print">
+            <button type="button" class="btn" disabled="@_busy" @onclick="() => MarkAll(true, true)">Mark all up to statement date</button>
+            <button type="button" class="btn" disabled="@_busy" @onclick="() => MarkAll(false, false)">Unmark all</button>
+            @if (_autoClearEnabled)
+            {
+                <button type="button" class="btn" disabled="@_busy" @onclick="RunAutoClear"><Icon Name="check" /> @(_busy ? "Searching..." : "Auto-clear")</button>
+            }
+            <button type="button" class="btn" disabled="@(_busy || _totals.IsBalanced)" @onclick="OpenBalance">Balance...</button>
+            @if (_interestKind != InterestEntryKind.None)
+            {
+                <button type="button" class="btn" disabled="@_busy" @onclick="OpenInterest">@InterestButton</button>
+            }
+            <button type="button" class="btn" disabled="@_busy" @onclick="OpenStatement"><Icon Name="edit" /> Statement information...</button>
+            <button type="button" class="btn" disabled="@_busy" @onclick="() => LoadSession(true)"><Icon Name="refresh" /> Refresh</button>
+            <span class="spacer"></span>
+            <label class="bk-inline" for="rec-sort">Sort by
+                <select id="rec-sort" class="input bk-narrow" value="@_sort" @onchange="SortChanged">
+                    <option value="date">Date</option>
+                    <option value="num">Number</option>
+                    <option value="amount">Amount</option>
+                    <option value="desc">Description</option>
+                </select>
+            </label>
+        </div>
+        @if (_autoMessage is not null)
+        {
+            <div class="alert alert-info mb-2" role="status"><Icon Name="info" /> <span>@_autoMessage</span></div>
+        }
+        <div class="bk-panes">
+            <ReconcilePane Title="@_labels.Debit" Rows="_debits" Total="_totals.Debits" Commodity="_commodity" ShowAccount="_sessionChildren"
+                           Disabled="_busy" OnToggle="Toggle" OnMarkAll="m => MarkPane(_debits, m)" />
+            <ReconcilePane Title="@_labels.Credit" Rows="_credits" Total="_totals.Credits" Commodity="_commodity" ShowAccount="_sessionChildren"
+                           Disabled="_busy" OnToggle="Toggle" OnMarkAll="m => MarkPane(_credits, m)" />
+        </div>
+        <div class="bk-totals" role="status" aria-live="polite" aria-label="Reconcile totals">
+            <dl><dt>Statement date</dt><dd>@Money.Date(_sessionDate)</dd></dl>
+            <dl><dt>Starting balance</dt><dd>@Money.Format(_totals.Starting, _commodity)</dd></dl>
+            <dl><dt>Ending balance</dt><dd>@Money.Format(_totals.Ending, _commodity)</dd></dl>
+            <dl><dt>Reconciled balance</dt><dd>@Money.Format(_totals.Reconciled, _commodity)</dd></dl>
+            <dl class="@(_totals.IsBalanced ? "bk-diff-ok" : "bk-diff-off")">
+                <dt>Difference</dt>
+                <dd>@Money.Format(_totals.Difference, _commodity) @(_totals.IsBalanced ? "(balanced)" : "")</dd>
+            </dl>
+            <span class="spacer"></span>
+            <button type="button" class="btn" @onclick="AskCancel">Cancel</button>
+            <button type="button" class="btn" disabled="@_busy" @onclick="Postpone">Postpone</button>
+            <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="AskFinish"><Icon Name="check" /> Finish</button>
+        </div>
+    }
+    else
+    {
+        <ol class="bk-steps" aria-label="Steps">
+            <li class="done">Statement</li>
+            <li class="done">Mark transactions</li>
+            <li class="current">Finish</li>
+        </ol>
+        <div class="card stack">
+            <div class="alert alert-success" role="status"><Icon Name="check" /> <span>@_doneMessage</span></div>
+            @if (_payCard is not null)
+            {
+                <form class="form" @onsubmit="RecordPayment" @onsubmit:preventDefault novalidate>
+                    <h2 class="mb-0">Pay the credit card?</h2>
+                    <p class="muted mt-0">The statement shows a balance owing. Record the payment now, or skip this step.</p>
+                    <FormError Message="@Error" />
+                    <div class="form-grid">
+                        <FormField Label="Pay from" For="pay-from" Required Error="@_payFromError">
+                            <AccountPicker Id="pay-from" @bind-Value="_payFrom" Types="@PayFromTypes" />
+                        </FormField>
+                        <FormField Label="Amount" For="pay-amount" Required Error="@_payAmountError">
+                            <AmountInput Id="pay-amount" @bind-Value="_payAmount" Commodity="_commodity" AllowNegative="false" />
+                        </FormField>
+                        <FormField Label="Date" For="pay-date" Required>
+                            <DateInput Id="pay-date" @bind-Value="_payDate" Required />
+                        </FormField>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" class="btn btn-primary">Record payment</button>
+                        <button type="button" class="btn btn-ghost" @onclick="() => _payCard = null">Skip</button>
+                    </div>
+                </form>
+            }
+            <div class="row">
+                <a class="btn btn-primary" href="@AreaNav.Reconcile">Back to the account list</a>
+                <a class="btn" href="@($"{AreaNav.Reconcile}/{AccountId}/history")">Reconcile history</a>
+                <a class="btn" href="@("/ledger")">Open the ledger</a>
+            </div>
+        </div>
+    }
+</RequireBook>
+
+<Modal Visible="_interestOpen" Title="@InterestTitle" Size="md" OnClose="() => _interestOpen = false" CloseOnBackdrop="false">
+    <ChildContent>
+        <form class="form" id="interest-form" @onsubmit="PostInterest" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <div class="form-grid">
+                <FormField Label="Amount" For="int-amount" Required Error="@_intAmountError">
+                    <AmountInput Id="int-amount" @bind-Value="_intAmount" Commodity="_commodity" AllowNegative="false" />
+                </FormField>
+                <FormField Label="Date" For="int-date" Required Error="@_intDateError">
+                    <DateInput Id="int-date" @bind-Value="_intDate" Required />
+                </FormField>
+                <FormField Label="@(_interestKind == InterestEntryKind.Charge ? "Expense account" : "Income account")" For="int-account" Required Error="@_intAccountError">
+                    <AccountPicker Id="int-account" @bind-Value="_intAccount" Types="@InterestTypes" />
+                </FormField>
+                <FormField Label="Description" For="int-desc" Hint="Leave empty for the standard text.">
+                    <input id="int-desc" class="input" @bind="_intDesc" maxlength="120" />
+                </FormField>
+            </div>
+            <label class="checkbox"><input type="checkbox" @bind="_intAuto" /> Open this dialog automatically when a reconciliation of this account starts</label>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="CloseInterest">Cancel</button>
+        <button type="submit" form="interest-form" class="btn btn-primary">Post entry</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_statementOpen" Title="Statement information" Size="md" OnClose="() => _statementOpen = false">
+    <ChildContent>
+        <form class="form" id="statement-form" @onsubmit="ApplyStatement" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <div class="form-grid">
+                <FormField Label="Statement date" For="st-date" Required Error="@_stDateError">
+                    <DateInput Id="st-date" @bind-Value="_stDate" Required />
+                </FormField>
+                <FormField Label="Ending balance" For="st-ending" Required Error="@_stEndingError">
+                    <AmountInput Id="st-ending" @bind-Value="_stEnding" Commodity="_commodity" />
+                </FormField>
+            </div>
+            @if (_canChildren)
+            {
+                <label class="checkbox"><input type="checkbox" @bind="_stChildren" /> Include sub-accounts</label>
+            }
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _statementOpen = false">Cancel</button>
+        <button type="submit" form="statement-form" class="btn btn-primary">Apply</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_balanceOpen" Title="Post a balancing entry" Size="md" OnClose="() => _balanceOpen = false">
+    <ChildContent>
+        <form class="form" id="balance-form" @onsubmit="PostBalance" @onsubmit:preventDefault novalidate>
+            <p class="mt-0">Posts <strong>@Money.Format(_totals.Difference, _commodity)</strong> on @Money.Date(_sessionDate) so that the difference becomes zero, and marks the new entry.</p>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Other account" For="bal-account" Hint="Leave empty to post against the book's imbalance account.">
+                <AccountPicker Id="bal-account" @bind-Value="_balAccount" />
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _balanceOpen = false">Cancel</button>
+        <button type="submit" form="balance-form" class="btn btn-primary">Post entry</button>
+    </Footer>
+</Modal>
+
+<ConfirmDialog Visible="_confirmFinish" Title="The account is not balanced" ConfirmText="Finish anyway" Danger
+               Message="@($"The difference is {Money.Format(_totals.Difference, _commodity)}. Finishing now records the marked transactions as reconciled although the statement does not agree.")"
+               OnConfirm="() => Finish(true)" OnCancel="() => _confirmFinish = false" />
+<ConfirmDialog Visible="_confirmCancel" Title="Discard the marks?" ConfirmText="Discard" Danger
+               Message="You have changed which transactions are marked. Cancelling discards these marks; nothing is written to the book."
+               OnConfirm="LeavePage" OnCancel="() => _confirmCancel = false" />
+
+@code {
+    private enum Phase { Start, Marking, Done }
+
+    [Parameter] public Guid AccountId { get; set; }
+
+    private static readonly AccountType[] InterestTypes = { AccountType.Income, AccountType.Expense };
+    private static readonly AccountType[] PayFromTypes = { AccountType.Bank, AccountType.Cash, AccountType.Asset };
+
+    // account
+    private Guid _loadedFor;
+    private bool _exists = true;
+    private string _name = "";
+    private AccountType _type;
+    private Commodity? _commodity;
+    private (string Debit, string Credit) _labels = ("Debits", "Credits");
+
+    // start dialog
+    private Phase _phase = Phase.Start;
+    private DateOnly? _date;
+    private Rational? _ending;
+    private bool _endingTouched, _children, _canChildren, _fromPostponed, _autoInterest, _autoInterestOffered;
+    private InterestEntryKind _interestKind;
+    private int _daysAhead;
+    private string? _dateError, _endingError;
+
+    // session
+    private ReconcileSession? _session;
+    private object? _token;
+    private List<ReconcileRowVm> _debits = new(), _credits = new();
+    private ReconcileTotalsVm _totals = ReconcileTotalsVm.Empty;
+    private DateOnly _sessionDate;
+    private bool _sessionChildren, _autoClearEnabled, _busy, _hasChanges;
+    /// <summary>True while a mutation that works on the session runs. The book notifies synchronously from inside
+    /// the engine call (first change of a clean book, and after the gate), so <see cref="OnBookChanged"/> must not
+    /// refresh the session then: the engine may be enumerating its rows. The caller reloads afterwards.</summary>
+    private bool _inSessionWrite;
+    private bool _refreshAfterBusy;
+    private string _sort = "date";
+    private string? _autoMessage;
+
+    // dialogs
+    private string? _dialogError;
+    private bool _interestOpen, _intAuto;
+    private Rational? _intAmount;
+    private DateOnly? _intDate;
+    private Guid? _intAccount;
+    private string _intDesc = "";
+    private string? _intAmountError, _intDateError, _intAccountError;
+
+    private bool _statementOpen, _stChildren;
+    private DateOnly? _stDate;
+    private Rational? _stEnding;
+    private string? _stDateError, _stEndingError;
+
+    private bool _balanceOpen;
+    private Guid? _balAccount;
+    private bool _confirmFinish, _confirmCancel;
+
+    // done
+    private string _doneMessage = "";
+    private Guid? _payCard, _payFrom;
+    private Rational? _payAmount;
+    private DateOnly? _payDate;
+    private string? _payFromError, _payAmountError;
+
+    private sealed record ReconcileTotalsVm(Rational Starting, Rational Ending, Rational Reconciled, Rational Difference, Rational Debits, Rational Credits, bool IsBalanced)
+    {
+        public static ReconcileTotalsVm Empty { get; } = new(Rational.Zero, Rational.Zero, Rational.Zero, Rational.Zero, Rational.Zero, Rational.Zero, true);
+    }
+
+    private string? Subtitle => _phase switch
+    {
+        Phase.Marking => "Tick the transactions that appear on the statement until the difference is zero",
+        Phase.Done => null,
+        _ => _exists ? Bk.TypeName(_type) + " account" : null,
+    };
+
+    private string InterestButton => _interestKind == InterestEntryKind.Charge ? "Enter interest charge..." : "Enter interest payment...";
+    private string InterestTitle => _interestKind == InterestEntryKind.Charge ? "Interest charge" : "Interest payment";
+
+    private bool SessionAlive => _session is { IsClosed: false } && IsCurrentBook(_token);
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedFor == AccountId) return;
+        // another account in the same component instance: start over
+        _phase = Phase.Start;
+        _session = null;
+        _date = null;
+        _endingTouched = false;
+        _autoInterestOffered = false;
+        Error = null;
+        LoadStart();
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (AccountId == Guid.Empty) return;                    // parameters not set yet
+        if (_inSessionWrite) return;                            // re-entered from our own engine call; the caller reloads
+        if (_phase == Phase.Marking)
+        {
+            if (!IsCurrentBook(_token))
+            {
+                // the book was closed or replaced under the session
+                _session = null;
+                _phase = Phase.Start;
+                _date = null;
+                _endingTouched = false;
+                LoadStart();
+                if (HasBook) Error = "The book was reopened, so the reconciliation was started over. Nothing was written.";
+            }
+            else if (_busy) _refreshAfterBusy = true;           // auto-clear holds the book; it reloads when done
+            else LoadSession(true);
+        }
+        else if (_phase == Phase.Start) LoadStart();
+    }
+
+    /// <summary>Runs a mutation that hands the session to the engine, with <see cref="OnBookChanged"/> held off.</summary>
+    private string? SessionExec(Action<Book> work)
+    {
+        _inSessionWrite = true;
+        try { return Exec(work); }
+        finally { _inSessionWrite = false; }
+    }
+
+    // ------------------------------------------------------------------ start
+
+    private void LoadStart()
+    {
+        _loadedFor = AccountId;
+        Guid id = AccountId;
+        bool keep = _date is not null;
+        ReadOr(0, book =>
+        {
+            var account = book.FindAccount(id);
+            _exists = account is not null && account.Commodity is not null && !account.IsRoot;
+            if (!_exists || account is null) { _name = "account"; return 0; }
+            _name = account.FullName;
+            _type = account.Type;
+            _commodity = account.Commodity;
+            _labels = Bk.ColumnLabels(account.Type);
+            var svc = new ReconciliationService(book);
+            var d = svc.GetDefaults(account);
+            _canChildren = d.CanIncludeChildren && account.Children.Count > 0;
+            _fromPostponed = d.FromPostponed;
+            _interestKind = d.InterestKind;
+            _autoInterest = d.AutoInterest;
+            if (!keep)
+            {
+                _date = d.StatementDate;
+                _children = d.IncludeChildren;
+                _ending = d.EndingBalanceDisplay;
+            }
+            else if (!_endingTouched && !_fromPostponed && _date is { } date)
+                _ending = svc.SuggestedEndingBalanceDisplay(account, date, _children);
+            _daysAhead = _date is { } dd ? svc.DaysAfterToday(dd) : 0;
+            return 0;
+        });
+        if (_exists && _autoInterest && !_autoInterestOffered && _interestKind != InterestEntryKind.None && CanEdit)
+        {
+            _autoInterestOffered = true;
+            OpenInterest();
+        }
+    }
+
+    private void Suggest()
+    {
+        Guid id = AccountId;
+        if (_date is not { } date) { _daysAhead = 0; return; }
+        Error = Peek(book =>
+        {
+            var svc = new ReconciliationService(book);
+            var account = book.GetAccount(id);
+            if (!_endingTouched) _ending = svc.SuggestedEndingBalanceDisplay(account, date, _children);
+            _daysAhead = svc.DaysAfterToday(date);
+        });
+    }
+
+    private void DateChanged(DateOnly? value) { _date = value; _dateError = null; Suggest(); }
+    private void ChildrenChanged(ChangeEventArgs e) { _children = e.Value is true; Suggest(); }
+    private void EndingChanged(Rational? value) { _ending = value; _endingTouched = value is not null; _endingError = null; if (value is null) Suggest(); }
+
+    private void DiscardPostponed()
+    {
+        Guid id = AccountId;
+        if (!Try(book => new ReconciliationService(book).ClearPostponed(book.GetAccount(id)), "The postponed statement was discarded.")) return;
+        _date = null;
+        _endingTouched = false;
+        LoadStart();
+    }
+
+    private void Begin()
+    {
+        _dateError = _date is null ? "Enter the statement date." : null;
+        _endingError = _ending is null ? "Enter the ending balance of the statement." : null;
+        if (_dateError is not null || _endingError is not null) return;
+        Guid id = AccountId;
+        DateOnly date = _date!.Value;
+        Rational ending = _ending!.Value;
+        if (!Try(book => new ReconciliationService(book).Begin(book.GetAccount(id), date, ending, _children), out ReconcileSession? session) || session is null) return;
+        _session = session;
+        _token = BookToken();
+        _phase = Phase.Marking;
+        _autoMessage = null;
+        LoadSession(false);
+    }
+
+    // ------------------------------------------------------------------ marking
+
+    private void LoadSession(bool refresh)
+    {
+        if (!SessionAlive) return;
+        var session = _session!;
+        string? error = Peek(book =>
+        {
+            var svc = new ReconciliationService(book);
+            if (refresh) session.Refresh();
+            var t = svc.GetTotals(session);
+            _totals = new ReconcileTotalsVm(t.StartingDisplay, t.EndingDisplay, t.ReconciledDisplay, t.DifferenceDisplay, t.Debits.Abs(), t.Credits.Abs(), t.IsBalanced);
+            _sessionDate = session.StatementDate;
+            _sessionChildren = session.IncludeChildren;
+            _autoClearEnabled = svc.Preferences.EnableAutoClear;
+            _hasChanges = session.HasChanges;
+            var rows = session.Rows.Select(r => (r.IsDebit, Vm: new ReconcileRowVm(r.Split.Id, r.Date, r.Num, r.Description, r.Split.Account?.Name ?? "",
+                r.Amount, r.Marked, r.AfterStatementDate))).ToList();
+            _debits = Sort(rows.Where(r => r.IsDebit).Select(r => r.Vm));
+            _credits = Sort(rows.Where(r => !r.IsDebit).Select(r => r.Vm));
+        });
+        if (error is not null) Error = error;
+    }
+
+    private List<ReconcileRowVm> Sort(IEnumerable<ReconcileRowVm> rows) => (_sort switch
+    {
+        "num" => rows.OrderBy(r => r.Num.Length).ThenBy(r => r.Num, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Date),
+        "amount" => rows.OrderBy(r => r.Amount).ThenBy(r => r.Date),
+        "desc" => rows.OrderBy(r => r.Description, StringComparer.OrdinalIgnoreCase).ThenBy(r => r.Date),
+        _ => rows.OrderBy(r => r.Date),
+    }).ToList();
+
+    private void SortChanged(ChangeEventArgs e) { _sort = e.Value?.ToString() ?? "date"; if (!_busy) LoadSession(false); }
+
+    /// <summary>Runs something on the open session inside the read gate (marking never writes to the book).</summary>
+    private void OnSession(Action<ReconciliationService, ReconcileSession> work)
+    {
+        if (!SessionAlive || _busy) return;
+        var session = _session!;
+        Error = Peek(book => work(new ReconciliationService(book), session));
+        LoadSession(false);
+    }
+
+    private void Toggle(Guid splitId) => OnSession((svc, s) => svc.Toggle(s, splitId));
+    private void MarkPane(List<ReconcileRowVm> rows, bool marked) { var ids = rows.Select(r => r.Id).ToList(); OnSession((svc, s) => svc.SetMarked(s, ids, marked)); }
+    private void MarkAll(bool marked, bool upToStatement) => OnSession((svc, s) => svc.SetAllMarked(s, marked, upToStatement));
+
+    private async Task RunAutoClear()
+    {
+        if (!SessionAlive || _busy) return;
+        var session = _session!;
+        _busy = true;
+        _autoMessage = null;
+        await Task.Yield();
+        string? message = null;
+        try
+        {
+            // the search is bounded (three seconds); it runs off the render thread so the page stays responsive
+            Error = await Task.Run(() => Peek(book =>
+            {
+                var svc = new ReconciliationService(book);
+                var result = svc.SuggestAutoClear(session, new AutoClearOptions { TimeLimit = TimeSpan.FromSeconds(3) });
+                message = svc.DescribeAutoClear(session, result);
+                if (result.Error == AutoClearError.None) svc.ApplyAutoClear(session, result);
+            }));
+        }
+        finally { _busy = false; }
+        _autoMessage = message;
+        bool refresh = _refreshAfterBusy;
+        _refreshAfterBusy = false;
+        LoadSession(refresh);
+    }
+
+    private void OpenInterest()
+    {
+        _intAmount = null;
+        _intAccount = null;
+        _intDesc = "";
+        _intDate = _phase == Phase.Marking ? _sessionDate : _date;
+        _intAuto = _autoInterest;
+        _intAmountError = _intDateError = _intAccountError = _dialogError = null;
+        _interestOpen = true;
+    }
+
+    private void CloseInterest() => _interestOpen = false;
+
+    private void PostInterest()
+    {
+        _intAmountError = _intAmount is not { IsPositive: true } ? "Enter a positive amount." : null;
+        _intDateError = _intDate is null ? "Enter the date." : null;
+        _intAccountError = _intAccount is null ? "Choose the other account." : null;
+        if (_intAmountError is not null || _intDateError is not null || _intAccountError is not null) return;
+        Guid id = AccountId, other = _intAccount!.Value;
+        Rational amount = _intAmount!.Value;
+        DateOnly date = _intDate!.Value;
+        string? description = string.IsNullOrWhiteSpace(_intDesc) ? null : _intDesc.Trim();
+        bool auto = _intAuto;
+        var session = _phase == Phase.Marking && SessionAlive ? _session : null;
+        if (_busy) return;
+        _dialogError = SessionExec(book =>
+        {
+            var svc = new ReconciliationService(book);
+            var account = book.GetAccount(id);
+            if (session is not null) svc.EnterInterest(session, book.GetAccount(other), amount, date, adjustEndingBalance: false, description);
+            else svc.EnterInterest(account, book.GetAccount(other), amount, date, description);
+            StatementInfoStore.SetAutoInterest(account, auto);
+        });
+        if (_dialogError is not null) return;
+        _interestOpen = false;
+        _autoInterest = auto;
+        Toasts.Success(InterestTitle + " posted.");
+        if (_phase == Phase.Marking) LoadSession(true); else Suggest();
+    }
+
+    private void OpenStatement()
+    {
+        if (_busy) return;
+        _stDate = _sessionDate;
+        _stEnding = _totals.Ending;
+        _stChildren = _sessionChildren;
+        _stDateError = _stEndingError = _dialogError = null;
+        _statementOpen = true;
+    }
+
+    private void ApplyStatement()
+    {
+        _stDateError = _stDate is null ? "Enter the statement date." : null;
+        _stEndingError = _stEnding is null ? "Enter the ending balance." : null;
+        if (_stDateError is not null || _stEndingError is not null || !SessionAlive || _busy) return;
+        var session = _session!;
+        DateOnly date = _stDate!.Value;
+        Rational ending = _stEnding!.Value;
+        _dialogError = SessionExec(book => new ReconciliationService(book).ChangeStatement(session, date, ending, _stChildren));
+        if (_dialogError is not null) return;
+        _statementOpen = false;
+        LoadSession(false);
+    }
+
+    private void OpenBalance() { if (_busy) return; _balAccount = null; _dialogError = null; _balanceOpen = true; }
+
+    private void PostBalance()
+    {
+        if (!SessionAlive || _busy) return;
+        var session = _session!;
+        Guid? counter = _balAccount;
+        _dialogError = SessionExec(book => new ReconciliationService(book).CreateBalancingEntry(session, counter is { } c ? book.GetAccount(c) : null));
+        if (_dialogError is not null) return;
+        _balanceOpen = false;
+        Toasts.Success("Balancing entry posted.");
+        LoadSession(false);
+    }
+
+    // ------------------------------------------------------------------ finish / postpone / cancel
+
+    private void AskFinish()
+    {
+        if (!SessionAlive || _busy) return;
+        LoadSession(true);
+        if (_totals.IsBalanced) Finish(false); else _confirmFinish = true;
+    }
+
+    private void Finish(bool allowUnbalanced)
+    {
+        _confirmFinish = false;
+        if (!SessionAlive || _busy) return;
+        var session = _session!;
+        int count = 0;
+        Guid? card = null, from = null;
+        Rational? amount = null;
+        DateOnly today = default;
+        string? failure = SessionExec(book =>
+        {
+            var result = new ReconciliationService(book).Finish(session, allowUnbalanced);
+            count = result.ReconciledCount;
+            today = book.Clock.Today();
+            if (result.PaymentSuggestion is { } p)
+            {
+                card = p.CreditCard.Id;
+                from = p.FromAccount?.Id;
+                amount = p.Amount;
+            }
+        });
+        Error = failure;
+        if (failure is not null) { Toasts.Error(failure); LoadSession(true); return; }
+        _session = null;
+        _phase = Phase.Done;
+        _doneMessage = $"{_name} is reconciled to {Money.Date(_sessionDate)}: {Bk.Int(count)} transaction(s) marked as reconciled"
+            + (allowUnbalanced ? $", with an unexplained difference of {Money.Format(_totals.Difference, _commodity)}." : ".");
+        (_payCard, _payFrom, _payAmount, _payDate) = (card, from, amount, today);
+        _payFromError = _payAmountError = null;
+    }
+
+    private void Postpone()
+    {
+        if (!SessionAlive || _busy) return;
+        var session = _session!;
+        string? failure = SessionExec(book => new ReconciliationService(book).Postpone(session));
+        Error = failure;
+        if (failure is not null) { Toasts.Error(failure); LoadSession(true); return; }
+        _session = null;
+        _phase = Phase.Done;
+        _payCard = null;
+        _doneMessage = $"The reconciliation of {_name} was postponed. The marked transactions are now cleared, and the statement date and balance are remembered for next time.";
+    }
+
+    private void AskCancel()
+    {
+        if (_hasChanges) _confirmCancel = true; else LeavePage();
+    }
+
+    private void LeavePage()
+    {
+        _confirmCancel = false;
+        _session = null;                                        // dropping the session is the cancel
+        Nav.NavigateTo(AreaNav.Reconcile);
+    }
+
+    private void RecordPayment()
+    {
+        _payFromError = _payFrom is null ? "Choose the account the payment comes from." : null;
+        _payAmountError = _payAmount is not { IsPositive: true } ? "Enter a positive amount." : null;
+        if (_payFromError is not null || _payAmountError is not null || _payCard is null) return;
+        Guid card = _payCard.Value, from = _payFrom!.Value;
+        Rational amount = _payAmount!.Value;
+        DateOnly? date = _payDate;
+        if (!Try(book => new RegisterService(book).Transfer(new TransferRequest
+            {
+                From = book.GetAccount(from), To = book.GetAccount(card), Amount = amount, Date = date, Description = "Credit card payment",
+            }), "Credit card payment recorded.")) return;
+        _payCard = null;
+    }
+}

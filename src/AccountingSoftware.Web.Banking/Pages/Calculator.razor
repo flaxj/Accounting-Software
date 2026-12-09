@@ -1,0 +1,265 @@
+@page "/banking/calculator"
+@inherits BankingPage
+
+<PageTitle>Financial calculator</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Financial calculator" Subtitle="Time value of money: enter four of the five quantities and calculate the fifth"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Financial calculator") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.Loans">Loans and mortgages</a>
+    </Actions>
+</PageHeader>
+
+<FormError Message="@Error" />
+<div class="grid grid-2">
+    <section class="card" aria-labelledby="tvm-h">
+        <h2 class="mt-0" id="tvm-h">Quantities</h2>
+        <p class="muted">Money you receive is positive, money you pay is negative (a loan: positive present value, negative payment).</p>
+        <form class="bk-tvm" @onsubmit:preventDefault novalidate>
+            @foreach (var f in Fields)
+            {
+                string id = "tvm-" + f.Variable;
+                <label for="@id">@f.Label</label>
+                <input id="@id" class="input" inputmode="decimal" value="@_text[f.Variable]" @onchange="e => SetText(f.Variable, e.Value?.ToString())"
+                       aria-invalid="@(_fieldErrors.ContainsKey(f.Variable) ? "true" : null)" />
+                <span class="bk-inline">
+                    <button type="button" class="btn btn-sm" @onclick="() => Calculate(f.Variable)" aria-label="@("Calculate " + f.Label)"><Icon Name="calculator" /> Calculate</button>
+                    <button type="button" class="btn btn-sm btn-ghost" @onclick="() => SetText(f.Variable, string.Empty)" aria-label="@("Clear " + f.Label)">Clear</button>
+                </span>
+            }
+        </form>
+        @if (_fieldErrors.Count > 0)
+        {
+            <p class="field-error" role="alert">@string.Join(" ", _fieldErrors.Values.Distinct())</p>
+        }
+        @if (_messages.Count > 0)
+        {
+            <div class="alert alert-warning mt-2" role="alert">
+                <Icon Name="warning" />
+                <ul class="bk-list">
+                    @foreach (string m in _messages)
+                    {
+                        <li>@m</li>
+                    }
+                </ul>
+            </div>
+        }
+        <p class="mt-2 mb-0">Total of all payments: <strong>@(_total is { } t ? Bk.Num(t, _precision) : "-")</strong></p>
+    </section>
+
+    <section class="card" aria-labelledby="tvm-o">
+        <h2 class="mt-0" id="tvm-o">Options</h2>
+        <div class="form">
+            <div class="form-grid">
+                <FormField Label="Compounding" For="tvm-cf">
+                    <select id="tvm-cf" class="input" value="@Bk.Int(_cf)" @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int v)) _cf = v; Changed(); }">
+                        @foreach (var f in FinancialFrequency.All)
+                        {
+                            <option value="@Bk.Int(f.PerYear)">@f.Name</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Payments" For="tvm-pf">
+                    <select id="tvm-pf" class="input" value="@Bk.Int(_pf)" @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int v)) _pf = v; Changed(); }">
+                        @foreach (var f in FinancialFrequency.All)
+                        {
+                            <option value="@Bk.Int(f.PerYear)">@f.Name</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Decimal places" For="tvm-prec">
+                    <input id="tvm-prec" type="number" min="0" max="8" class="input bk-narrow" value="@Bk.Int(_precision)" @onchange="e => { if (Bk.TryInt(e.Value?.ToString(), out int v) && v >= 0 && v <= 8) _precision = v; Changed(); }" />
+                </FormField>
+                <FormField Label="First payment (for the schedule)" For="tvm-first">
+                    <DateInput Id="tvm-first" Value="_first" ValueChanged="d => { _first = d; Changed(); }" />
+                </FormField>
+            </div>
+            <fieldset class="fieldset">
+                <legend>Payments are made</legend>
+                <div class="bk-inline" role="radiogroup">
+                    <label class="checkbox"><input type="radio" name="tvm-when" checked="@(!_begin)" @onchange="() => { _begin = false; Changed(); }" /> at the end of each period</label>
+                    <label class="checkbox"><input type="radio" name="tvm-when" checked="@_begin" @onchange="() => { _begin = true; Changed(); }" /> at the beginning</label>
+                </div>
+            </fieldset>
+            <fieldset class="fieldset">
+                <legend>Compounding</legend>
+                <div class="bk-inline" role="radiogroup">
+                    <label class="checkbox"><input type="radio" name="tvm-comp" checked="@_discrete" @onchange="() => { _discrete = true; Changed(); }" /> discrete</label>
+                    <label class="checkbox"><input type="radio" name="tvm-comp" checked="@(!_discrete)" @onchange="() => { _discrete = false; Changed(); }" /> continuous</label>
+                </div>
+            </fieldset>
+            <div class="form-actions">
+                <button type="button" class="btn btn-primary" @onclick="Amortize">Show amortization schedule</button>
+                <button type="button" class="btn" @onclick="Reset">Reset</button>
+            </div>
+        </div>
+    </section>
+</div>
+
+@if (_schedule.Count > 0)
+{
+    <h2 class="mt-4">Amortization schedule</h2>
+    <div class="grid grid-4 mb-2">
+        <div class="tile"><p class="tile-label">Payments</p><p class="tile-value">@Bk.Int(_schedule.Count)</p><p class="tile-note">periods</p></div>
+        <div class="tile"><p class="tile-label">Total paid</p><p class="tile-value">@Money.Number(_totalPaid, _precision)</p><p class="tile-note">principal and interest</p></div>
+        <div class="tile"><p class="tile-label">Total interest</p><p class="tile-value">@Money.Number(_totalInterest, _precision)</p><p class="tile-note">cost of the loan</p></div>
+        <div class="tile"><p class="tile-label">Interest share</p><p class="tile-value">@(_totalPaid.IsZero ? "-" : Bk.Num(Money.ToChartValue(_totalInterest) / Money.ToChartValue(_totalPaid) * 100, 1) + " %")</p><p class="tile-note">of everything paid</p></div>
+    </div>
+    <div class="card mb-2">
+        <LineChart Title="Remaining balance" AriaLabel="Remaining balance over the payments" Categories="_chartLabels" Series="_chartSeries" Height="220" />
+    </div>
+    <DataTable TItem="AmortizationRow" Items="_schedule" PageSize="24" Caption="Amortization schedule" Key="r => r.Period">
+        <Toolbar>
+            <DownloadButton Label="Download CSV" FileName="amortization.csv" ContentType="text/csv" Text="Csv" Class="btn-sm" />
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="AmortizationRow" Title="No." Numeric Value="r => Bk.Int(r.Period)" SortBy="r => r.Period" InitialSort="asc" />
+            <Column TItem="AmortizationRow" Title="Date" Value="r => Money.Date(r.Date)" SortBy="r => r.Date ?? DateOnly.MinValue" />
+            <Column TItem="AmortizationRow" Title="Payment" Numeric Value="r => Money.Number(r.Payment, _precision)" SortBy="r => r.Payment"><Footer>@Money.Number(_totalPaid, _precision)</Footer></Column>
+            <Column TItem="AmortizationRow" Title="Interest" Numeric Value="r => Money.Number(r.Interest, _precision)" SortBy="r => r.Interest"><Footer>@Money.Number(_totalInterest, _precision)</Footer></Column>
+            <Column TItem="AmortizationRow" Title="Principal" Numeric Value="r => Money.Number(r.Principal, _precision)" SortBy="r => r.Principal" />
+            <Column TItem="AmortizationRow" Title="Balance" Numeric Value="r => Money.Number(r.Balance, _precision)" SortBy="r => r.Balance" />
+        </ChildContent>
+    </DataTable>
+}
+
+@code {
+    private sealed record Field(TvmVariable Variable, string Label);
+
+    private static readonly Field[] Fields =
+    {
+        new(TvmVariable.Periods, "Number of payments"),
+        new(TvmVariable.Rate, "Interest rate (% per year)"),
+        new(TvmVariable.PresentValue, "Present value"),
+        new(TvmVariable.Payment, "Periodic payment"),
+        new(TvmVariable.FutureValue, "Future value"),
+    };
+
+    private readonly Dictionary<TvmVariable, string> _text = new();
+    private readonly Dictionary<TvmVariable, string> _fieldErrors = new();
+    private List<string> _messages = new();
+    private int _cf = 12, _pf = 12, _precision = 2;
+    private bool _begin, _discrete = true;
+    private DateOnly? _first;
+    private double? _total;
+
+    private List<AmortizationRow> _schedule = new();
+    private Rational _totalPaid, _totalInterest;
+    private IReadOnlyList<string> _chartLabels = Array.Empty<string>();
+    private IReadOnlyList<ChartSeriesModel> _chartSeries = Array.Empty<ChartSeriesModel>();
+
+    protected override void OnInitialized()
+    {
+        Reset();
+        base.OnInitialized();
+    }
+
+    private void Reset()
+    {
+        var c = new FinancialCalculator();
+        _text[TvmVariable.Periods] = Bk.NumInput(c.Periods);
+        _text[TvmVariable.Rate] = Bk.NumInput(c.Rate);
+        _text[TvmVariable.PresentValue] = Bk.NumInput(c.PresentValue);
+        _text[TvmVariable.Payment] = Bk.NumInput(c.Payment);
+        _text[TvmVariable.FutureValue] = Bk.NumInput(0);
+        (_cf, _pf, _precision, _begin, _discrete) = (c.CompoundingFrequency, c.PaymentFrequency, c.Precision, c.BeginningOfPeriod, c.DiscreteCompounding);
+        _fieldErrors.Clear();
+        _messages = new();
+        _schedule = new();
+        Error = null;
+        Changed();
+    }
+
+    private void SetText(TvmVariable variable, string? text)
+    {
+        _text[variable] = (text ?? "").Trim();
+        Changed();
+    }
+
+    /// <summary>Builds the engine calculator from the form; reports unreadable numbers per field.</summary>
+    private FinancialCalculator? Build()
+    {
+        _fieldErrors.Clear();
+        double? Get(TvmVariable v)
+        {
+            string text = _text[v];
+            if (text.Length == 0) return null;
+            if (Bk.TryDouble(text, out double value) && Math.Abs(value) < 1e15) return value;
+            _fieldErrors[v] = "Enter plain numbers such as 15000 or -400.5.";
+            return null;
+        }
+        var c = new FinancialCalculator
+        {
+            Periods = Get(TvmVariable.Periods), Rate = Get(TvmVariable.Rate), PresentValue = Get(TvmVariable.PresentValue), Payment = Get(TvmVariable.Payment),
+            FutureValue = Get(TvmVariable.FutureValue), CompoundingFrequency = _cf, PaymentFrequency = _pf, BeginningOfPeriod = _begin, DiscreteCompounding = _discrete, Precision = _precision,
+        };
+        return _fieldErrors.Count > 0 ? null : c;
+    }
+
+    private void Changed()
+    {
+        _messages = new();
+        _schedule = new();
+        _total = Build()?.TotalPayments;
+    }
+
+    private void Calculate(TvmVariable target)
+    {
+        Error = null;
+        _messages = new();
+        _schedule = new();
+        // the target is recomputed, so whatever stands in its box is ignored
+        string keep = _text[target];
+        _text[target] = "";
+        var c = Build();
+        if (c is null) { _text[target] = keep; return; }
+        var problems = c.Validate(target);
+        if (problems.Count > 0) { _messages = problems.ToList(); _text[target] = keep; return; }
+        try
+        {
+            double result = c.Calculate(target);
+            _text[target] = target == TvmVariable.Rate ? Bk.NumInput(Math.Round(result, 6)) : Bk.NumInput(result);
+            _total = c.TotalPayments;
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex) || ex is ArithmeticException)
+        {
+            _text[target] = keep;
+            _messages = new() { ex is ArithmeticException ? "The value could not be calculated from these inputs." : Errors.Friendly(ex) };
+        }
+    }
+
+    private void Amortize()
+    {
+        Error = null;
+        _messages = new();
+        _schedule = new();
+        var c = Build();
+        if (c is null) return;
+        if (c.Periods is not { } n || c.Rate is null || c.PresentValue is null) { _messages = new() { "Enter the number of payments, the interest rate and the present value first." }; return; }
+        if (n < 1 || n > 1200) { _messages = new() { "The schedule needs between 1 and 1200 payments." }; return; }
+        try
+        {
+            var schedule = c.Amortize(_first);
+            _schedule = schedule.Rows.ToList();
+            _totalPaid = schedule.TotalPayments;
+            _totalInterest = schedule.TotalInterest;
+            _chartLabels = _schedule.Select(r => Bk.Int(r.Period)).ToList();
+            _chartSeries = new[] { new ChartSeriesModel("Balance", _schedule.Select(r => Money.ToChartValue(r.Balance)).ToList()) };
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex) || ex is ArithmeticException)
+        {
+            _messages = new() { ex is ArithmeticException ? "The schedule could not be calculated from these inputs." : Errors.Friendly(ex) };
+        }
+    }
+
+    private string Csv()
+    {
+        var sb = new System.Text.StringBuilder("Period,Date,Payment,Interest,Principal,Balance\r\n");
+        foreach (var r in _schedule)
+            sb.Append(Bk.Int(r.Period)).Append(',').Append(Money.Date(r.Date)).Append(',')
+              .Append(Money.Number(r.Payment, _precision, group: false)).Append(',').Append(Money.Number(r.Interest, _precision, group: false)).Append(',')
+              .Append(Money.Number(r.Principal, _precision, group: false)).Append(',').Append(Money.Number(r.Balance, _precision, group: false)).Append("\r\n");
+        return sb.ToString();
+    }
+}

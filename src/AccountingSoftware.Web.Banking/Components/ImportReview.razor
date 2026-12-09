@@ -1,0 +1,437 @@
+@* Matcher review of an ImportSession: one row per imported transaction with the proposed action (add, clear a
+   match, update a match, skip), the best match with its confidence and the destination account. Nothing is written
+   to the book until "Import" is pressed. *@
+@inherits BankingPage
+
+<section aria-label="@Heading">
+    <h2>@Heading</h2>
+    <FormError Message="@Error" />
+
+    @if (_result is null)
+    {
+        <div class="grid grid-4 mb-2">
+            <div class="tile"><p class="tile-label">To add</p><p class="tile-value">@Bk.Int(Count(ImportAction.Add))</p><p class="tile-note">new transactions</p></div>
+            <div class="tile"><p class="tile-label">To clear</p><p class="tile-value">@Bk.Int(Count(ImportAction.Clear))</p><p class="tile-note">matched and marked cleared</p></div>
+            <div class="tile"><p class="tile-label">To update</p><p class="tile-value">@Bk.Int(Count(ImportAction.Update))</p><p class="tile-note">matched and corrected</p></div>
+            <div class="tile"><p class="tile-label">To skip</p><p class="tile-value">@Bk.Int(Count(ImportAction.Skip))</p><p class="tile-note">left out</p></div>
+        </div>
+        @if (_duplicates > 0 || _invalid > 0)
+        {
+            <div class="alert alert-info mb-2" role="status">
+                <Icon Name="info" />
+                <span>
+                    @if (_duplicates > 0)
+                    {
+                        <text>@Bk.Int(_duplicates) previously imported transaction(s) were recognised by their bank id and left out. </text>
+                    }
+                    @if (_invalid > 0)
+                    {
+                        <text>@Bk.Int(_invalid) line(s) without an account were dropped.</text>
+                    }
+                </span>
+            </div>
+        }
+        @if (_noDest > 0)
+        {
+            <div class="alert alert-warning mb-2" role="status">
+                <Icon Name="warning" />
+                <span>@Bk.Int(_noDest) transaction(s) to add have no destination account yet; they would be balanced against the imbalance account. Use Edit to choose one.</span>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="alert @(_result.Warnings.Count > 0 ? "alert-warning" : "alert-success") mb-2" role="status">
+            <Icon Name="check" />
+            <div>
+                <strong>@_result.Title</strong>
+                <ul class="bk-list">
+                    @foreach (string line in _result.Lines)
+                    {
+                        <li>@line</li>
+                    }
+                </ul>
+                @if (_result.Warnings.Count > 0)
+                {
+                    <p class="mb-0"><strong>Warnings</strong></p>
+                    <ul class="bk-list">
+                        @foreach (string w in _result.Warnings.Take(50))
+                        {
+                            <li>@w</li>
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+    }
+
+    <DataTable TItem="RowVm" Items="_rows" PageSize="50" Caption="@Heading" Key="r => r.Index" SearchText="r => r.Description + ' ' + r.Memo + ' ' + r.Num + ' ' + r.Account"
+               SearchPlaceholder="Filter transactions..." EmptyText="There is nothing to review: every transaction of the file was already imported."
+               RowClass="@(r => r.Status == ImportRowStatus.Failed ? "bk-bad" : r.Action == ImportAction.Skip && r.Status == ImportRowStatus.Pending ? "bk-dim" : null)">
+        <Toolbar>
+            @if (_result is null)
+            {
+                <span class="muted">Set every row to</span>
+                <button type="button" class="btn btn-sm" @onclick="() => SetAll(ImportAction.Add)">Add</button>
+                <button type="button" class="btn btn-sm" @onclick="() => SetAll(ImportAction.Skip)">Skip</button>
+            }
+        </Toolbar>
+        <ChildContent>
+            <Column TItem="RowVm" Title="Date" Value="r => Money.Date(r.Date)" SortBy="r => r.Date" />
+            <Column TItem="RowVm" Title="Num" Value="r => r.Num" />
+            <Column TItem="RowVm" Title="Description" Value="r => r.Description">
+                <Template Context="r">
+                    @r.Description
+                    @if (r.Memo.Length > 0 && r.Memo != r.Description)
+                    {
+                        <span class="muted small"> @r.Memo</span>
+                    }
+                </Template>
+            </Column>
+            <Column TItem="RowVm" Title="Account" Value="r => r.Account" />
+            <Column TItem="RowVm" Title="Amount" Numeric SortBy="r => r.Amount">
+                <Template Context="r"><MoneyText Value="r.Amount" Commodity="r.Commodity" /></Template>
+            </Column>
+            <Column TItem="RowVm" Title="Action" Value="r => r.Action.ToString()">
+                <Template Context="r">
+                    @if (r.Status == ImportRowStatus.Pending && _result is null)
+                    {
+                        <select class="input bk-narrow" aria-label="@("Action for " + r.Description)" value="@r.Action.ToString()" @onchange="e => SetAction(r.Index, e.Value?.ToString())">
+                            <option value="Add">Add</option>
+                            <option value="Clear" disabled="@(r.MatchCount == 0)">Clear</option>
+                            <option value="Update" disabled="@(r.MatchCount == 0)">Update</option>
+                            <option value="Skip">Skip</option>
+                        </select>
+                    }
+                    else
+                    {
+                        <Badge Kind="@StatusKind(r.Status)" Text="@r.Status.ToString()" Title="@r.Error" />
+                    }
+                </Template>
+            </Column>
+            <Column TItem="RowVm" Title="Match and confidence" SortBy="r => r.Score ?? -99">
+                <Template Context="r">
+                    @if (r.Score is { } score)
+                    {
+                        <span class="bk-meter" aria-hidden="true"><span style="width:@(Bk.Int(Math.Clamp(score * 10, 5, 100)))%"></span></span>
+                        <span> @Confidence(score) (@Bk.Int(score))</span>
+                        <span class="muted small"> @r.MatchText</span>
+                    }
+                    else if (r.MatchCount > 0)
+                    {
+                        <span class="muted">@Bk.Int(r.MatchCount) possible match(es), none selected</span>
+                    }
+                    else
+                    {
+                        <span class="muted">no match</span>
+                    }
+                </Template>
+            </Column>
+            <Column TItem="RowVm" Title="Destination" Value="@(r => r.Dest ?? "")">
+                <Template Context="r">
+                    @if (r.Error is not null)
+                    {
+                        <span class="field-error">@r.Error</span>
+                    }
+                    else if (!r.NeedsDest)
+                    {
+                        <span class="muted">balanced in the file</span>
+                    }
+                    else if (r.Action != ImportAction.Add)
+                    {
+                        <span class="muted">-</span>
+                    }
+                    else if (r.Dest is null)
+                    {
+                        <Badge Kind="warning" Text="none (imbalance)" />
+                    }
+                    else
+                    {
+                        @r.Dest
+                    }
+                </Template>
+            </Column>
+            <Column TItem="RowVm" Title="Edit" Sortable="false">
+                <Template Context="r">
+                    @if (r.Status == ImportRowStatus.Pending && _result is null)
+                    {
+                        <button type="button" class="btn btn-sm" @onclick="() => OpenEdit(r.Index)"><Icon Name="edit" /> Edit</button>
+                    }
+                </Template>
+            </Column>
+        </ChildContent>
+    </DataTable>
+
+    <div class="form-actions">
+        @if (_result is null)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || _rows.Count == 0)" @onclick="Apply"><Icon Name="import" /> Import @Bk.Int(_rows.Count(r => r.Action != ImportAction.Skip)) transaction(s)</button>
+            <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Cancel import</button>
+            @if (ReadOnlyReason is not null)
+            {
+                <span class="muted">@ReadOnlyReason</span>
+            }
+        }
+        else
+        {
+            <button type="button" class="btn btn-primary" @onclick="() => OnDone.InvokeAsync(_result)">Continue</button>
+        }
+    </div>
+</section>
+
+<Modal Visible="_edit is not null" Title="Review imported transaction" Size="lg" OnClose="CloseEdit">
+    <ChildContent>
+        @if (_edit is { } e)
+        {
+            <FormError Message="@_dialogError" />
+            <dl class="kv mb-2">
+                <dt>Date</dt><dd>@Money.Date(e.Row.Date)</dd>
+                <dt>Description</dt><dd>@e.Row.Description</dd>
+                <dt>Memo</dt><dd>@e.Row.Memo</dd>
+                <dt>Account</dt><dd>@e.Row.Account</dd>
+                <dt>Amount</dt><dd><MoneyText Value="e.Row.Amount" Commodity="e.Row.Commodity" ShowCommodity /></dd>
+            </dl>
+
+            <fieldset class="fieldset">
+                <legend>Action</legend>
+                <div class="bk-inline" role="radiogroup" aria-label="Action">
+                    @foreach (var action in new[] { ImportAction.Add, ImportAction.Clear, ImportAction.Update, ImportAction.Skip })
+                    {
+                        <label class="checkbox">
+                            <input type="radio" name="imp-action" checked="@(e.Row.Action == action)" disabled="@(action is ImportAction.Clear or ImportAction.Update && e.Matches.Count == 0)"
+                                   @onchange="() => SetAction(e.Row.Index, action.ToString())" />
+                            @ActionLabel(action)
+                        </label>
+                    }
+                </div>
+                @if (e.Row.Action == ImportAction.Update)
+                {
+                    <label class="checkbox mt-2"><input type="checkbox" checked="@e.Row.Append" @onchange="ev => SetAppend(e.Row.Index, ev.Value is true)" /> Append the imported description and notes to the existing text instead of replacing it</label>
+                }
+            </fieldset>
+
+            <h3>Possible matches in @e.Row.Account</h3>
+            @if (e.Matches.Count == 0)
+            {
+                <p class="muted">The matcher found no existing transaction that resembles this one.</p>
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table table-dense">
+                        <caption class="sr-only">Possible matches</caption>
+                        <thead>
+                            <tr><th scope="col">Use</th><th scope="col">Date</th><th scope="col">Num</th><th scope="col">Description</th><th scope="col" class="num">Amount</th>
+                                <th scope="col">State</th><th scope="col">Confidence</th><th scope="col">Note</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var m in e.Matches)
+                            {
+                                <tr class="@(m.Selected ? "selected" : null)">
+                                    <td><input type="radio" name="imp-match" checked="@m.Selected" aria-label="@("Match with " + m.Description)" @onchange="() => SelectMatch(e.Row.Index, m.SplitId)" /></td>
+                                    <td>@Money.Date(m.Date)</td>
+                                    <td>@m.Num</td>
+                                    <td>@m.Description</td>
+                                    <td class="num">@Money.Format(m.Amount, e.Row.Commodity)</td>
+                                    <td>@m.State</td>
+                                    <td>@Confidence(m.Score) (@Bk.Int(m.Score))</td>
+                                    <td class="muted small">@m.Note</td>
+                                </tr>
+                            }
+                            <tr class="@(e.Row.Score is null ? "selected" : null)">
+                                <td><input type="radio" name="imp-match" checked="@(e.Row.Score is null)" aria-label="No match" @onchange="() => SelectMatch(e.Row.Index, null)" /></td>
+                                <td colspan="7">No match: this is a new transaction</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (e.Row.NeedsDest)
+            {
+                <FormField Label="Destination account (the other side of a new transaction)" For="imp-dest" Class="mt-2"
+                           Hint="Chosen accounts are remembered, so the matcher proposes them for similar transactions next time.">
+                    <AccountPicker Id="imp-dest" Value="e.Row.DestId" ValueChanged="id => SetDestination(e.Row.Index, id)" />
+                </FormField>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-primary" @onclick="CloseEdit">Done</button>
+    </Footer>
+</Modal>
+
+@code {
+    /// <summary>The engine session to review. Only touched inside the book gate.</summary>
+    [Parameter, EditorRequired] public ImportSession Session { get; set; } = default!;
+    [Parameter] public string Heading { get; set; } = "Review";
+    /// <summary>Raised when the user leaves the result page after the import.</summary>
+    [Parameter] public EventCallback<ImportOutcome> OnDone { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private sealed record RowVm(int Index, DateOnly Date, string Num, string Description, string Memo, string Account, Rational Amount, Commodity? Commodity,
+        ImportAction Action, int MatchCount, string? MatchText, int? Score, bool NeedsDest, string? Dest, Guid? DestId, bool Append, ImportRowStatus Status, string? Error);
+    private sealed record MatchVm(Guid SplitId, DateOnly Date, string Num, string Description, Rational Amount, string State, int Score, bool Selected, string Note);
+    private sealed record EditVm(RowVm Row, List<MatchVm> Matches);
+
+    private ImportSession? _loaded;
+    private object? _token;
+    private List<RowVm> _rows = new();
+    private int _duplicates, _invalid, _noDest, _clearThreshold = 6, _addThreshold = 3;
+    private EditVm? _edit;
+    private string? _dialogError;
+    private ImportOutcome? _result;
+
+    private bool Alive => IsCurrentBook(_token);
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, Session)) return;
+        _loaded = Session;
+        _token = BookToken();
+        _result = null;
+        _edit = null;
+        Load();
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (_loaded is not null && Alive) Load();
+    }
+
+    private void Load()
+    {
+        var session = Session;
+        if (session is null || !Alive) return;
+        string? error = Peek(book =>
+        {
+            _duplicates = session.DuplicatesDropped;
+            _invalid = session.InvalidDropped;
+            _clearThreshold = session.Settings.ClearThreshold;
+            _addThreshold = session.Settings.AddThreshold;
+            _rows = session.Rows.Select((r, i) => ToVm(r, i)).ToList();
+            _noDest = _rows.Count(r => r.Status == ImportRowStatus.Pending && r.Action == ImportAction.Add && r.NeedsDest && r.Dest is null);
+            if (_edit is { } e && e.Row.Index < session.Rows.Count) _edit = BuildEdit(session, e.Row.Index);
+        });
+        if (error is not null) Error = error;
+    }
+
+    private static RowVm ToVm(ImportRow r, int index)
+    {
+        var first = r.FirstSplit;
+        var account = first.Account;
+        var match = r.SelectedMatch;
+        return new RowVm(index, r.Draft.PostedDate, r.Draft.Num, r.Draft.Description, first.Memo, account?.FullName ?? "", account?.ToDisplaySign(first.Amount) ?? first.Amount,
+            account?.Commodity, r.Action, r.Matches.Count,
+            match is null ? null : $"{Money.Date(match.Transaction.PostedDate)} {match.Transaction.Description}", match?.Probability,
+            r.NeedsDestination, r.DestAccount?.FullName, r.DestAccount?.Id, r.AppendText, r.Status, r.Error);
+    }
+
+    private EditVm BuildEdit(ImportSession session, int index)
+    {
+        var row = session.Rows[index];
+        var account = row.FirstSplit.Account;
+        var matches = row.Matches.Select(m =>
+        {
+            bool selected = ReferenceEquals(row.SelectedMatch, m);
+            var pending = selected ? PendingMatchType.None : session.GetPendingMatch(m.Split);
+            string note = pending switch
+            {
+                PendingMatchType.Manual => "already chosen for another row",
+                PendingMatchType.Auto => "proposed for another row",
+                _ => m.UpdateProposed ? "date or amount differ" : "date and amount agree",
+            };
+            return new MatchVm(m.Split.Id, m.Transaction.PostedDate, m.Transaction.Num, m.Transaction.Description,
+                account?.ToDisplaySign(m.Split.Amount) ?? m.Split.Amount, Bk.StateName(m.Split.ReconcileState), m.Probability, selected, note);
+        }).ToList();
+        return new EditVm(ToVm(row, index), matches);
+    }
+
+    private int Count(ImportAction action) => _rows.Count(r => r.Action == action);
+
+    private string Confidence(int score) => score >= _clearThreshold ? "High" : score > _addThreshold ? "Medium" : "Low";
+
+    private static string ActionLabel(ImportAction action) => action switch
+    {
+        ImportAction.Add => "Add as a new transaction",
+        ImportAction.Clear => "Clear the matching transaction",
+        ImportAction.Update => "Update and clear the matching transaction",
+        _ => "Skip",
+    };
+
+    private static string StatusKind(ImportRowStatus status) => status switch
+    {
+        ImportRowStatus.Failed => "danger",
+        ImportRowStatus.Skipped => "neutral",
+        ImportRowStatus.Pending => "info",
+        _ => "success",
+    };
+
+    /// <summary>Changes the review model (not the book) inside the gate and refreshes the view.</summary>
+    private void Change(Action<ImportSession> work, bool dialog = false)
+    {
+        if (!Alive) { Error = "The book was reopened; start the import again."; return; }
+        var session = Session;
+        string? error = Peek(_ => work(session));
+        if (dialog || _edit is not null) _dialogError = error; else Error = error;
+        if (error is not null && _edit is null) Toasts.Warning(error);
+        Load();
+    }
+
+    private void SetAction(int index, string? value)
+    {
+        if (!Enum.TryParse<ImportAction>(value, out var action)) return;
+        Change(s =>
+        {
+            var row = s.Rows[index];
+            // Clear and Update need a match: take the best one when the user has not picked any
+            if (action is ImportAction.Clear or ImportAction.Update && row.SelectedMatch is null && row.Matches.Count > 0) s.SelectMatch(row, row.Matches[0].Split);
+            s.SetAction(row, action);
+        });
+    }
+
+    private void SetAll(ImportAction action) => Change(s =>
+    {
+        foreach (var row in s.Rows.Where(r => r.Status == ImportRowStatus.Pending)) s.SetAction(row, action);
+    });
+
+    private void SetAppend(int index, bool append) => Change(s => s.Rows[index].AppendText = append);
+
+    private void SelectMatch(int index, Guid? splitId) => Change(s =>
+    {
+        var row = s.Rows[index];
+        s.SelectMatch(row, splitId is { } id ? row.Matches.First(m => m.Split.Id == id).Split : null);
+    }, dialog: true);
+
+    private void SetDestination(int index, Guid? accountId) => Change(s => s.SetDestination(s.Rows[index], accountId is { } id ? s.Book.GetAccount(id) : null), dialog: true);
+
+    private void OpenEdit(int index)
+    {
+        if (!Alive) return;
+        var session = Session;
+        _dialogError = Peek(_ => _edit = BuildEdit(session, index));
+    }
+
+    private void CloseEdit() { _edit = null; _dialogError = null; }
+
+    private void Apply()
+    {
+        if (!Alive) { Error = "The book was reopened; start the import again."; return; }
+        var session = Session;
+        ImportOutcome? outcome = null;
+        bool ok = Try(_ =>
+        {
+            var r = session.Apply();
+            var lines = new List<string>
+            {
+                $"{Bk.Int(r.Added)} added, {Bk.Int(r.Cleared)} cleared, {Bk.Int(r.Updated)} updated, {Bk.Int(r.Skipped)} skipped, {Bk.Int(r.Failed)} failed.",
+            };
+            if (session.DuplicatesDropped > 0) lines.Add($"{Bk.Int(session.DuplicatesDropped)} previously imported transaction(s) were left out.");
+            outcome = new ImportOutcome("Import finished", lines, r.Warnings.ToList());
+        });
+        if (!ok) return;
+        _result = outcome;
+        Load();
+        Toasts.Success("The transactions were imported. Remember to save the book.");
+    }
+}

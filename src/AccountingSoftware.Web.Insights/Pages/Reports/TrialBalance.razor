@@ -1,0 +1,27 @@
+@page "/insights/reports/trial-balance"
+
+<PageTitle>Trial balance</PageTitle>
+<PageHeader Title="Trial balance" Subtitle="Debit and credit balances of every account; current, pre-adjusting or work-sheet layout."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Trial balance") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="trial-balance" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is TrialBalanceData d && d.Totals.Columns.Count > 0)
+            {
+                var total = d.Totals.Columns[0];
+                Rational debit = total.Debit ?? Rational.Zero, credit = total.Credit ?? Rational.Zero;
+                <div class="grid grid-4">
+                    <StatTile Label="Total debits" Amount="debit" Commodity="d.Currency" Note="@(d.ColumnGroups.Count > 0 ? d.ColumnGroups[0] : null)" />
+                    <StatTile Label="Total credits" Amount="credit" Commodity="d.Currency" />
+                    <StatTile Label="Check" Text="@(debit == credit ? "Balanced" : "Out of balance")" Note="@(debit == credit ? "Debits equal credits." : "Difference " + Money.Format(debit - credit, d.Currency))" />
+                    <StatTile Label="Accounts" Text="@d.Rows.Count.ToString(CultureInfo.InvariantCulture)" Note="@(Money.Date(d.From) + " to " + Money.Date(d.To))" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "variant", "currency", "priceSource" };
+}

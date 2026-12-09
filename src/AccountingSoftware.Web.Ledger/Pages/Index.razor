@@ -1,0 +1,73 @@
+@page "/ledger"
+@inherits BookComponentBase
+
+<PageTitle>Ledger</PageTitle>
+<LedgerStyles />
+<PageHeader Title="Ledger" Subtitle="Accounts, registers, transactions and the books' housekeeping"
+            Breadcrumbs="@(new[] { new Crumb("Home", "/"), new Crumb("Ledger") })" />
+
+<RequireBook>
+    <div class="stack-lg">
+        <div class="grid grid-4">
+            <div class="tile"><div class="tile-label">Accounts</div><div class="tile-value">@_s.Accounts.ToString(CultureInfo.InvariantCulture)</div><div class="tile-note"><a href="/ledger/accounts">Chart of accounts</a></div></div>
+            <div class="tile"><div class="tile-label">Transactions</div><div class="tile-value">@_s.Transactions.ToString(CultureInfo.InvariantCulture)</div><div class="tile-note"><a href="/ledger/journal">General journal</a></div></div>
+            <div class="tile"><div class="tile-label">Not approved</div><div class="tile-value">@_s.Unapproved.ToString(CultureInfo.InvariantCulture)</div><div class="tile-note"><a href="/ledger/find?approval=no">Transactions without approval</a></div></div>
+            <div class="tile"><div class="tile-label">Period closed through</div><div class="tile-value">@(_s.LockDate is { } d ? Money.Date(d) : "-")</div><div class="tile-note"><a href="/ledger/close">Period close</a></div></div>
+        </div>
+        <div class="grid grid-3">
+            @foreach (var link in Links)
+            {
+                <a class="card" href="@link.Href" style="text-decoration:none;color:inherit">
+                    <h2 class="mt-0 mb-2" style="font-size:var(--fs)"><Icon Name="@link.Icon" /> @link.Title</h2>
+                    <p class="muted mb-0">@link.Text</p>
+                </a>
+            }
+        </div>
+        @if (_s.Recent.Count > 0)
+        {
+            <div class="card card-flush">
+                <div class="card-header"><h2>Registers used most recently</h2></div>
+                <DataTable Items="_s.Recent" PageSize="0" Caption="Recently used registers" Key="r => r.Id">
+                    <Column TItem="Recent" Title="Account"><Template Context="r"><a href="@($"/ledger/register/{r.Id}")">@r.Name</a></Template></Column>
+                    <Column TItem="Recent" Title="Type" Value="r => r.Type" />
+                    <Column TItem="Recent" Title="Last entry" Value="r => r.Last" />
+                    <Column TItem="Recent" Title="Balance" Numeric Sortable="false"><Template Context="r"><MoneyText Value="r.Balance" Commodity="r.Commodity" ShowCommodity /></Template></Column>
+                </DataTable>
+            </div>
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Recent(Guid Id, string Name, string Type, string Last, Rational Balance, Commodity? Commodity);
+    private sealed record Summary(int Accounts, int Transactions, int Unapproved, DateOnly? LockDate, IReadOnlyList<Recent> Recent);
+    private sealed record Link(string Title, string Href, string Icon, string Text);
+
+    private static readonly Link[] Links =
+    {
+        new("Chart of accounts", "/ledger/accounts", "accounts", "Account tree with balances; create, edit, move, merge, renumber and delete accounts; open a register."),
+        new("General journal", "/ledger/journal", "ledger", "All transactions with their splits; enter journal entries with any number of splits."),
+        new("Find transactions", "/ledger/find", "search", "Search by text, date, amount, reconcile state, account, approval, documents and more; refine or extend a search."),
+        new("Commodities", "/ledger/commodities", "tag", "Currencies and securities of the book, their fractions and quote settings."),
+        new("Price database", "/ledger/prices", "line", "Exchange rates and security prices; add, change, remove and prune old prices."),
+        new("Period close", "/ledger/close", "lock", "Close the books: closing entries to equity, period lock, reopen the last close."),
+        new("Integrity check", "/ledger/integrity", "check", "Check the book for orphan splits, imbalances and structural problems and repair them."),
+        new("Transaction journal", "/ledger/trail", "trail", "The append-only audit trail of every change with user, time and before/after images."),
+        new("Book setup wizard", "/ledger/setup", "settings", "Create a new book, or add accounts to this one, from account templates with opening balances."),
+    };
+
+    private Summary _s = new(0, 0, 0, null, Array.Empty<Recent>());
+
+    protected override void OnBookChanged() =>
+        _s = ReadOr(new Summary(0, 0, 0, null, Array.Empty<Recent>()), book =>
+        {
+            var recent = new List<Recent>();
+            var seen = new HashSet<Guid>();
+            var all = book.Transactions;
+            for (int i = all.Count - 1; i >= 0 && recent.Count < 8 && i >= all.Count - 400; i--)
+                foreach (var s in all[i].Splits)
+                    if (s.Account is { } a && recent.Count < 8 && seen.Add(a.Id))
+                        recent.Add(new Recent(a.Id, a.FullName, LedgerMaps.TypeName(a.Type), Money.Date(all[i].PostedDate), a.ToDisplaySign(a.Balance), a.Commodity));
+            return new Summary(book.Accounts.Count(), all.Count, all.Count(t => t.ApprovedBy is null && !t.IsVoided), PeriodLock.GetLockDate(book), recent);
+        });
+}

@@ -1,0 +1,233 @@
+@page "/insights/investments/quotes"
+@inherits BookComponentBase
+
+<PageTitle>Quotes</PageTitle>
+<PageHeader Title="Quote update" Subtitle="Bring prices into the book from a CSV source: the latest quote of every security marked for quotes, or a whole price history."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Investments", Ui.Invest), new Crumb("Quotes") })">
+    <InvestNav Active="quotes" />
+</PageHeader>
+
+<RequireBook>
+    <div class="stack">
+        <FormError Message="@Error" />
+        @if (!CanEdit)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="lock" /><span>@(Host.IsReadOnly ? "The book is open read-only; quotes cannot be stored." : "Your role cannot store quotes.")</span></div>
+        }
+
+        <div class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-4); align-items: start">
+            <section class="card" aria-labelledby="q-source-heading">
+                <h2 id="q-source-heading">1. CSV source</h2>
+                <p class="muted small">One quote per line: <code>symbol,date,price[,currency[,type]]</code>, for example <code>ACME,2026-12-08,41.25,USD,last</code>. A header line is allowed. The symbol is the security's symbol or its full unique name.</p>
+                <form class="form" @onsubmit:preventDefault novalidate>
+                    <FormField Label="CSV file" For="q-file">
+                        <FileUpload Id="q-file" Label="Choose CSV file..." Accept=".csv,.txt,text/csv,text/plain" MaxSize="5242880" OnUpload="Uploaded" />
+                    </FormField>
+                    <FormField Label="or paste the CSV text" For="q-text">
+                        <textarea id="q-text" class="input mono" rows="9" spellcheck="false" @bind="_csv" @bind:after="Preview"></textarea>
+                    </FormField>
+                    <FormField Label="Currency of rows without one" For="q-currency" Hint="Used by the history import only; the quote update uses each security's own currency.">
+                        <CommodityPicker Id="q-currency" @bind-Value="_defaultCurrency" AllowEmpty />
+                    </FormField>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-primary" disabled="@(!CanEdit || _busy || _rows.Count == 0)" @onclick="UpdateQuotes" title="Store the newest row of every security that is marked for quotes">
+                            <Icon Name="refresh" /> Update marked securities
+                        </button>
+                        <button type="button" class="btn" disabled="@(!CanEdit || _busy || _rows.Count == 0)" @onclick="ImportHistory" title="Store every row of the CSV as a price, whether or not the security is marked">
+                            Import all rows as price history
+                        </button>
+                        <button type="button" class="btn" disabled="@(_csv.Length == 0)" @onclick="ClearCsv">Clear</button>
+                    </div>
+                </form>
+                @if (_csv.Trim().Length > 0)
+                {
+                    <p class="mt-2 mb-0" role="status">
+                        <Badge Kind="@(_rows.Count > 0 ? "success" : "warning")" Text="@(_rows.Count + " rows read")" />
+                        @if (_parseErrors.Count > 0) { <Badge Kind="warning" Text="@(_parseErrors.Count + " lines skipped")" /> }
+                    </p>
+                    @if (_parseErrors.Count > 0)
+                    {
+                        <ul class="small">
+                            @foreach (string e in _parseErrors.Take(20)) { <li>@e</li> }
+                            @if (_parseErrors.Count > 20) { <li>... and @(_parseErrors.Count - 20) more.</li> }
+                        </ul>
+                    }
+                }
+            </section>
+
+            <section class="card card-flush" aria-labelledby="q-marked-heading">
+                <div class="card-header"><h2 id="q-marked-heading">2. Securities marked for quotes</h2><Badge Kind="info" Text="@(_securities.Count(s => s.Marked) + " marked")" /></div>
+                <DataTable TItem="SecurityRow" Items="_securities" PageSize="25" Caption="Securities and whether they take quotes from the CSV source" Key="@(s => s.Unique)" EmptyText="The book has no securities.">
+                    <Column TItem="SecurityRow" Title="Quotes" Sortable="false">
+                        <Template Context="s"><input type="checkbox" checked="@s.Marked" disabled="@(!CanEdit)" @onchange="e => SetMarked(s.Unique, e.Value is true)" aria-label="@("Take quotes for " + s.Symbol)" /></Template>
+                    </Column>
+                    <Column TItem="SecurityRow" Title="Symbol" Value="@(s => s.Symbol)" InitialSort="asc">
+                        <Template Context="s"><a href="@(Ui.Invest + "/prices?commodity=" + Uri.EscapeDataString(s.Unique))" title="Price history">@s.Symbol</a></Template>
+                    </Column>
+                    <Column TItem="SecurityRow" Title="Name" Value="@(s => s.Name)" />
+                    <Column TItem="SecurityRow" Title="Quoted in" Value="@(s => s.Currency)" />
+                    <Column TItem="SecurityRow" Title="Latest price" Numeric SortBy="@(s => s.Latest ?? Rational.Zero)"><Template Context="s">@(s.Latest is { } p ? Ui.Price(p) : "")</Template></Column>
+                    <Column TItem="SecurityRow" Title="As of" Value="@(s => Money.Date(s.LatestDate))" />
+                    <Column TItem="SecurityRow" Title="In CSV" Sortable="false">
+                        <Template Context="s">@if (_rows.Count > 0) { @if (InCsv(s)) { <Badge Kind="success" Text="Yes" /> } else if (s.Marked) { <Badge Kind="warning" Text="Missing" /> } }</Template>
+                    </Column>
+                </DataTable>
+            </section>
+        </div>
+
+        @if (_outcome is { } o)
+        {
+            <section class="card card-flush" role="status" aria-labelledby="q-result-heading">
+                <div class="card-header">
+                    <h2 id="q-result-heading">@o.Title</h2>
+                    <div class="row"><Badge Kind="@(o.Added > 0 ? "success" : "neutral")" Text="@(o.Added + " prices stored")" />@if (o.Problems > 0) { <Badge Kind="warning" Text="@(o.Problems + " not stored")" /> }<button type="button" class="btn btn-sm" @onclick="() => _outcome = null">Dismiss</button></div>
+                </div>
+                @if (o.Messages.Count > 0)
+                {
+                    <ul class="small" style="margin: var(--sp-2) var(--sp-3)">
+                        @foreach (string m in o.Messages.Take(30)) { <li>@m</li> }
+                        @if (o.Messages.Count > 30) { <li>... and @(o.Messages.Count - 30) more.</li> }
+                    </ul>
+                }
+                <DataTable TItem="ResultRow" Items="o.Rows" PageSize="50" Caption="Result per quote" EmptyText="No quotes were found for the marked securities.">
+                    <Column TItem="ResultRow" Title="Symbol" Value="@(r => r.Symbol)" InitialSort="asc" />
+                    <Column TItem="ResultRow" Title="Date" Value="@(r => Money.Date(r.Date))" />
+                    <Column TItem="ResultRow" Title="Price" Numeric SortBy="@(r => r.Price ?? Rational.Zero)"><Template Context="r">@(r.Price is { } p ? Ui.Price(p) + " " + r.Currency : "")</Template></Column>
+                    <Column TItem="ResultRow" Title="Result" Value="@(r => r.Stored ? "Stored" : "Not stored")">
+                        <Template Context="r">@if (r.Stored) { <Badge Kind="success" Text="Stored" Icon="check" /> } else { <Badge Kind="warning" Text="Not stored" /> } <span class="small muted">@r.Reason</span></Template>
+                    </Column>
+                </DataTable>
+            </section>
+        }
+        else if (_rows.Count > 0)
+        {
+            <section class="card card-flush" aria-labelledby="q-preview-heading">
+                <div class="card-header"><h2 id="q-preview-heading">Preview of the CSV</h2></div>
+                <DataTable TItem="CsvQuoteRow" Items="_rows" PageSize="25" Caption="Rows read from the CSV" Key="@(r => r.Line)">
+                    <Column TItem="CsvQuoteRow" Title="Line" Value="@(r => r.Line)" />
+                    <Column TItem="CsvQuoteRow" Title="Symbol" Value="@(r => r.Symbol)" />
+                    <Column TItem="CsvQuoteRow" Title="Date" Value="@(r => r.Time.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))" InitialSort="desc" />
+                    <Column TItem="CsvQuoteRow" Title="Price" Numeric SortBy="@(r => r.Price)"><Template Context="r">@Ui.Price(r.Price)</Template></Column>
+                    <Column TItem="CsvQuoteRow" Title="Currency" Value="@(r => r.CurrencyCode)" />
+                    <Column TItem="CsvQuoteRow" Title="Type" Value="@(r => r.Type)" />
+                </DataTable>
+            </section>
+        }
+    </div>
+</RequireBook>
+
+@code {
+    private const string SourceName = "csv";
+
+    private sealed record SecurityRow(string Unique, string Symbol, string Name, string Currency, bool Marked, Rational? Latest, DateOnly? LatestDate);
+    private sealed record ResultRow(string Symbol, DateOnly? Date, Rational? Price, string Currency, bool Stored, string Reason);
+    private sealed record Outcome(string Title, int Added, int Problems, List<string> Messages, List<ResultRow> Rows);
+
+    private List<SecurityRow> _securities = new();
+    private string _csv = "";
+    private string? _defaultCurrency;
+    private IReadOnlyList<CsvQuoteRow> _rows = Array.Empty<CsvQuoteRow>();
+    private IReadOnlyList<string> _parseErrors = Array.Empty<string>();
+    private Outcome? _outcome;
+    private bool _busy;
+
+    private bool CanEdit => !Host.IsReadOnly && User.CanEditLedger;
+
+    private static QuoteSourceRegistry Registry(string csv) => new QuoteSourceRegistry().Register(CsvQuoteSource.FromText(csv, SourceName));
+
+    private bool InCsv(SecurityRow s) => _rows.Any(r => r.Symbol == s.Symbol || r.Symbol == s.Unique);
+
+    protected override void OnBookChanged() =>
+        _securities = ReadOr(new List<SecurityRow>(), book =>
+        {
+            var quotes = new QuoteService(book, Registry(""));
+            return book.Commodities.NonCurrency.OrderBy(c => c.Mnemonic, StringComparer.OrdinalIgnoreCase).Select(c =>
+            {
+                var currency = quotes.GetQuoteCurrency(c);
+                var latest = book.Prices.LookupLatest(c, currency);
+                return new SecurityRow(c.UniqueName, c.Mnemonic, c.FullName ?? "", currency.Mnemonic, c.QuoteFlag && c.QuoteSource == SourceName, latest?.Value, latest?.Date);
+            }).ToList();
+        });
+
+    private void Uploaded(UploadedFile file)
+    {
+        _csv = file.Text;
+        Preview();
+    }
+
+    private void Preview()
+    {
+        _outcome = null;
+        Error = null;
+        if (_csv.Trim().Length == 0) { _rows = Array.Empty<CsvQuoteRow>(); _parseErrors = Array.Empty<string>(); return; }
+        _rows = CsvQuoteSource.Parse(_csv, out var errors);
+        _parseErrors = errors;
+    }
+
+    private void ClearCsv()
+    {
+        _csv = "";
+        Preview();
+    }
+
+    private void SetMarked(string unique, bool marked) =>
+        Try(book =>
+        {
+            var commodity = book.Commodities.LookupUnique(unique) ?? throw new AccountingException(ErrorCode.NotFound, "The security no longer exists.");
+            new QuoteService(book, Registry("")).SetQuoteSource(commodity, marked ? SourceName : null);
+            book.MarkDirty();
+        }, marked ? "Security marked for quotes." : "Quotes switched off for the security.");
+
+    /// <summary>Quote update: requests are built under the read gate, the CSV source is queried outside it, the quotes are applied as the signed-in user.</summary>
+    private async Task UpdateQuotes()
+    {
+        if (!CanEdit || _busy) return;
+        _busy = true;
+        try
+        {
+            string csv = _csv;
+            var registry = Registry(csv);
+            var requests = Read(book => new QuoteService(book, registry).BuildRequests());
+            if (requests.Count == 0)
+            {
+                Error = "No security is marked for quotes. Tick the securities in the list first, or import the rows as price history.";
+                return;
+            }
+            var batch = await Read(book => new QuoteService(book, registry)).FetchAsync(requests);
+            var failures = batch.Failures.Select(f => new ResultRow(f.Request.Commodity.Mnemonic, null, null, f.Request.Currency.Mnemonic, false, f.Reason)).ToList();
+            if (Try(book => Summarize(new QuoteService(book, registry).Apply(batch.Quotes)), out var applied))
+            {
+                applied!.AddRange(failures);
+                Finish("Quote update", applied, new List<string>());
+            }
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { Error = Errors.Friendly(ex); }
+        finally { _busy = false; }
+    }
+
+    private void ImportHistory()
+    {
+        if (!CanEdit || _busy) return;
+        string csv = _csv;
+        List<string> messages = new();
+        if (Try(book =>
+            {
+                var currency = string.IsNullOrEmpty(_defaultCurrency) ? book.DefaultCurrency : book.Commodities.LookupUnique(_defaultCurrency) ?? book.DefaultCurrency;
+                var quotes = CsvQuoteSource.ResolveAll(book, csv, currency, out var errors);
+                messages.AddRange(errors);
+                return Summarize(new QuoteService(book, Registry(csv)).Apply(quotes));
+            }, out var applied))
+            Finish("Price history import", applied!, messages);
+    }
+
+    private static List<ResultRow> Summarize(QuoteUpdateReport report) =>
+        report.Applied.Select(a => new ResultRow(a.Quote.Commodity.Mnemonic, DateOnly.FromDateTime(a.Quote.Time.Date), a.Quote.Price, a.Quote.Currency.Mnemonic, a.Price is not null, a.Reason ?? "")).ToList();
+
+    private void Finish(string title, List<ResultRow> rows, List<string> messages)
+    {
+        int added = rows.Count(r => r.Stored);
+        _outcome = new Outcome(title, added, rows.Count - added + messages.Count, messages, rows);
+        if (added > 0) Toasts.Success(added + " prices stored.");
+        else Toasts.Warning("No price was stored.");
+    }
+}

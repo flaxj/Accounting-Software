@@ -1,0 +1,96 @@
+@page "/insights"
+@inherits BookComponentBase
+
+<PageTitle>Insights</PageTitle>
+<PageHeader Title="Insights" Subtitle="Reports, charts, budgets and investments of the open book." />
+
+<RequireBook>
+    <div class="stack">
+        <div class="grid grid-4">
+            <StatTile Label="Reports available" Text="@_reports.ToString(CultureInfo.InvariantCulture)" Note="In the reports centre" />
+            <StatTile Label="Saved report configurations" Text="@_saved.ToString(CultureInfo.InvariantCulture)" Note="Kept in the book" />
+            <StatTile Label="Budgets" Text="@_budgets.ToString(CultureInfo.InvariantCulture)" />
+            <StatTile Label="Security accounts" Text="@_securities.ToString(CultureInfo.InvariantCulture)" Note="Stocks and funds" />
+        </div>
+
+        <div class="grid grid-3" style="align-items: start">
+            @foreach (var group in Groups)
+            {
+                <section class="card" aria-labelledby="@("hub-" + group.Id)">
+                    <h2 id="@("hub-" + group.Id)"><Icon Name="@group.Icon" /> @group.Title</h2>
+                    <ul style="list-style: none; padding: 0; margin: 0">
+                        @foreach (var link in group.Links)
+                        {
+                            <li style="padding: 3px 0"><a href="@link.Href">@link.Title</a> <span class="muted small">@link.Note</span></li>
+                        }
+                    </ul>
+                </section>
+            }
+        </div>
+    </div>
+</RequireBook>
+
+@code {
+    private sealed record Link(string Title, string Href, string Note = "");
+    private sealed record Group(string Id, string Title, string Icon, Link[] Links);
+
+    private static readonly Group[] Groups =
+    {
+        new("statements", "Financial statements", "report", new Link[]
+        {
+            new("Balance sheet", Ui.Reports + "/balance-sheet", "assets, liabilities, equity"),
+            new("Income statement", Ui.Reports + "/income-statement", "profit and loss"),
+            new("Trial balance", Ui.Reports + "/trial-balance"),
+            new("Cash flow", Ui.Reports + "/cash-flow"),
+            new("Equity statement", Ui.Reports + "/equity-statement"),
+        }),
+        new("ledger", "Transactions and business", "ledger", new Link[]
+        {
+            new("General ledger", Ui.Reports + "/general-ledger"),
+            new("Transaction report", Ui.Reports + "/transactions", "filter, sort, subtotal"),
+            new("Receivable aging", Ui.Reports + "/aging/receivable"),
+            new("Payable aging", Ui.Reports + "/aging/payable"),
+            new("Tax reports", Ui.Reports + "/tax"),
+        }),
+        new("centre", "Reports centre", "folder", new Link[]
+        {
+            new("All reports", Ui.Reports, "every report by category, saved configurations"),
+            new("Report settings", Ui.Reports + "/settings", "company name, defaults"),
+            new("Tax setup", Ui.Reports + "/tax-setup", "tax codes of accounts"),
+        }),
+        new("charts", "Charts", "chart", new Link[]
+        {
+            new("Net worth over time", Ui.Charts + "/net-worth-linechart"),
+            new("Income and expense over time", Ui.Charts + "/income-expense-barchart"),
+            new("Expense pie chart", Ui.Charts + "/expense-piechart"),
+            new("Income pie chart", Ui.Charts + "/income-piechart"),
+            new("All charts", Ui.Charts),
+        }),
+        new("budgets", "Budgets", "budget", new Link[]
+        {
+            new("Budgets", "/insights/budgets", "create, enter and estimate"),
+            new("Budget report", Ui.Reports + "/budget/budget-report", "budget against actual"),
+            new("Budget chart", Ui.Reports + "/budget/budget-barchart"),
+            new("All budget reports", Ui.Reports + "/budget"),
+        }),
+        new("invest", "Investments", "invest", new Link[]
+        {
+            new("Portfolio", Ui.Invest, "holdings and value"),
+            new("Advanced portfolio", Ui.Invest + "/advanced", "basis, gains, income, return"),
+            new("Capital gains", Ui.Invest + "/gains"),
+            new("Stock transaction assistant", Ui.Invest + "/trade", "buy, sell, split, dividend, return of capital"),
+            new("Lot viewer", Ui.Invest + "/lots", "lots and scrub"),
+            new("Price history", Ui.Invest + "/prices"),
+            new("Quote update", Ui.Invest + "/quotes", "from a CSV source"),
+        }),
+    };
+
+    private int _reports, _saved, _budgets, _securities;
+
+    protected override void OnBookChanged()
+    {
+        _reports = ReportRegistry.Default.All.Count;
+        (_saved, _budgets, _securities) = ReadOr((0, 0, 0), book =>
+            (new SavedReportStore(book).List().Count, new BudgetService(book).All.Count, InvestQueries.SecurityAccounts(book).Count));
+    }
+}

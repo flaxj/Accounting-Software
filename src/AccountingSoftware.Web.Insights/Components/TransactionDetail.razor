@@ -1,0 +1,82 @@
+@* Read-only view of one transaction (drill-down target of report rows): header, attribution and splits. *@
+@inherits BookComponentBase
+
+<Modal Visible="@(TransactionId is not null)" Title="Transaction" Size="lg" OnClose="OnClose">
+    <ChildContent>
+        @if (_view is null)
+        {
+            <EmptyState Icon="info" Title="Transaction not found" Text="It may have been deleted since the report was run." />
+        }
+        else
+        {
+            <dl class="kv mb-4">
+                <dt>Date</dt><dd>@Money.Date(_view.Date)</dd>
+                @if (_view.Num.Length > 0) { <dt>Number</dt><dd>@_view.Num</dd> }
+                <dt>Description</dt><dd>@_view.Description</dd>
+                @if (!string.IsNullOrEmpty(_view.Notes)) { <dt>Notes</dt><dd>@_view.Notes</dd> }
+                <dt>Entered</dt><dd>@_view.EnteredBy, @Money.DateTime(_view.EnteredAt)</dd>
+                @if (_view.ApprovedBy is not null) { <dt>Approved</dt><dd>@_view.ApprovedBy</dd> }
+                <dt>Status</dt>
+                <dd>
+                    @if (_view.Voided) { <Badge Kind="danger" Text="Voided" /> }
+                    else if (_view.ReadOnly) { <Badge Kind="neutral" Text="Read-only" Icon="lock" /> }
+                    else { <Badge Kind="success" Text="Posted" /> }
+                    @if (_view.Kind is not null) { <Badge Kind="info" Text="@_view.Kind" /> }
+                </dd>
+            </dl>
+            <div class="table-scroll">
+                <table class="table table-dense">
+                    <caption class="sr-only">Splits of the transaction</caption>
+                    <thead><tr><th scope="col">Account</th><th scope="col">Memo</th><th scope="col">Action</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Debit</th><th scope="col" class="num">Credit</th></tr></thead>
+                    <tbody>
+                        @foreach (var s in _view.Splits)
+                        {
+                            <tr>
+                                <td>
+                                    @if (s.AccountId == Guid.Empty) { @s.Account }
+                                    else if (OnAccount.HasDelegate) { <button type="button" class="link" @onclick="() => OnAccount.InvokeAsync(s.AccountId)">@s.Account</button> }
+                                    else { <a href="@Ui.LedgerOf(s.AccountId)">@s.Account</a> }
+                                </td>
+                                <td>@s.Memo</td>
+                                <td>@s.Action</td>
+                                <td class="num">@s.Quantity</td>
+                                <td class="num">@(s.Value.IsPositive ? Money.Format(s.Value, _view.Currency) : "")</td>
+                                <td class="num">@(s.Value.IsNegative ? Money.Format(-s.Value, _view.Currency) : "")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="muted small mt-2">Amounts in @_view.Currency.Mnemonic.</p>
+        }
+    </ChildContent>
+    <Footer><button type="button" class="btn btn-primary" @onclick="OnClose">Close</button></Footer>
+</Modal>
+
+@code {
+    private sealed record SplitView(Guid AccountId, string Account, string Memo, string Action, string Quantity, Rational Value);
+    private sealed record View(DateOnly Date, string Num, string Description, string? Notes, string EnteredBy, DateTimeOffset EnteredAt,
+        string? ApprovedBy, bool Voided, bool ReadOnly, string? Kind, Commodity Currency, List<SplitView> Splits);
+
+    [Parameter] public Guid? TransactionId { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    /// <summary>Opens the ledger of an account of the transaction. When not set, the account names link to the
+    /// general ledger report with its default period.</summary>
+    [Parameter] public EventCallback<Guid> OnAccount { get; set; }
+
+    private View? _view;
+
+    protected override void OnParametersSet() => Load();
+    protected override void OnBookChanged() => Load();
+
+    private void Load() => _view = TransactionId is not { } id ? null : ReadOr<View?>(null, book =>
+    {
+        var t = book.FindTransaction(id);
+        if (t is null) return null;
+        string? kind = t.Slots.GetRawJson(InvestmentSlots.StockTransactionKind)?.Trim('"');
+        return new View(t.PostedDate, t.Num, t.Description, t.Notes, t.EnteredBy, t.EnteredAt, t.ApprovedBy, t.IsVoided, t.IsReadOnly,
+            Enum.TryParse<StockTransactionKind>(kind, out var k) ? StockTransactions.DisplayName(k) : null, t.Currency,
+            t.Splits.Select(s => new SplitView(s.Account?.Id ?? Guid.Empty, s.Account?.FullName ?? "(no account)", s.Memo, s.Action,
+                s.Account?.Commodity is { IsCurrency: false } c ? Ui.Shares(s.Amount) + " " + c.Mnemonic : "", s.Value)).ToList());
+    });
+}

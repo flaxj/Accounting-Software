@@ -1,0 +1,24 @@
+@page "/insights/reports/general-ledger"
+
+<PageTitle>General ledger</PageTitle>
+<PageHeader Title="General ledger" Subtitle="Every transaction by account for a period; click an amount or account to drill down."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("General ledger") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="general-ledger" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is TransactionReportData d)
+            {
+                <div class="grid grid-3">
+                    <StatTile Label="Entries" Text="@(d.Splits.Count.ToString("#,0", CultureInfo.InvariantCulture))" Note="Rows are paged; downloads contain all of them." />
+                    <StatTile Label="From" Text="@Money.Date(d.From)" />
+                    <StatTile Label="To" Text="@Money.Date(d.To)" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "accounts", "detail", "transactionFilter", "showAccountBalance" };
+}

@@ -1,0 +1,311 @@
+@page "/banking/since-last-run"
+@inherits BankingPage
+
+<PageTitle>Since last run</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Since last run" Subtitle="Scheduled transactions that fell due: decide what to create, postpone or ignore"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Scheduled transactions", AreaNav.Scheduled), new Crumb("Since last run") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.Scheduled">Scheduled transactions</a>
+        <a class="btn" href="@AreaNav.Calendar">Upcoming calendar</a>
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason You can look at what is due but not create it.</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <div class="bk-toolbar">
+        <div class="field">
+            <label for="slr-date">Review up to</label>
+            <DateInput Id="slr-date" Value="_rangeEnd" ValueChanged="SetRange" />
+            @if (_rangeError is not null)
+            {
+                <span class="field-error" role="alert">@_rangeError</span>
+            }
+        </div>
+        <button type="button" class="btn" @onclick="Regenerate"><Icon Name="refresh" /> Refresh</button>
+        <button type="button" class="btn" disabled="@(!CanEdit || _summary.AutoCreateCount + _summary.AutoCreateNoNotifyCount == 0)" @onclick="RunAutomatic"
+                title="Creates the transactions of the schedules marked 'create automatically' up to today">Run automatic creation now</button>
+        <span class="spacer"></span>
+        <span class="muted">@Bk.Int(_summary.InstanceCount) instance(s): @Bk.Int(_summary.ToCreateCount) to review and create, @Bk.Int(_summary.AutoCreateCount + _summary.AutoCreateNoNotifyCount) automatic</span>
+    </div>
+
+    @if (_result is not null)
+    {
+        <div class="alert @(_result.Errors.Count > 0 ? "alert-warning" : "alert-success") mb-2" role="status">
+            <Icon Name="check" />
+            <div>
+                <strong>@_result.Title</strong>
+                <ul class="bk-list">
+                    @foreach (string line in _result.Lines)
+                    {
+                        <li>@line</li>
+                    }
+                    @foreach (string e in _result.Errors)
+                    {
+                        <li class="field-error">@e</li>
+                    }
+                </ul>
+            </div>
+        </div>
+    }
+
+    @if (_groups.Count == 0)
+    {
+        <EmptyState Icon="check" Title="Nothing is due" Text="No scheduled transaction has an occurrence, a postponed instance or a reminder up to the chosen date.">
+            <a class="btn" href="@AreaNav.Calendar">Show the upcoming calendar</a>
+        </EmptyState>
+    }
+    else
+    {
+        @if (_unbound > 0)
+        {
+            <div class="alert alert-warning mb-2" role="status"><Icon Name="warning" /> <span>@Bk.Int(_unbound) variable(s) of instances to create have no value yet. Enter them below; an instance cannot be created without them.</span></div>
+        }
+        <div class="table-wrap">
+            <div class="table-scroll">
+                <table class="table table-dense">
+                    <caption class="sr-only">Pending instances of scheduled transactions</caption>
+                    <thead>
+                        <tr><th scope="col">Scheduled transaction</th><th scope="col">Date</th><th scope="col" class="num">No.</th><th scope="col">State</th><th scope="col">Variables</th></tr>
+                    </thead>
+                    <tbody>
+                        @{ GroupVm? shown = null; }
+                        @foreach (var row in _rows.Skip(_page * PageSize).Take(PageSize))
+                        {
+                            var g = row.Group;
+                            var i = row.Instance;
+                            @if (!ReferenceEquals(shown, g))
+                            {
+                                bool continued = i.Index != g.Instances[0].Index;
+                                shown = g;
+                            <tr class="bk-group-head">
+                                <th scope="rowgroup" colspan="5">
+                                    <a href="@($"{AreaNav.Scheduled}/{g.SxId}")">@g.Name</a> <span class="muted small">@g.Schedule@(continued ? " (continued)" : "")</span>
+                                    <span class="muted small">@Bk.Int(g.Instances.Count) instance(s)</span>
+                                    @if (g.Auto)
+                                    {
+                                        <Badge Kind="info" Text="automatic" />
+                                    }
+                                    @if (g.Stale)
+                                    {
+                                        <Badge Kind="danger" Text="changed elsewhere: refresh" />
+                                    }
+                                </th>
+                            </tr>
+                            }
+                                <tr @key="@((g.Index, i.Index))" class="@(i.State is SxInstanceState.Ignored or SxInstanceState.Reminder ? "bk-dim" : null)">
+                                    <td></td>
+                                    <td>@Money.Date(i.Date) @if (i.Original == SxInstanceState.Postponed) { <Badge Kind="warning" Text="postponed earlier" /> }</td>
+                                    <td class="num">@Bk.Int(i.Sequence)</td>
+                                    <td>
+                                        @if (i.Applied)
+                                        {
+                                            <Badge Kind="@(i.State == SxInstanceState.Created ? "success" : "neutral")" Text="@StateLabel(i.State)" />
+                                        }
+                                        else
+                                        {
+                                            <select class="input" aria-label="@($"State of {g.Name} on {Money.Date(i.Date)}")" value="@i.State.ToString()" @onchange="e => SetState(g.Index, i.Index, e.Value?.ToString())">
+                                                <option value="ToCreate">To create</option>
+                                                <option value="Postponed">Postponed</option>
+                                                <option value="Ignored">Ignored (skip this occurrence)</option>
+                                                <option value="Reminder">Reminder (not yet)</option>
+                                            </select>
+                                        }
+                                    </td>
+                                    <td>
+                                        <div class="bk-inline">
+                                            @foreach (var v in i.Variables)
+                                            {
+                                                string key = $"{g.Index}|{i.Index}|{v.Name}";
+                                                <label class="bk-inline">
+                                                    <span class="bk-code">@v.Name@(v.IsRate ? " (rate)" : "")</span>
+                                                    <input class="input bk-narrow" value="@(_typed.GetValueOrDefault(key) ?? v.Value)" disabled="@(!v.Editable || i.Applied)" placeholder="@(v.IsRate ? "price db" : "value")"
+                                                           aria-label="@($"{v.Name} of {g.Name} on {Money.Date(i.Date)}")"
+                                                           aria-invalid="@(_varErrors.ContainsKey(key) ? "true" : null)" @onchange="e => SetVariable(g.Index, i.Index, v.Name, e.Value?.ToString())" />
+                                                </label>
+                                                @if (_varErrors.TryGetValue(key, out string? ve))
+                                                {
+                                                    <span class="field-error" role="alert">@ve</span>
+                                                }
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="bk-pager">
+                <span>Instances @Bk.Int(Math.Min(_rows.Count, _page * PageSize + 1)) to @Bk.Int(Math.Min(_rows.Count, (_page + 1) * PageSize)) of @Bk.Int(_rows.Count), in @Bk.Int(_groups.Count) schedule(s)</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-sm" disabled="@(_page == 0)" @onclick="() => _page--">Previous</button>
+                <button type="button" class="btn btn-sm" disabled="@((_page + 1) * PageSize >= _rows.Count)" @onclick="() => _page++">Next</button>
+            </div>
+        </div>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit || !_groups.Any(g => g.Instances.Any(i => !i.Applied)))" @onclick="Apply"><Icon Name="check" /> Apply decisions</button>
+            <span class="muted">Creates the "to create" instances, records the postponed ones and consumes the ignored ones. Reminders are left alone.</span>
+        </div>
+    }
+</RequireBook>
+
+@code {
+    /// <summary>Instance rows per page (paging is by instance: one schedule can have hundreds of them).</summary>
+    private const int PageSize = 50;
+    /// <summary>How far ahead "Review up to" may reach; a typo in the year would otherwise generate tens of thousands of instances.</summary>
+    private const int MaxDaysAhead = 366;
+
+    private sealed record VarVm(string Name, string Value, bool Editable, bool IsRate);
+    private sealed record InstVm(int Index, DateOnly Date, int Sequence, SxInstanceState State, SxInstanceState Original, bool Applied, List<VarVm> Variables);
+    private sealed record GroupVm(int Index, Guid SxId, string Name, string Schedule, bool Auto, bool Stale, List<InstVm> Instances);
+    private sealed record ResultVm(string Title, List<string> Lines, List<string> Errors);
+
+    private SxInstanceModel? _model;
+    private object? _token;
+    private DateOnly? _rangeEnd;
+    private List<GroupVm> _groups = new();
+    private List<(GroupVm Group, InstVm Instance)> _rows = new();
+    private DateOnly? _maxRange;
+    private string? _rangeError;
+    private SxSummary _summary = new();
+    private int _unbound, _page;
+    private ResultVm? _result;
+    private readonly Dictionary<string, string> _varErrors = new(), _typed = new();
+
+    protected override void OnBookChanged()
+    {
+        if (!HasBook) { _model = null; _groups = new(); _rows = new(); return; }
+        // a model of another book instance is useless; otherwise only refresh the view (the model notices stale groups itself)
+        if (_model is null || !IsCurrentBook(_token)) Regenerate(); else LoadView();
+    }
+
+    private void SetRange(DateOnly? date)
+    {
+        var today = ReadOr<DateOnly?>(null, book => book.Clock.Today());
+        _maxRange = today?.AddDays(MaxDaysAhead);
+        if (date is { } d && _maxRange is { } max && d > max)
+        {
+            // keep the list as it is; the date box shows what was typed next to the message
+            _rangeError = $"Choose a date up to {Money.Date(max)} (one year ahead). The list still shows the instances up to {Money.Date(_rangeEnd)}.";
+            return;
+        }
+        _rangeError = null;
+        _rangeEnd = date;
+        Regenerate();
+    }
+
+    private void Regenerate()
+    {
+        _varErrors.Clear();
+        _typed.Clear();
+        _page = 0;
+        SxInstanceModel? model = null;
+        Error = Peek(book =>
+        {
+            var today = book.Clock.Today();
+            _maxRange = today.AddDays(MaxDaysAhead);
+            _rangeEnd ??= today;
+            if (_rangeEnd > _maxRange) _rangeEnd = _maxRange;
+            model = new ScheduledTransactionService(book).GenerateInstances(_rangeEnd);
+        });
+        _model = model;
+        _token = BookToken();
+        LoadView();
+    }
+
+    private void LoadView()
+    {
+        var model = _model;
+        if (model is null) { _groups = new(); _rows = new(); _summary = new(); _unbound = 0; return; }
+        string? error = Peek(_ =>
+        {
+            _groups = model.Groups.Select((g, gi) => (g, gi)).Where(x => x.g.Instances.Count > 0).Select(x => new GroupVm(x.gi, x.g.Sx.Id, x.g.Sx.Name, x.g.Sx.ScheduleSummary, x.g.Sx.AutoCreate, x.g.IsStale,
+                x.g.Instances.Select((i, ii) => new InstVm(ii, i.Date, i.SequenceNumber, i.State, i.OriginalState, i.IsApplied,
+                    i.Variables.Values.OrderBy(v => v.Name, StringComparer.Ordinal).Select(v => new VarVm(v.Name, v.Value is { } val ? Bk.Plain(val) : "", v.Editable, v.IsExchangeRate)).ToList())).ToList())).ToList();
+            _summary = model.Summarize();
+            _unbound = model.FindUnboundVariables().Count;
+        });
+        if (error is not null) Error = error;
+        _rows = _groups.SelectMany(g => g.Instances.Select(i => (g, i))).ToList();
+        if (_page > 0 && _page * PageSize >= _rows.Count) _page = Math.Max(0, (_rows.Count - 1) / PageSize);
+    }
+
+    private static string StateLabel(SxInstanceState state) => state switch
+    {
+        SxInstanceState.ToCreate => "To create",
+        _ => state.ToString(),
+    };
+
+    private void SetState(int group, int instance, string? value)
+    {
+        if (_model is not { } model || !Enum.TryParse<SxInstanceState>(value, out var state)) return;
+        Error = Peek(_ => model.ChangeState(model.Groups[group].Instances[instance], state));
+        LoadView();
+    }
+
+    private void SetVariable(int group, int instance, string name, string? text)
+    {
+        if (_model is not { } model) return;
+        string key = $"{group}|{instance}|{name}";
+        text = (text ?? "").Trim();
+        _varErrors.Remove(key);
+        _typed.Remove(key);
+        Rational? value = null;
+        if (text.Length > 0)
+        {
+            if (!Bk.TryRational(text, out var parsed))
+            {
+                _varErrors[key] = "Enter a number.";
+                _typed[key] = text;
+                return;
+            }
+            value = parsed;
+        }
+        string? error = Peek(_ => model.Groups[group].Instances[instance].SetVariable(name, value));
+        if (error is not null) _varErrors[key] = error;
+        LoadView();
+    }
+
+    private void RunAutomatic()
+    {
+        SinceLastRunResult? run = null;
+        if (!Try(book => run = new ScheduledTransactionService(book).RunSinceLastRun())) return;
+        if (run is null) return;
+        _model = run.Model;
+        _token = BookToken();
+        _rangeEnd = ReadOr(_rangeEnd, book => book.Clock.Today());
+        _varErrors.Clear();
+        _typed.Clear();
+        _result = ToResult("Automatic creation finished", run.AutoCreated, run.NeedsReview ? "Some instances still need your review below." : null);
+        LoadView();
+    }
+
+    private void Apply()
+    {
+        if (_model is not { } model) return;
+        if (!IsCurrentBook(_token)) { Regenerate(); Error = "The book was reopened; the list was refreshed. Review it again."; return; }
+        if (_varErrors.Count > 0) { Error = "Correct the variable values marked in the list."; return; }
+        SxApplyResult? applied = null;
+        if (!Try(_ => applied = model.Apply())) return;
+        if (applied is null) return;
+        _result = ToResult("Decisions applied", applied, null);
+        if (applied.StaleInstances.Count > 0) Regenerate(); else LoadView();
+        if (applied.Errors.Count == 0) Toasts.Success($"{Bk.Int(applied.CreatedTransactionIds.Count)} transaction(s) created.");
+        else Toasts.Warning("Some instances could not be created; see the messages.");
+    }
+
+    private static ResultVm ToResult(string title, SxApplyResult r, string? extra)
+    {
+        var lines = new List<string> { $"{Bk.Int(r.CreatedTransactionIds.Count)} transaction(s) created from {Bk.Int(r.CreatedInstances.Count)} instance(s)." };
+        if (r.SkippedReadOnly) lines.Add("Nothing was done because the book is read-only.");
+        if (r.StaleInstances.Count > 0) lines.Add($"{Bk.Int(r.StaleInstances.Count)} instance(s) were out of date and were not processed; the list was refreshed.");
+        if (extra is not null) lines.Add(extra);
+        return new ResultVm(title, lines, r.Errors.Select(e => $"{e.ScheduledTransactionName}, {Money.Date(e.Date)}: {e.Message}").ToList());
+    }
+}

@@ -1,0 +1,24 @@
+@page "/insights/reports/cash-flow"
+
+<PageTitle>Cash flow</PageTitle>
+<PageHeader Title="Cash flow" Subtitle="Money flowing into and out of the selected accounts during a period."
+            Breadcrumbs="@(new[] { new Crumb("Insights", AreaNav.Prefix), new Crumb("Reports", Ui.Reports), new Crumb("Cash flow") })" />
+
+<RequireBook>
+    <ReportWorkspace ReportId="cash-flow" QuickKeys="@Keys">
+        <Summary Context="r">
+            @if (r.Data is CashFlowData d)
+            {
+                <div class="grid grid-3">
+                    <StatTile Label="Money in" Amount="d.TotalIn" Commodity="d.Currency" Note="@(Money.Date(d.From) + " to " + Money.Date(d.To))" />
+                    <StatTile Label="Money out" Amount="d.TotalOut" Commodity="d.Currency" />
+                    <StatTile Label="Difference" Amount="d.Difference" Commodity="d.Currency" Note="@(d.Accounts.Count + " accounts selected")" />
+                </div>
+            }
+        </Summary>
+    </ReportWorkspace>
+</RequireBook>
+
+@code {
+    private static readonly string[] Keys = { "from", "to", "accounts", "depth", "currency", "excludeTrading" };
+}

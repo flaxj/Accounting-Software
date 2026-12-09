@@ -1,0 +1,324 @@
+@* CSV transaction import: file format and detection, presets, column mapping on a preview grid, account mapping,
+   then the matcher review. The engine importer is created inside the book gate for every refresh; only the settings
+   (plain data) live in the component. *@
+@inherits BankingPage
+
+@if (_session is not null)
+{
+    <ImportReview Session="_session" Heading="@("Review: " + File.Name)" OnDone="OnDone" OnCancel="BackToMapping" />
+}
+else
+{
+    <FormError Message="@Error" />
+    @if (_detected is not null)
+    {
+        <div class="alert alert-info mb-2" role="status"><Icon Name="info" /> <span>@_detected You can change everything below.</span></div>
+    }
+
+    <fieldset class="fieldset mb-2">
+        <legend>Saved presets</legend>
+        <div class="bk-toolbar mb-0">
+            <div class="field">
+                <label for="csv-preset">Preset</label>
+                <select id="csv-preset" class="input bk-wide" @bind="_presetName">
+                    @foreach (var p in _presets)
+                    {
+                        <option value="@p.Name">@p.Name@(p.BuiltIn ? " (built-in)" : "")</option>
+                    }
+                </select>
+            </div>
+            <button type="button" class="btn" @onclick="ApplyPreset">Load preset</button>
+            <button type="button" class="btn btn-danger" disabled="@(!CanEdit || _presets.FirstOrDefault(p => p.Name == _presetName) is not { BuiltIn: false })" @onclick="DeletePreset">Delete preset</button>
+            <span class="spacer"></span>
+            <div class="field">
+                <label for="csv-preset-name">Save current settings as</label>
+                <input id="csv-preset-name" class="input bk-wide" maxlength="60" @bind="_saveName" placeholder="e.g. My bank" />
+            </div>
+            <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="SavePreset"><Icon Name="save" /> Save preset</button>
+        </div>
+    </fieldset>
+
+    <CsvFormatFields Settings="_settings" OnChanged="Reload" />
+
+    <fieldset class="fieldset mb-2">
+        <legend>Accounts and lines</legend>
+        <div class="bk-toolbar mb-0">
+            <div class="field bk-wide">
+                <label for="csv-base">Account to import into</label>
+                <AccountPicker Id="csv-base" Value="_settings.BaseAccountId" ValueChanged="SetBaseAccount" Placeholder="Search account (or map an Account column)..." />
+            </div>
+            <label class="checkbox"><input type="checkbox" checked="@_settings.MultiSplit" @onchange="e => { _settings.MultiSplit = e.Value is true; Reload(); }" /> Several lines form one transaction (multi-split)</label>
+            <label class="checkbox"><input type="checkbox" checked="@_skipErrors" @onchange="e => { _skipErrors = e.Value is true; Reload(); }" /> Skip lines with errors</label>
+            <button type="button" class="btn" @onclick="Detect"><Icon Name="search" /> Detect format again</button>
+        </div>
+    </fieldset>
+
+    <section aria-label="Column mapping and preview">
+        <h2>Column mapping</h2>
+        <p class="muted mt-0">Choose what each column contains. A date, a description and an amount are required. @Bk.Int(_lines.Count) line(s), @Bk.Int(_lines.Count(l => l.Skipped)) skipped, @Bk.Int(_lines.Count(l => l.Error.Length > 0 && !l.Skipped)) with errors.</p>
+        <div class="table-wrap">
+            <div class="table-scroll">
+                <table class="table table-dense bk-preview">
+                    <caption class="sr-only">Preview of the file with one selector per column</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Line</th>
+                            @for (int c = 0; c < _columnCount; c++)
+                            {
+                                int column = c;
+                                <th scope="col">
+                                    <select class="input" aria-label="@("Content of column " + Bk.Int(column + 1))" value="@TypeOf(column).ToString()" @onchange="e => SetColumn(column, e.Value?.ToString())">
+                                        @foreach (var t in AllTypes)
+                                        {
+                                            <option value="@t.ToString()">@CsvDetect.Label(t)</option>
+                                        }
+                                    </select>
+                                </th>
+                            }
+                            <th scope="col">Problem</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (_lines.Count == 0)
+                        {
+                            <tr class="table-empty"><td colspan="@(_columnCount + 2)">The file has no lines.</td></tr>
+                        }
+                        @foreach (var line in _lines.Skip(_page * PageSize).Take(PageSize))
+                        {
+                            <tr class="@(line.Skipped ? "bk-skipped" : line.Error.Length > 0 ? "bk-bad" : null)">
+                                <td class="num">@Bk.Int(line.Index + 1)</td>
+                                @for (int c = 0; c < _columnCount; c++)
+                                {
+                                    <td title="@(c < line.Fields.Count ? line.Fields[c] : null)">@(c < line.Fields.Count ? line.Fields[c] : "")</td>
+                                }
+                                <td>@(line.Skipped ? "skipped" : line.Error)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="bk-pager">
+                <span>Lines @Bk.Int(Math.Min(_lines.Count, _page * PageSize + 1)) to @Bk.Int(Math.Min(_lines.Count, (_page + 1) * PageSize)) of @Bk.Int(_lines.Count)</span>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-sm" disabled="@(_page == 0)" @onclick="() => _page--">Previous</button>
+                <button type="button" class="btn btn-sm" disabled="@((_page + 1) * PageSize >= _lines.Count)" @onclick="() => _page++">Next</button>
+                @if (_lines.Any(l => l.Error.Length > 0 && !l.Skipped))
+                {
+                    <button type="button" class="btn btn-sm" @onclick="GoToFirstError">Go to first error</button>
+                }
+            </div>
+        </div>
+    </section>
+
+    @if (_unresolved.Count > 0)
+    {
+        <section class="bk-section" aria-label="Account mapping">
+            <h2>Account mapping</h2>
+            <p class="muted mt-0">These account names of the file are not known. Map each to an account of the book; the mapping is remembered for the next import.</p>
+            <div class="table-wrap">
+                <table class="table table-dense">
+                    <caption class="sr-only">Account names of the file to map</caption>
+                    <thead><tr><th scope="col">Name in the file</th><th scope="col">Account in the book</th></tr></thead>
+                    <tbody>
+                        @foreach (string name in _unresolved.Take(100))
+                        {
+                            <tr @key="name">
+                                <td>@name</td>
+                                <td><AccountPicker AriaLabel="@("Account for " + name)" Value="null" ValueChanged="id => MapAccount(name, id)" Disabled="@(!CanEdit)" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+
+    @if (_problems.Count > 0)
+    {
+        <div class="alert alert-warning mt-2" role="alert">
+            <Icon Name="warning" />
+            <div>
+                <strong>The file cannot be imported yet</strong>
+                <ul class="bk-list">
+                    @foreach (string p in _problems)
+                    {
+                        <li>@p</li>
+                    }
+                </ul>
+            </div>
+        </div>
+    }
+
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" disabled="@(_problems.Count > 0 || _lines.Count == 0)" @onclick="Continue">Continue to review</button>
+        <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Choose another file</button>
+    </div>
+}
+
+@code {
+    private const int PageSize = 20;
+    private static readonly TransPropType[] AllTypes = Enum.GetValues<TransPropType>();
+
+    [Parameter, EditorRequired] public UploadedFile File { get; set; } = default!;
+    [Parameter] public ImportSettings MatcherSettings { get; set; } = ImportSettings.Default;
+    [Parameter] public EventCallback<ImportOutcome> OnDone { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private sealed record LineVm(int Index, IReadOnlyList<string> Fields, bool Skipped, string Error);
+    private sealed record PresetVm(string Name, bool BuiltIn);
+
+    private UploadedFile? _loaded;
+    private CsvTransactionImportSettings _settings = new();
+    private bool _skipErrors;
+    private string? _detected;
+    private int _columnCount, _page;
+    private List<LineVm> _lines = new();
+    private List<string> _problems = new(), _unresolved = new();
+    private List<PresetVm> _presets = new();
+    private string _presetName = CsvPresets.NoSettingsName, _saveName = "";
+    private ImportSession? _session;
+    private object? _token;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, File)) return;
+        _loaded = File;
+        _session = null;
+        _page = 0;
+        Detect();
+    }
+
+    protected override void OnBookChanged()
+    {
+        if (_loaded is null) return;
+        if (_session is not null && !IsCurrentBook(_token)) _session = null;
+        if (_session is null) Reload();
+    }
+
+    private string Decoded() => ImportText.Decode(File.Content, _settings.Encoding);
+
+    private TransPropType TypeOf(int column) => column < _settings.ColumnTypes.Count ? _settings.ColumnTypes[column] : TransPropType.None;
+
+    private void Detect()
+    {
+        var keepBase = (_settings.BaseAccountId, _settings.BaseAccountName);
+        var settings = new CsvTransactionImportSettings { Encoding = _settings.Encoding, BaseAccountId = keepBase.BaseAccountId, BaseAccountName = keepBase.BaseAccountName };
+        string? error = Peek(book =>
+        {
+            string text = ImportText.Decode(File.Content, settings.Encoding);
+            if (CsvDetect.IsOwnExport(text) && CsvPresets.Find(book, CsvPresetKind.Transactions, CsvPresets.ExportFormatName) is { Transactions: { } own })
+            {
+                settings = own.Clone();
+                _detected = "This looks like a transaction export of this application; the built-in preset \"Export Format\" was loaded.";
+                _presetName = CsvPresets.ExportFormatName;
+            }
+            else _detected = CsvDetect.Transactions(text, settings, book.Clock.Today());
+        });
+        _settings = settings;
+        Reload();
+        if (error is not null) Error = error;
+    }
+
+    private void Reload()
+    {
+        if (_loaded is null) return;
+        Error = Peek(book =>
+        {
+            string text = Decoded();
+            int columns = CsvTokenizer.Tokenize(text, _settings).Select(r => r.Count).DefaultIfEmpty(0).Max();
+            while (_settings.ColumnTypes.Count < columns) _settings.ColumnTypes.Add(TransPropType.None);
+            var importer = new CsvTransactionImporter(book, _settings) { SkipErrorLines = _skipErrors };
+            importer.Load(text);
+            _problems = importer.Verify().ToList();
+            _columnCount = importer.ColumnCount;
+            _lines = importer.Lines.Select(l => new LineVm(l.Index, l.Fields.ToList(), l.Skipped, l.ErrorText)).ToList();
+            _unresolved = importer.UnresolvedAccounts.ToList();
+            _presets = CsvPresets.List(book, CsvPresetKind.Transactions).Select(p => new PresetVm(p.Name, p.IsBuiltIn)).ToList();
+            if (_presets.All(p => p.Name != _presetName)) _presetName = CsvPresets.NoSettingsName;
+        });
+        if (_page * PageSize >= Math.Max(1, _lines.Count)) _page = 0;
+    }
+
+    private void SetColumn(int column, string? value)
+    {
+        if (!Enum.TryParse<TransPropType>(value, out var type)) return;
+        while (_settings.ColumnTypes.Count <= column) _settings.ColumnTypes.Add(TransPropType.None);
+        _settings.ColumnTypes[column] = type;
+        Reload();
+    }
+
+    private void SetBaseAccount(Guid? id)
+    {
+        string? error = Peek(book => _settings.SetBaseAccount(id is { } g ? book.GetAccount(g) : null));
+        Reload();
+        if (error is not null) Error = error;
+    }
+
+    private void GoToFirstError()
+    {
+        int index = _lines.FindIndex(l => l.Error.Length > 0 && !l.Skipped);
+        if (index >= 0) _page = index / PageSize;
+    }
+
+    private void ApplyPreset()
+    {
+        string name = _presetName;
+        var keepBase = (_settings.BaseAccountId, _settings.BaseAccountName);
+        string? error = Peek(book =>
+        {
+            var preset = CsvPresets.Find(book, CsvPresetKind.Transactions, name)
+                ?? throw new AccountingException(ErrorCode.NotFound, $"The preset '{name}' no longer exists.");
+            var copy = preset.Transactions!.Clone();
+            if (copy.BaseAccountId is null && copy.BaseAccountName is null) (copy.BaseAccountId, copy.BaseAccountName) = keepBase;
+            else if (copy.ResolveBaseAccount(book) is { } account) copy.SetBaseAccount(account);
+            _settings = copy;
+        });
+        _detected = null;
+        Reload();
+        if (error is not null) Error = error; else Toasts.Info($"Preset '{name}' loaded.");
+    }
+
+    private void SavePreset()
+    {
+        string name = _saveName.Trim();
+        if (name.Length == 0) { Error = "Enter a name for the preset."; return; }
+        if (!Try(book => CsvPresets.Save(book, name, _settings), $"Preset '{name}' saved.")) return;
+        _presetName = name;
+        _saveName = "";
+        Reload();
+    }
+
+    private void DeletePreset()
+    {
+        string name = _presetName;
+        if (Try(book => CsvPresets.Delete(book, CsvPresetKind.Transactions, name), $"Preset '{name}' deleted.")) Reload();
+    }
+
+    private void MapAccount(string name, Guid? id)
+    {
+        if (id is not { } accountId) return;
+        if (Try(book => new CsvTransactionImporter(book, _settings).MapAccount(name, book.GetAccount(accountId)), $"'{name}' mapped.")) Reload();
+    }
+
+    private void Continue()
+    {
+        ImportSession? session = null;
+        Error = Peek(book =>
+        {
+            var importer = new CsvTransactionImporter(book, _settings) { SkipErrorLines = _skipErrors };
+            importer.Load(Decoded());
+            var drafts = importer.CreateDrafts();
+            session = new ImportSession(book, MatcherSettings);
+            session.AddDrafts(drafts);
+        });
+        if (Error is not null || session is null) return;
+        _token = BookToken();
+        _session = session;
+    }
+
+    private void BackToMapping()
+    {
+        _session = null;
+        Reload();
+    }
+}

@@ -1,0 +1,489 @@
+@* QIF import: date and number format (detected, the user decides when ambiguous), import options, account and
+   category mapping, a preview of everything that will be created with the likely duplicates, and the commit.
+   QIF creates accounts and securities itself, so it does not go through the matcher review. *@
+@inherits BankingPage
+
+<ol class="bk-steps" aria-label="QIF import steps">
+    <li class="@StepClass(1)">Formats and options</li>
+    <li class="@StepClass(2)">Accounts and categories</li>
+    <li class="@StepClass(3)">Preview and import</li>
+</ol>
+<FormError Message="@Error" />
+
+@if (_file is null)
+{
+    <EmptyState Icon="warning" Title="The file could not be read" Text="It does not look like a QIF file.">
+        <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Choose another file</button>
+    </EmptyState>
+}
+else if (_step == 1)
+{
+    <div class="grid grid-4 mb-2">
+        <div class="tile"><p class="tile-label">Transactions</p><p class="tile-value">@Bk.Int(_file.Transactions.Count)</p><p class="tile-note">@Bk.Int(_file.Transactions.Count(t => t.IsInvestment)) investment record(s)</p></div>
+        <div class="tile"><p class="tile-label">Accounts</p><p class="tile-value">@Bk.Int(_file.Accounts.Count)</p><p class="tile-note">named in the file</p></div>
+        <div class="tile"><p class="tile-label">Categories</p><p class="tile-value">@Bk.Int(_file.Categories.Count)</p><p class="tile-note">@Bk.Int(_file.Classes.Count) class(es)</p></div>
+        <div class="tile"><p class="tile-label">Securities and prices</p><p class="tile-value">@Bk.Int(_file.Securities.Count) / @Bk.Int(_file.Prices.Count)</p><p class="tile-note">securities / prices</p></div>
+    </div>
+    @if (_file.Warnings.Count > 0)
+    {
+        <div class="alert alert-warning mb-2" role="status">
+            <Icon Name="warning" />
+            <ul class="bk-list">
+                @foreach (string w in _file.Warnings.Take(30))
+                {
+                    <li>@w</li>
+                }
+            </ul>
+        </div>
+    }
+    <form class="form card" @onsubmit="ToMappings" @onsubmit:preventDefault novalidate>
+        <h2 class="mt-0">Formats</h2>
+        @if (_dateCandidates.Count == 0 || _numberCandidates.Count == 0)
+        {
+            <div class="alert alert-danger" role="alert"><Icon Name="warning" /> <span>No single format fits every date or amount of the file. Choose the closest one; records that cannot be read are reported in the preview.</span></div>
+        }
+        else if (_dateCandidates.Count > 1 || _numberCandidates.Count > 1)
+        {
+            <div class="alert alert-warning" role="status"><Icon Name="info" /> <span>The file can be read in more than one way. Please confirm the date and number format.</span></div>
+        }
+        else
+        {
+            <div class="alert alert-info" role="status"><Icon Name="info" /> <span>Detected: dates @DateLabel(_dateFormat), numbers @NumberLabel(_numberFormat).</span></div>
+        }
+        <div class="form-grid">
+            <FormField Label="Date format" For="qif-date" Required>
+                <select id="qif-date" class="input" @bind="_dateFormat">
+                    @foreach (var f in Enum.GetValues<QifDateFormat>())
+                    {
+                        <option value="@f">@DateLabel(f)@(_dateCandidates.Contains(f) ? " (fits the file)" : "")</option>
+                    }
+                </select>
+            </FormField>
+            <FormField Label="Number format" For="qif-number" Required>
+                <select id="qif-number" class="input" @bind="_numberFormat">
+                    @foreach (var f in Enum.GetValues<QifNumberFormat>())
+                    {
+                        <option value="@f">@NumberLabel(f)@(_numberCandidates.Contains(f) ? " (fits the file)" : "")</option>
+                    }
+                </select>
+            </FormField>
+        </div>
+        <h2>Options</h2>
+        <div class="form-grid">
+            <FormField Label="Currency of the file" For="qif-currency" Hint="Automatic: the currency of the accounts the file maps to, else the book currency.">
+                <CommodityPicker Id="qif-currency" @bind-Value="_currency" AllowEmpty EmptyText="(automatic)" />
+            </FormField>
+            <FormField Label="State of transactions without a flag" For="qif-status">
+                <select id="qif-status" class="input" @bind="_defaultStatus">
+                    <option value="NotReconciled">Not reconciled</option>
+                    <option value="Cleared">Cleared</option>
+                    <option value="Reconciled">Reconciled</option>
+                </select>
+            </FormField>
+            <FormField Label="Account when the file names none" For="qif-default" Required Error="@_defaultError">
+                <input id="qif-default" class="input" maxlength="120" @bind="_defaultAccount" />
+            </FormField>
+            <FormField Label="Equity account for opening balances" For="qif-equity" Required Error="@_equityError">
+                <input id="qif-equity" class="input" maxlength="200" @bind="_equity" />
+            </FormField>
+            <FormField Label="Account for amounts without a category" For="qif-unspecified" Required Error="@_unspecifiedError">
+                <input id="qif-unspecified" class="input" maxlength="200" @bind="_unspecified" />
+            </FormField>
+        </div>
+        <label class="checkbox"><input type="checkbox" @bind="_remember" /> Remember the account and category mappings for the next import</label>
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Next: accounts and categories</button>
+            <button type="button" class="btn" @onclick="() => OnCancel.InvokeAsync()">Choose another file</button>
+        </div>
+    </form>
+}
+else if (_step == 2)
+{
+    <p class="muted">Each account and category of the file is imported into the account path shown. A path that does not exist yet is created (with its parents) when you import.</p>
+    <h2>Accounts of the file</h2>
+    <DataTable TItem="MapRow" Items="_accountMaps" PageSize="25" Caption="QIF accounts and their book accounts" SearchText="r => r.Name + ' ' + r.Mapping.Path" EmptyText="The file names no account.">
+        <Column TItem="MapRow" Title="Name in the file" Value="r => r.Name" />
+        <Column TItem="MapRow" Title="Account path in the book" Value="r => r.Mapping.Path">
+            <Template Context="r"><input class="input bk-wide" list="qif-paths" aria-label="@("Account path for " + r.Name)" value="@r.Mapping.Path" @onchange="e => r.Mapping.Path = (e.Value?.ToString() ?? string.Empty).Trim()" /></Template>
+        </Column>
+        <Column TItem="MapRow" Title="Type if created" Value="r => r.Mapping.Type.ToString()">
+            <Template Context="r">
+                <select class="input" aria-label="@("Account type for " + r.Name)" value="@r.Mapping.Type.ToString()" @onchange="e => SetType(r.Mapping, e.Value?.ToString())">
+                    @foreach (var t in MapTypes)
+                    {
+                        <option value="@t.ToString()">@Bk.TypeName(t)</option>
+                    }
+                </select>
+            </Template>
+        </Column>
+        <Column TItem="MapRow" Title="Status" Sortable="false">
+            <Template Context="r"><Badge Kind="@(_existing.Contains(r.Mapping.Path) ? "success" : "info")" Text="@(_existing.Contains(r.Mapping.Path) ? "existing account" : "will be created")" /></Template>
+        </Column>
+    </DataTable>
+    <h2 class="mt-4">Categories of the file</h2>
+    <DataTable TItem="MapRow" Items="_categoryMaps" PageSize="25" Caption="QIF categories and their book accounts" SearchText="r => r.Name + ' ' + r.Mapping.Path" EmptyText="The file uses no category.">
+        <Column TItem="MapRow" Title="Category in the file" Value="r => r.Name" />
+        <Column TItem="MapRow" Title="Account path in the book" Value="r => r.Mapping.Path">
+            <Template Context="r"><input class="input bk-wide" list="qif-paths" aria-label="@("Account path for category " + r.Name)" value="@r.Mapping.Path" @onchange="e => r.Mapping.Path = (e.Value?.ToString() ?? string.Empty).Trim()" /></Template>
+        </Column>
+        <Column TItem="MapRow" Title="Type if created" Value="r => r.Mapping.Type.ToString()">
+            <Template Context="r">
+                <select class="input" aria-label="@("Account type for category " + r.Name)" value="@r.Mapping.Type.ToString()" @onchange="e => SetType(r.Mapping, e.Value?.ToString())">
+                    @foreach (var t in MapTypes)
+                    {
+                        <option value="@t.ToString()">@Bk.TypeName(t)</option>
+                    }
+                </select>
+            </Template>
+        </Column>
+        <Column TItem="MapRow" Title="Status" Sortable="false">
+            <Template Context="r"><Badge Kind="@(_existing.Contains(r.Mapping.Path) ? "success" : "info")" Text="@(_existing.Contains(r.Mapping.Path) ? "existing account" : "will be created")" /></Template>
+        </Column>
+    </DataTable>
+    <datalist id="qif-paths">
+        @foreach (string path in _existing.Take(400))
+        {
+            <option value="@path"></option>
+        }
+    </datalist>
+    <div class="form-actions">
+        <button type="button" class="btn btn-primary" @onclick="ToPreview">Next: preview</button>
+        <button type="button" class="btn" @onclick="() => _step = 1">Back</button>
+    </div>
+}
+else if (_plan is not null)
+{
+    @if (_result is null)
+    {
+        <div class="grid grid-4 mb-2">
+            <div class="tile"><p class="tile-label">Transactions to import</p><p class="tile-value">@Bk.Int(_rows.Count(r => !r.Planned.Excluded))</p><p class="tile-note">of @Bk.Int(_rows.Count) in the file, in @_planCurrency</p></div>
+            <div class="tile"><p class="tile-label">Accounts to create</p><p class="tile-value">@Bk.Int(_plan.Accounts.Count)</p><p class="tile-note">parents are added as needed</p></div>
+            <div class="tile"><p class="tile-label">Securities to create</p><p class="tile-value">@Bk.Int(_plan.Commodities.Count)</p><p class="tile-note">@Bk.Int(_plan.Prices.Count) price(s)</p></div>
+            <div class="tile"><p class="tile-label">Possible duplicates</p><p class="tile-value">@Bk.Int(_rows.Count(r => r.Duplicate is not null))</p><p class="tile-note">left out unless you tick them</p></div>
+        </div>
+        @if (_plan.CommodityConflicts.Count > 0)
+        {
+            <div class="alert alert-danger mb-2" role="alert">
+                <Icon Name="warning" />
+                <div>
+                    <strong>Currency conflicts</strong>
+                    <ul class="bk-list">
+                        @foreach (var c in _plan.CommodityConflicts)
+                        {
+                            <li>@c.AccountPath is in @c.ActualCommodity, but the file would post @c.ExpectedCommodity into it.</li>
+                        }
+                    </ul>
+                    <p class="mb-0">Go back and map to another account or set the currency of the file, or leave out the transactions concerned. The import refuses to run while a conflict remains.</p>
+                </div>
+            </div>
+        }
+        @if (_plan.Warnings.Count > 0 || _plan.TransferHalvesMerged > 0)
+        {
+            <div class="alert alert-warning mb-2" role="status">
+                <Icon Name="info" />
+                <ul class="bk-list">
+                    @if (_plan.TransferHalvesMerged > 0)
+                    {
+                        <li>@Bk.Int(_plan.TransferHalvesMerged) transfer(s) recorded from both accounts are imported once.</li>
+                    }
+                    @foreach (string w in _plan.Warnings.Take(40))
+                    {
+                        <li>@w</li>
+                    }
+                    @if (_plan.Warnings.Count > 40)
+                    {
+                        <li>... and @Bk.Int(_plan.Warnings.Count - 40) more.</li>
+                    }
+                </ul>
+            </div>
+        }
+        @if (_plan.Accounts.Count > 0)
+        {
+            <details class="card mb-2">
+                <summary>Accounts that will be created (@Bk.Int(_plan.Accounts.Count))</summary>
+                <ul class="bk-list">
+                    @foreach (var a in _plan.Accounts.Take(300))
+                    {
+                        <li>@a.FullName <span class="muted">(@Bk.TypeName(a.Type), @a.CommodityMnemonic)</span></li>
+                    }
+                </ul>
+            </details>
+        }
+        @if (_plan.Commodities.Count > 0)
+        {
+            <details class="card mb-2">
+                <summary>Securities that will be created (@Bk.Int(_plan.Commodities.Count))</summary>
+                <ul class="bk-list">
+                    @foreach (var c in _plan.Commodities)
+                    {
+                        <li>@c.Namespace::@c.Mnemonic <span class="muted">@c.FullName</span></li>
+                    }
+                </ul>
+            </details>
+        }
+        <DataTable TItem="PlanRow" Items="_rows" PageSize="50" Caption="Transactions of the file" Key="r => r.Index" SearchText="r => r.Planned.Description + ' ' + r.Planned.Num + ' ' + r.Planned.NearAccountPath"
+                   RowClass="@(r => r.Planned.Excluded ? "bk-dim" : null)" EmptyText="The file contains no transaction.">
+            <Toolbar>
+                <button type="button" class="btn btn-sm" @onclick="() => SetAllExcluded(false)">Import all</button>
+                <button type="button" class="btn btn-sm" @onclick="ResetExcluded">Leave out possible duplicates</button>
+            </Toolbar>
+            <ChildContent>
+                <Column TItem="PlanRow" Title="Import" Sortable="false">
+                    <Template Context="r"><input type="checkbox" aria-label="@("Import " + r.Planned.Description)" checked="@(!r.Planned.Excluded)" @onchange="e => r.Planned.Excluded = e.Value is not true" /></Template>
+                </Column>
+                <Column TItem="PlanRow" Title="Date" Value="r => Money.Date(r.Planned.Date)" SortBy="r => r.Planned.Date" />
+                <Column TItem="PlanRow" Title="Num" Value="r => r.Planned.Num" />
+                <Column TItem="PlanRow" Title="Description" Value="r => r.Planned.Description" />
+                <Column TItem="PlanRow" Title="Account" Value="r => r.Planned.NearAccountPath" />
+                <Column TItem="PlanRow" Title="Other side" Value="r => r.Other" />
+                <Column TItem="PlanRow" Title="Amount" Numeric SortBy="r => r.Amount" Value="r => Money.Format(r.Amount, _planCommodity)" />
+                <Column TItem="PlanRow" Title="Note" Value="@(r => r.Duplicate ?? "")">
+                    <Template Context="r">
+                        @if (r.Duplicate is not null)
+                        {
+                            <Badge Kind="warning" Text="possible duplicate" /> <span class="muted small">@r.Duplicate</span>
+                        }
+                        @if (r.Planned.VoidReason is not null)
+                        {
+                            <Badge Kind="neutral" Text="voided" />
+                        }
+                    </Template>
+                </Column>
+            </ChildContent>
+        </DataTable>
+        <div class="form-actions">
+            <button type="button" class="btn btn-primary" disabled="@(!CanEdit)" @onclick="Commit"><Icon Name="import" /> Import</button>
+            <button type="button" class="btn" @onclick="() => _step = 2">Back</button>
+            @if (ReadOnlyReason is not null)
+            {
+                <span class="muted">@ReadOnlyReason</span>
+            }
+        </div>
+    }
+}
+
+@code {
+    private static readonly AccountType[] MapTypes =
+    {
+        AccountType.Bank, AccountType.Cash, AccountType.Asset, AccountType.Credit, AccountType.Liability, AccountType.Stock, AccountType.Mutual,
+        AccountType.Income, AccountType.Expense, AccountType.Equity,
+    };
+
+    [Parameter, EditorRequired] public UploadedFile File { get; set; } = default!;
+    [Parameter] public EventCallback<ImportOutcome> OnDone { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private sealed record MapRow(string Name, QifMapping Mapping);
+    private sealed record PlanRow(int Index, QifPlannedTransaction Planned, string Other, Rational Amount, string? Duplicate);
+
+    private UploadedFile? _loaded;
+    private QifFile? _file;
+    private int _step = 1;
+    private List<QifDateFormat> _dateCandidates = new();
+    private List<QifNumberFormat> _numberCandidates = new();
+    private QifDateFormat _dateFormat = QifDateFormat.MonthDayYear;
+    private QifNumberFormat _numberFormat = QifNumberFormat.Decimal;
+    private string? _currency;
+    private ReconcileState _defaultStatus = ReconcileState.NotReconciled;
+    private string _defaultAccount = "", _equity = "Equity:Retained Earnings", _unspecified = "Unspecified";
+    private string? _defaultError, _equityError, _unspecifiedError;
+    private bool _remember = true;
+
+    private QifMappings? _mappings;
+    /// <summary>What the importer proposed for each key ("a|name" / "c|name"), to tell the user's edits from proposals.</summary>
+    private Dictionary<string, (string Path, AccountType Type)> _proposed = new(StringComparer.Ordinal);
+    private List<MapRow> _accountMaps = new(), _categoryMaps = new();
+    private HashSet<string> _existing = new(StringComparer.Ordinal);
+
+    private QifImportPlan? _plan;
+    private object? _token;
+    private string _planCurrency = "";
+    private Commodity? _planCommodity;
+    private List<PlanRow> _rows = new();
+    private ImportOutcome? _result;
+
+    private string StepClass(int step) => step == _step ? "current" : step < _step ? "done" : "";
+
+    private static string DateLabel(QifDateFormat f) => f switch
+    {
+        QifDateFormat.DayMonthYear => "day-month-year",
+        QifDateFormat.MonthDayYear => "month-day-year",
+        QifDateFormat.YearMonthDay => "year-month-day",
+        _ => "year-day-month",
+    };
+
+    private static string NumberLabel(QifNumberFormat f) => f == QifNumberFormat.Comma ? "1.234,56 (decimal comma)" : "1,234.56 (decimal point)";
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_loaded, File)) return;
+        _loaded = File;
+        _step = 1;
+        _plan = null;
+        _result = null;
+        _defaultAccount = Path.GetFileNameWithoutExtension(File.Name);
+        _mappings = null;                                       // another file: its mappings start from the proposals
+        _proposed = new(StringComparer.Ordinal);
+        Parse();
+    }
+
+    protected override void OnBookChanged()
+    {
+        // a plan made for another book instance is useless: go back to the mapping step
+        if (_plan is not null && !IsCurrentBook(_token) && _result is null)
+        {
+            _plan = null;
+            _step = Math.Min(_step, 1);
+        }
+    }
+
+    private void Parse()
+    {
+        try
+        {
+            _file = QifFile.Parse(ImportText.Decode(File.Content), string.IsNullOrWhiteSpace(_defaultAccount) ? null : _defaultAccount.Trim());
+            var formats = _file.DetectFormats();
+            _dateCandidates = formats.DateFormats.ToList();
+            _numberCandidates = formats.NumberFormats.ToList();
+            if (_dateCandidates.Count > 0) _dateFormat = _dateCandidates[0];
+            if (_numberCandidates.Count > 0) _numberFormat = _numberCandidates[0];
+            if (_file.Transactions.Count == 0 && _file.Accounts.Count == 0 && _file.Categories.Count == 0 && _file.Prices.Count == 0 && _file.Securities.Count == 0)
+            {
+                _file = null;
+                Error = "The file contains no QIF records.";
+            }
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex))
+        {
+            _file = null;
+            Error = Errors.Friendly(ex);
+        }
+    }
+
+    private QifImportOptions Options(Book book) => new()
+    {
+        Currency = string.IsNullOrEmpty(_currency) ? null : book.Commodities.LookupUnique(_currency),
+        DefaultStatus = _defaultStatus,
+        EquityAccount = _equity.Trim(),
+        UnspecifiedAccount = _unspecified.Trim(),
+        RememberMappings = _remember,
+        Mappings = _mappings,
+    };
+
+    private void ToMappings()
+    {
+        _defaultError = string.IsNullOrWhiteSpace(_defaultAccount) ? "Enter an account name." : null;
+        _equityError = string.IsNullOrWhiteSpace(_equity) ? "Enter the equity account path." : null;
+        _unspecifiedError = string.IsNullOrWhiteSpace(_unspecified) ? "Enter an account path." : null;
+        if (_defaultError is not null || _equityError is not null || _unspecifiedError is not null || _file is null) return;
+        if (!string.Equals(_file.DefaultAccountName, _defaultAccount.Trim(), StringComparison.Ordinal))
+        {
+            var (date, number) = (_dateFormat, _numberFormat);
+            Parse();                                            // the default account name is part of the parse
+            (_dateFormat, _numberFormat) = (date, number);
+            if (_file is null) return;
+            _mappings = null;                                   // the account names of the file changed: propose afresh
+            _proposed = new(StringComparer.Ordinal);
+        }
+        var file = _file;
+        file.DateFormat = _dateFormat;
+        file.NumberFormat = _numberFormat;
+        // coming back from the mapping step (to correct a format, say) must not lose what was typed there:
+        // entries the user changed are carried over into the new proposal, untouched ones follow the new proposal
+        var edited = new Dictionary<string, QifMapping>(StringComparer.Ordinal);
+        if (_mappings is { } old)
+            foreach (var (prefix, map) in new[] { ("a|", old.Accounts), ("c|", old.Categories) })
+                foreach (var (name, m) in map)
+                    if (!_proposed.TryGetValue(prefix + name, out var was) || was.Path != m.Path || was.Type != m.Type) edited[prefix + name] = m;
+        _mappings = null;
+        var proposed = new Dictionary<string, (string Path, AccountType Type)>(StringComparer.Ordinal);
+        Error = Peek(book =>
+        {
+            var fresh = new QifImporter(book).ProposeMappings(new[] { file }, Options(book));
+            foreach (var (prefix, map) in new[] { ("a|", fresh.Accounts), ("c|", fresh.Categories) })
+                foreach (var (name, m) in map)
+                {
+                    proposed[prefix + name] = (m.Path, m.Type);
+                    if (edited.TryGetValue(prefix + name, out var mine)) { m.Path = mine.Path; m.Type = mine.Type; }
+                }
+            _mappings = fresh;
+            _existing = book.Accounts.Select(a => a.FullName).ToHashSet(StringComparer.Ordinal);
+        });
+        if (Error is not null || _mappings is null) return;
+        _proposed = proposed;
+        _accountMaps = _mappings.Accounts.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => new MapRow(kv.Key, kv.Value)).ToList();
+        _categoryMaps = _mappings.Categories.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => new MapRow(kv.Key, kv.Value)).ToList();
+        _step = 2;
+    }
+
+    private static void SetType(QifMapping mapping, string? value)
+    {
+        if (Enum.TryParse<AccountType>(value, out var type)) mapping.Type = type;
+    }
+
+    private void ToPreview()
+    {
+        if (_file is null || _mappings is null) return;
+        var blank = _accountMaps.Concat(_categoryMaps).FirstOrDefault(m => string.IsNullOrWhiteSpace(m.Mapping.Path));
+        if (blank is not null) { Error = $"Enter an account path for '{blank.Name}'."; return; }
+        var file = _file;
+        QifImportPlan? plan = null;
+        var rows = new List<PlanRow>();
+        Error = Peek(book =>
+        {
+            var importer = new QifImporter(book);
+            plan = importer.Convert(new[] { file }, Options(book));
+            var duplicates = importer.FindDuplicates(plan)
+                .GroupBy(d => d.Planned)
+                .ToDictionary(g => g.Key, g => $"{Money.Date(g.First().Existing.PostedDate)} {g.First().Existing.Description}");
+            _planCurrency = plan.Currency.Mnemonic;
+            _planCommodity = plan.Currency;
+            for (int i = 0; i < plan.Transactions.Count; i++)
+            {
+                var t = plan.Transactions[i];
+                duplicates.TryGetValue(t, out string? duplicate);
+                if (duplicate is not null) t.Excluded = true;   // left out unless the user ticks it
+                var near = t.Splits.FirstOrDefault(s => s.AccountPath == t.NearAccountPath) ?? t.Splits.FirstOrDefault();
+                var others = t.Splits.Where(s => !ReferenceEquals(s, near)).Select(s => s.AccountPath).Distinct().ToList();
+                rows.Add(new PlanRow(i, t, others.Count == 1 ? others[0] : others.Count == 0 ? "" : $"{Bk.Int(others.Count)} accounts", near?.Value ?? Rational.Zero, duplicate));
+            }
+        });
+        if (Error is not null || plan is null) return;
+        _plan = plan;
+        _token = BookToken();
+        _rows = rows;
+        _result = null;
+        _step = 3;
+    }
+
+    private void SetAllExcluded(bool excluded)
+    {
+        foreach (var r in _rows) r.Planned.Excluded = excluded;
+    }
+
+    private void ResetExcluded()
+    {
+        foreach (var r in _rows) r.Planned.Excluded = r.Duplicate is not null;
+    }
+
+    private async Task Commit()
+    {
+        if (_plan is null) return;
+        if (!IsCurrentBook(_token)) { Error = "The book was reopened; go back one step and create the preview again."; return; }
+        var plan = _plan;
+        ImportOutcome? outcome = null;
+        bool ok = Try(book =>
+        {
+            var r = new QifImporter(book).Commit(plan);
+            outcome = new ImportOutcome("QIF import finished", new[]
+            {
+                $"{Bk.Int(r.CreatedTransactions.Count)} transaction(s) imported, {Bk.Int(r.Skipped)} left out.",
+                $"{Bk.Int(r.CreatedAccounts.Count)} account(s) and {Bk.Int(r.CreatedCommodities.Count)} security(ies) created, {Bk.Int(r.PricesAdded)} price(s) added.",
+            }, r.Warnings.ToList());
+        });
+        if (!ok || outcome is null) return;
+        _result = outcome;
+        Toasts.Success("The QIF file was imported. Remember to save the book.");
+        await OnDone.InvokeAsync(outcome);
+    }
+}

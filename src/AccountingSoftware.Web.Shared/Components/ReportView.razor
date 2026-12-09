@@ -1,0 +1,141 @@
+@* Renders a ReportResult of the Reports module: notices, header, nested sections with typed cells, free text and
+   charts. Cells that carry a LinkId become buttons raising OnLink (drill-down to an account, transaction, invoice
+   or owner). Amounts arrive in display sign from the report and are formatted with the commodity's fraction. *@
+@if (Result is not null)
+{
+    <article class="report @Class">
+        @if (ShowHeader)
+        {
+            <header class="report-header">
+                @if (!string.IsNullOrEmpty(Result.Header?.Company))
+                {
+                    <p class="report-company">@Result.Header!.Company</p>
+                }
+                <h2>@Result.Title</h2>
+                @if (!string.IsNullOrEmpty(Result.Subtitle))
+                {
+                    <p class="report-subtitle">@Result.Subtitle</p>
+                }
+                @if (!string.IsNullOrEmpty(Result.Header?.Preparer) || !string.IsNullOrEmpty(Result.Header?.PreparedFor))
+                {
+                    <p class="muted">
+                        @if (!string.IsNullOrEmpty(Result.Header?.Preparer)) {<span>Prepared by @Result.Header!.Preparer. </span>}
+                        @if (!string.IsNullOrEmpty(Result.Header?.PreparedFor)) {<span>Prepared for @Result.Header!.PreparedFor.</span>}
+                    </p>
+                }
+            </header>
+        }
+        @foreach (var notice in Result.Notices)
+        {
+            <div class="alert alert-info" role="status"><Icon Name="info" /><span>@notice</span></div>
+        }
+        @if (ShowOptions && Result.OptionSummary.Count > 0)
+        {
+            <details class="report-options">
+                <summary>Options used</summary>
+                <dl>
+                    @foreach (var kv in Result.OptionSummary)
+                    {
+                        <dt>@kv.Key</dt><dd>@kv.Value</dd>
+                    }
+                </dl>
+            </details>
+        }
+        @foreach (var section in Result.Sections)
+        {
+            @Section(section, 3)
+        }
+        @if (ShowFooter)
+        {
+            <footer class="report-footer muted">Generated @Money.DateTime(Result.GeneratedAt)@(Result.Currency is null ? "" : " - amounts in " + Result.Currency.Mnemonic)</footer>
+        }
+    </article>
+}
+
+@code {
+    [Parameter, EditorRequired] public ReportResult? Result { get; set; }
+    /// <summary>Raised with the LinkId of a clicked cell.</summary>
+    [Parameter] public EventCallback<Guid> OnLink { get; set; }
+    [Parameter] public bool ShowHeader { get; set; } = true;
+    [Parameter] public bool ShowFooter { get; set; } = true;
+    [Parameter] public bool ShowOptions { get; set; }
+    [Parameter] public bool ShowCharts { get; set; } = true;
+    /// <summary>Cell formatting; default: invariant numbers with grouping, ISO dates.</summary>
+    [Parameter] public ReportFormat? Format { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private ReportFormat EffectiveFormat => (Format ?? ReportFormat.Default).ForResult(Result!);
+
+    private RenderFragment Section(ReportSection section, int level) => __builder =>
+    {
+        <section class="report-section" data-section="@section.Id" style="@(section.ColumnSpan > 1 ? $"grid-column: span {section.ColumnSpan}" : null)">
+            @if (!string.IsNullOrEmpty(section.Title))
+            {
+                @if (level <= 3) { <h3>@section.Title</h3> } else { <h4>@section.Title</h4> }
+            }
+            @if (ShowCharts && section.Chart is not null)
+            {
+                <ReportChart Chart="section.Chart" />
+            }
+            @if (section.Rows.Count > 0)
+            {
+                <div class="table-scroll">
+                    <table class="table table-dense report-table">
+                        @if (section.Columns.Any(c => !string.IsNullOrEmpty(c.Heading)))
+                        {
+                            <thead>
+                                <tr>
+                                    @foreach (var col in section.Columns)
+                                    {
+                                        <th scope="col" class="@(col.Numeric ? "num" : "")">@col.Heading</th>
+                                    }
+                                </tr>
+                            </thead>
+                        }
+                        <tbody>
+                            @foreach (var row in section.Rows)
+                            {
+                                <tr class="report-row-@row.Kind.ToString().ToLowerInvariant()">
+                                    @for (int i = 0; i < row.Cells.Count; i++)
+                                    {
+                                        var cell = row.Cells[i];
+                                        bool numeric = cell.Kind is CellKind.Amount or CellKind.Number or CellKind.Percent;
+                                        bool negative = numeric && cell.Value is { IsNegative: true };
+                                        string? indent = i == row.IndentColumn && row.Indent > 0 ? "padding-left:" + (0.5 + row.Indent * 1.1).ToString("0.##", CultureInfo.InvariantCulture) + "rem" : null;
+                                        <td class="@(numeric ? "num" : "") @(negative ? "neg" : "")" colspan="@(cell.Span > 1 ? cell.Span : null)" style="@indent">
+                                            @if (cell.LinkId is { } link && OnLink.HasDelegate)
+                                            {
+                                                <button type="button" class="link" @onclick="() => OnLink.InvokeAsync(link)">@cell.Format(EffectiveFormat)</button>
+                                            }
+                                            else
+                                            {
+                                                @cell.Format(EffectiveFormat)
+                                            }
+                                            @if (cell.Detail is { Count: > 0 } detail)
+                                            {
+                                                <span class="report-detail">@string.Join(", ", detail.Select(m => Money.Format(m.Amount, m.Commodity, showCommodity: true)))</span>
+                                            }
+                                        </td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            @foreach (var line in section.Text)
+            {
+                <p class="report-text">@line</p>
+            }
+            @if (section.Children.Count > 0)
+            {
+                <div class="report-grid" style="grid-template-columns: repeat(@Math.Max(1, section.LayoutColumns), minmax(0, 1fr))">
+                    @foreach (var child in section.Children)
+                    {
+                        @Section(child, level + 1)
+                    }
+                </div>
+            }
+        </section>
+    };
+}

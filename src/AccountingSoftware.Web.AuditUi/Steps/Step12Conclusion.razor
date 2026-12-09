@@ -1,0 +1,183 @@
+@inherits StepBase
+@* Phase IV, step 12: perform additional tests for presentation and disclosure, accumulate final evidence, evaluate the results. *@
+
+@{
+    var suff = Ctx.V.Sufficiency;
+    // the recommendation for the "pervasive" choice made in the form, so that both halves of the panel agree
+    var rec = _rec ?? Ctx.V.Recommendation;
+    bool blocked = Ctx.V.OpinionBlocked;
+}
+
+<section class="card au-section">
+    <div class="card-header"><strong>Summary of identified misstatements against materiality</strong></div>
+    <MisstatementRegister />
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Limitations of scope</strong>
+        <Badge Kind="@(E.ScopeLimitations.Any(s => !s.Resolved) ? "warning" : "success")" Text="@($"{E.ScopeLimitations.Count(s => !s.Resolved)} unresolved")" /></div>
+    <ScopeRegister />
+</section>
+
+<section class="card card-flush au-section">
+    <div class="card-header"><strong>Completion checklists</strong> <span class="muted small">presentation and disclosure, events after the period, going concern, written representations</span></div>
+    <Tabs @bind-Active="_tab" AriaLabel="Completion checklists">
+        <Tab Id="events" Title="Subsequent events" Badge="@Open(E.SubsequentEvents)">
+            <div class="au-pad"><ChecklistEditor Items="E.SubsequentEvents" Prefix="s12-se" Caption="Subsequent events review" Disabled="@(!Editable)"
+                OnAnswer="@((k, a, c) => Ctx.Act((s, e) => s.AnswerSubsequentEvents(e, k, a, c)))" /></div>
+        </Tab>
+        <Tab Id="concern" Title="Going concern" Badge="@Open(E.GoingConcern)">
+            <div class="au-pad"><ChecklistEditor Items="E.GoingConcern" Prefix="s12-gc" Caption="Going concern assessment" Disabled="@(!Editable)"
+                OnAnswer="@((k, a, c) => Ctx.Act((s, e) => s.AnswerGoingConcern(e, k, a, c)))" /></div>
+        </Tab>
+        <Tab Id="reps" Title="Management representations" Badge="@Open(E.ManagementRepresentations)">
+            <div class="au-pad"><ChecklistEditor Items="E.ManagementRepresentations" Prefix="s12-mr" Caption="Written representations of management" Disabled="@(!Editable)"
+                OnAnswer="@((k, a, c) => Ctx.Act((s, e) => s.AnswerManagementRepresentation(e, k, a, c)))" /></div>
+        </Tab>
+    </Tabs>
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Sufficiency of the evidence</strong>
+        <Badge Kind="@(suff.IsSufficient ? "success" : "warning")" Text="@(suff.IsSufficient ? "Sufficient and appropriate" : $"{suff.Issues.Count} matter(s) outstanding")" Icon="@(suff.IsSufficient ? "check" : "warning")" /></div>
+    @if (suff.IsSufficient) { <p class="mb-0">All planned work is performed and reviewed and its findings are resolved. The opinion can be formed.</p> }
+    else
+    {
+        <p>@(blocked ? "The opinion cannot be formed until the following is dealt with:" : "Only the summary of identified misstatements is out of date; forming the opinion brings it up to date first:")</p>
+        <ul class="au-list">@foreach (string i in suff.Issues) { <li>@i</li> }</ul>
+        <p class="muted small mt-2">See the <a href="@Ctx.Href("program")">audit program</a> for procedures to perform or review and the <a href="@Ctx.Href("findings")">findings register</a> for open findings.</p>
+    }
+</section>
+
+<section class="card au-section">
+    <div class="card-header"><strong>Opinion</strong>
+        @if (E.Opinion is { } formed) { <Badge Kind="@L.Kind(formed.Selected)" Text="@("Formed: " + L.Opinion(formed.Selected))" /> @if (formed.Overridden) { <Badge Kind="info" Text="Recommendation overridden" /> } }
+        else { <Badge Kind="warning" Text="Not formed" /> }
+    </div>
+    <div class="grid grid-2">
+        <div>
+            <h3 class="au-h3">Recommendation from the facts</h3>
+            <p><Badge Kind="@L.Kind(rec.Opinion)" Text="@L.Opinion(rec.Opinion)" />
+                <span class="muted small">@(_pervasive ? "with the uncorrected misstatements judged pervasive" : "with the uncorrected misstatements judged not pervasive")</span></p>
+            <ul class="au-list">@foreach (string r in rec.Reasons) { <li>@r</li> }</ul>
+            <p class="muted small mt-2">Unqualified: no material misstatement. Qualified: material but not pervasive misstatement, or a limited limitation of scope. Adverse: material and pervasive misstatement.
+                Disclaimer: pervasive limitation of scope, or the auditor is not independent.</p>
+            @if (E.Opinion is { } o)
+            {
+                <h3 class="au-h3 mt-4">Opinion formed</h3>
+                <dl class="au-kv">
+                    <dt>Opinion</dt><dd>@L.Opinion(o.Selected) (recommended at the time: @L.Opinion(o.Recommended))</dd>
+                    <dt>Formed by</dt><dd>@Ctx.UserLabel(o.FormedBy), @Money.DateTime(o.FormedAt)</dd>
+                    @if (o.Overridden) { <dt>Justification of the override</dt><dd>@o.OverrideJustification</dd> }
+                    @if (o.BasisForModification.Length > 0) { <dt>Basis for modification</dt><dd>@o.BasisForModification</dd> }
+                    @if (o.DisclaimerReasons.Length > 0) { <dt>Reasons for the disclaimer</dt><dd>@o.DisclaimerReasons</dd> }
+                    @if (o.MisstatementNature.Length > 0) { <dt>Nature and size of the misstatement</dt><dd>@o.MisstatementNature@(o.MisstatementSize is { } sz ? ", " + Ctx.M(sz) : "")</dd> }
+                </dl>
+                @if (o.Selected != Ctx.V.Recommendation.Opinion && !o.Overridden)
+                {
+                    <div class="alert alert-warning mt-2" role="status">The facts have changed since the opinion was formed: the recommendation is now @L.Opinion(Ctx.V.Recommendation.Opinion). Form the opinion again.</div>
+                }
+            }
+        </div>
+        <div>
+            @if (Editable)
+            {
+                <form class="form" @onsubmit="Form" @onsubmit:preventDefault novalidate>
+                    <fieldset class="fieldset">
+                        <legend>@(E.Opinion is null ? "Form the opinion" : "Form the opinion again")</legend>
+                        <FormError Message="@_error" />
+                        <label class="checkbox"><input type="checkbox" checked="@_pervasive" @onchange="SetPervasive" /> The uncorrected misstatements are pervasive to the financial statements</label>
+                        <FormField Label="Opinion" For="s12-opinion">
+                            <select id="s12-opinion" class="input input-select" @bind="_choice">
+                                <option value="">Accept the recommendation (@L.Opinion(_recommended))</option>
+                                @foreach (var o in Enum.GetValues<OpinionType>().Where(o => o != _recommended)) { <option value="@o.ToString()">Override: @L.Opinion(o)</option> }
+                            </select>
+                        </FormField>
+                        @if (Selected != _recommended)
+                        {
+                            <FormField Label="Justification of the override" For="s12-just" Required Error="@_justError"><textarea id="s12-just" class="input" rows="2" @bind="_justification"></textarea></FormField>
+                        }
+                        @if (Selected is OpinionType.Qualified or OpinionType.QualifiedScopeLimitation)
+                        {
+                            <FormField Label="Basis for the qualified opinion" For="s12-basis" Hint="Leave empty to have it written from the uncorrected misstatements or the limitations of scope."><textarea id="s12-basis" class="input" rows="3" @bind="_basis"></textarea></FormField>
+                        }
+                        @if (Selected == OpinionType.Disclaimer)
+                        {
+                            <FormField Label="Reasons for the disclaimer of opinion" For="s12-disc" Required Error="@_reqError"><textarea id="s12-disc" class="input" rows="3" @bind="_disclaimer"></textarea></FormField>
+                        }
+                        @if (Selected == OpinionType.Adverse)
+                        {
+                            <FormField Label="Nature of the misstatement" For="s12-nature" Required Error="@_reqError"><textarea id="s12-nature" class="input" rows="2" @bind="_nature"></textarea></FormField>
+                            <FormField Label="Size of the misstatement" For="s12-size" Required><AmountInput Id="s12-size" @bind-Value="_size" Fraction="Ctx.V.Fraction" AllowNegative="false" /></FormField>
+                        }
+                        <div class="form-actions"><button type="submit" class="btn btn-primary" disabled="@blocked" title="@(blocked ? "The evidence is not complete yet: see 'Sufficiency of the evidence'" : null)">
+                            @(Selected == _recommended ? "Accept and form the opinion" : "Override and form the opinion")</button></div>
+                        <p class="muted small mb-0">Forming the opinion first accumulates the misstatements from the findings and sample projections.</p>
+                    </fieldset>
+                </form>
+            }
+            else if (E.Opinion is null) { <p class="muted">The opinion is formed here once this step is open for you.</p> }
+        </div>
+    </div>
+</section>
+
+@code {
+    protected override AuditStepId Step => AuditStepId.AccumulateEvidenceAndFormOverallConclusion;
+
+    private string? _tab, _error, _justError, _reqError;
+    private string _choice = "", _justification = "", _basis = "", _disclaimer = "", _nature = "";
+    private bool _pervasive, _seeded;
+    private Rational? _size;
+    private OpinionType _recommended;
+    private OpinionRecommendation? _rec;
+    private long _version = -1;
+
+    private OpinionType Selected => Enum.TryParse<OpinionType>(_choice, out var o) ? o : _recommended;
+    private static string? Open(List<ChecklistItem> items) => items.Count(i => i.Answer == ChecklistAnswer.Unanswered) is > 0 and var n ? n.ToString(CultureInfo.InvariantCulture) : null;
+
+    protected override void OnParametersSet()
+    {
+        if (!_seeded)
+        {
+            _seeded = true;
+            if (E.Opinion is { } o)
+            {
+                _pervasive = o.MisstatementsPervasive; _justification = o.OverrideJustification; _basis = o.BasisForModification; _disclaimer = o.DisclaimerReasons; _nature = o.MisstatementNature; _size = o.MisstatementSize;
+                if (o.Overridden) _choice = o.Selected.ToString();
+            }
+        }
+        if (_version == Ctx.V.Version) return;
+        _version = Ctx.V.Version;
+        Recommend();
+    }
+
+    private void Recommend()
+    {
+        bool pervasive = _pervasive;
+        try
+        {
+            var r = Ctx.Query((a, e) => a.RecommendOpinion(e, pervasive));
+            _rec = new OpinionRecommendation(r.Opinion, r.Reasons.ToList());   // detached from the engine's list
+        }
+        catch (Exception ex) when (Errors.IsExpected(ex)) { _rec = Ctx.V.Recommendation; }
+        _recommended = _rec.Opinion;
+        if (_choice == _recommended.ToString()) _choice = "";
+    }
+
+    private void SetPervasive(ChangeEventArgs args) { _pervasive = args.Value is true; Recommend(); }
+
+    private void Form()
+    {
+        var selected = Selected;
+        _justError = selected != _recommended && string.IsNullOrWhiteSpace(_justification) ? "Justify why the recommendation is not followed." : null;
+        _reqError = selected == OpinionType.Disclaimer && string.IsNullOrWhiteSpace(_disclaimer) ? "State the reasons for the disclaimer."
+            : selected == OpinionType.Adverse && (string.IsNullOrWhiteSpace(_nature) || _size is null) ? "State the nature and the size of the misstatement." : null;
+        if (_justError is not null || _reqError is not null) return;
+        var request = new OpinionRequest
+        {
+            Opinion = selected == _recommended ? null : selected, MisstatementsPervasive = _pervasive, OverrideJustification = _justification.Trim(), BasisForModification = _basis.Trim(),
+            DisclaimerReasons = _disclaimer.Trim(), MisstatementNature = _nature.Trim(), MisstatementSize = _size,
+        };
+        _error = Do((a, e) => a.FormOpinion(e, request), "Opinion formed.");
+    }
+}

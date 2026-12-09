@@ -1,0 +1,167 @@
+@page "/banking/import-mappings"
+@inherits BankingPage
+
+<PageTitle>Learned import mappings</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Learned import mappings" Subtitle="What the importer remembers: destination accounts and the bank ids of accounts"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Import", AreaNav.Import), new Crumb("Learned mappings") })" />
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <Tabs @bind-Active="_tab">
+        <Tab Id="maps" Title="Destination mappings" Badge="@Bk.Int(_maps.Count)">
+            <DataTable TItem="MapVm" Items="_maps" PageSize="50" Caption="Learned destination mappings" Key="r => r.Key"
+                       SearchText="r => r.Base + ' ' + r.Text + ' ' + r.Target + ' ' + r.Kind" SearchPlaceholder="Filter mappings..."
+                       Selectable @bind-SelectedItems="_selected"
+                       EmptyText="Nothing has been learned yet. Mappings appear after you choose destination accounts during an import.">
+                <Toolbar>
+                    <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit || _selected.Count == 0)" @onclick="RemoveSelected"><Icon Name="trash" /> Remove selected (@Bk.Int(_selected.Count))</button>
+                    <button type="button" class="btn btn-sm" disabled="@(!CanEdit || !_maps.Any(m => m.Dangling))" @onclick="RemoveDangling">Remove mappings to deleted accounts</button>
+                </Toolbar>
+                <ChildContent>
+                    <Column TItem="MapVm" Title="Import account" Value="r => r.Base" InitialSort="asc" />
+                    <Column TItem="MapVm" Title="Kind" Value="r => r.Kind" />
+                    <Column TItem="MapVm" Title="Text or word" Value="r => r.Text" />
+                    <Column TItem="MapVm" Title="Destination account" Value="r => r.Target">
+                        <Template Context="r">
+                            @if (r.Dangling)
+                            {
+                                <Badge Kind="danger" Text="account deleted" />
+                            }
+                            else
+                            {
+                                @r.Target
+                            }
+                        </Template>
+                    </Column>
+                    <Column TItem="MapVm" Title="Times seen" Numeric Value="r => Bk.Int(r.Count)" SortBy="r => r.Count" />
+                </ChildContent>
+            </DataTable>
+        </Tab>
+        <Tab Id="online" Title="Bank account ids" Badge="@Bk.Int(_online.Count)">
+            <p class="muted">An OFX statement is assigned automatically to the account that carries the bank's account id.</p>
+            <DataTable TItem="OnlineVm" Items="_online" PageSize="50" Caption="Accounts with a bank account id" Key="r => r.Id" SearchText="r => r.Name + ' ' + r.OnlineId"
+                       EmptyText="No account carries a bank account id yet.">
+                <Column TItem="OnlineVm" Title="Account" Value="r => r.Name" InitialSort="asc" />
+                <Column TItem="OnlineVm" Title="Bank account id" Value="r => r.OnlineId">
+                    <Template Context="r"><span class="mono">@r.OnlineId</span></Template>
+                </Column>
+                <Column TItem="OnlineVm" Title="Actions" Sortable="false">
+                    <Template Context="r">
+                        <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => OpenOnline(r.Id, r.OnlineId)"><Icon Name="edit" /> Change</button>
+                        <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit)" @onclick="() => SetOnline(r.Id, null)">Forget</button>
+                    </Template>
+                </Column>
+            </DataTable>
+            <div class="form-actions">
+                <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="() => OpenOnline(null, string.Empty)"><Icon Name="plus" /> Set the bank id of an account</button>
+            </div>
+        </Tab>
+    </Tabs>
+</RequireBook>
+
+<Modal Visible="_editOnline" Title="Bank account id" Size="sm" OnClose="() => _editOnline = false">
+    <ChildContent>
+        <form class="form" id="online-form" @onsubmit="SaveOnline" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Account" For="online-account" Required>
+                <AccountPicker Id="online-account" @bind-Value="_onlineAccount" />
+            </FormField>
+            <FormField Label="Bank account id" For="online-id" Required Hint="As in the OFX file: bank id, branch id and account number separated by blanks.">
+                <input id="online-id" class="input" maxlength="120" @bind="_onlineText" />
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _editOnline = false">Cancel</button>
+        <button type="submit" form="online-form" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed record MapVm(string Key, Guid? BaseId, string Base, string Category, string Kind, string Text, Guid TargetId, string Target, bool Dangling, long Count);
+    private sealed record OnlineVm(Guid Id, string Name, string OnlineId);
+
+    private string _tab = "maps";
+    private List<MapVm> _maps = new();
+    private List<OnlineVm> _online = new();
+    private IReadOnlyCollection<MapVm> _selected = Array.Empty<MapVm>();
+
+    private bool _editOnline;
+    private Guid? _onlineAccount;
+    private string _onlineText = "";
+    private string? _dialogError;
+
+    protected override void OnBookChanged()
+    {
+        _maps = ReadOr(new List<MapVm>(), book => AccountImportMap.List(book).Select(e => new MapVm(
+            $"{e.BaseAccount?.Id}|{e.Category}|{e.Key}|{e.TargetAccountId}", e.BaseAccount?.Id, e.BaseAccount?.FullName ?? "(any account)", e.Category, KindLabel(e.Category), e.Key,
+            e.TargetAccountId, e.TargetAccount?.FullName ?? "", e.TargetAccount is null, e.Count)).ToList());
+        _online = ReadOr(new List<OnlineVm>(), book => book.Accounts
+            .Select(a => (a, id: AccountImportMap.GetOnlineId(a)))
+            .Where(x => !string.IsNullOrEmpty(x.id))
+            .Select(x => new OnlineVm(x.a.Id, x.a.FullName, x.id!)).ToList());
+        _selected = _selected.Where(s => _maps.Any(m => m.Key == s.Key)).ToList();
+    }
+
+    private static string KindLabel(string category) => category switch
+    {
+        AccountImportMap.BayesCategory => "Word (Bayes)",
+        AccountImportMap.DescriptionCategory => "Description",
+        AccountImportMap.MemoCategory => "Memo",
+        AccountImportMap.CsvAccountCategory => "CSV account name",
+        _ => category,
+    };
+
+    private void RemoveSelected()
+    {
+        var keys = _selected.Select(s => s.Key).ToHashSet();
+        int removed = 0;
+        if (!Try(book =>
+        {
+            foreach (var e in AccountImportMap.List(book))
+                if (keys.Contains($"{e.BaseAccount?.Id}|{e.Category}|{e.Key}|{e.TargetAccountId}") && AccountImportMap.Remove(book, e)) removed++;
+        })) return;
+        _selected = Array.Empty<MapVm>();
+        Toasts.Success($"{Bk.Int(removed)} mapping(s) removed.");
+    }
+
+    private void RemoveDangling()
+    {
+        int removed = 0;
+        if (Try(book => removed = AccountImportMap.RemoveDangling(book))) Toasts.Success($"{Bk.Int(removed)} mapping(s) removed.");
+    }
+
+    private void OpenOnline(Guid? account, string text)
+    {
+        _onlineAccount = account;
+        _onlineText = text;
+        _dialogError = null;
+        _editOnline = true;
+    }
+
+    private void SaveOnline()
+    {
+        if (_onlineAccount is not { } id) { _dialogError = "Choose an account."; return; }
+        string text = _onlineText.Trim();
+        if (text.Length == 0) { _dialogError = "Enter the bank account id."; return; }
+        _dialogError = Exec(book =>
+        {
+            var other = book.Accounts.FirstOrDefault(a => a.Id != id && AccountImportMap.GetOnlineId(a) == text);
+            if (other is not null) throw new AccountingException(ErrorCode.Duplicate, $"'{other.FullName}' already carries this bank account id.");
+            AccountImportMap.SetOnlineId(book.GetAccount(id), text);
+        });
+        if (_dialogError is null) { _editOnline = false; Toasts.Success("Bank account id saved."); }
+    }
+
+    private void SetOnline(Guid id, string? text)
+    {
+        Try(book => AccountImportMap.SetOnlineId(book.GetAccount(id), text), "Bank account id removed.");
+    }
+}

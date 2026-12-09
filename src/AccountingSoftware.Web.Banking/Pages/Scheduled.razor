@@ -1,0 +1,270 @@
+@page "/banking/scheduled"
+@inherits BankingPage
+@inject NavigationManager Nav
+
+<PageTitle>Scheduled transactions</PageTitle>
+<BankingStyles />
+
+<PageHeader Title="Scheduled transactions" Subtitle="Recurring transactions that are created for you when they fall due"
+            Breadcrumbs="@(new[] { new Crumb("Banking", AreaNav.Prefix), new Crumb("Scheduled transactions") })">
+    <Actions>
+        <a class="btn" href="@AreaNav.SinceLastRun"><Icon Name="refresh" /> Since last run</a>
+        <a class="btn" href="@AreaNav.Calendar">Upcoming calendar</a>
+        <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="OpenDefaults"><Icon Name="settings" /> Defaults</button>
+        <button type="button" class="btn" disabled="@(!CanEdit)" @onclick="OpenFromTxn">From a transaction</button>
+        @if (CanEdit)
+        {
+            <a class="btn btn-primary" href="@(AreaNav.Scheduled + "/new")"><Icon Name="plus" /> New</a>
+        }
+    </Actions>
+</PageHeader>
+
+<RequireBook>
+    @if (ReadOnlyReason is not null)
+    {
+        <div class="alert alert-info mb-4" role="status"><Icon Name="lock" /> <span>@ReadOnlyReason</span></div>
+    }
+    <FormError Message="@Error" />
+
+    <DataTable TItem="Row" Items="_rows" PageSize="50" Caption="Scheduled transactions" Key="r => r.Id" SearchText="r => r.Name + ' ' + r.Schedule"
+               SearchPlaceholder="Filter scheduled transactions..." EmptyText="No scheduled transaction exists yet."
+               RowClass="@(r => r.Enabled ? null : "bk-dim")">
+        <Column TItem="Row" Title="Name" Value="r => r.Name" InitialSort="asc">
+            <Template Context="r">
+                <a href="@($"{AreaNav.Scheduled}/{r.Id}")">@r.Name</a>
+                @if (!r.Enabled)
+                {
+                    <Badge Kind="neutral" Text="disabled" />
+                }
+                @if (r.Postponed > 0)
+                {
+                    <Badge Kind="warning" Text="@(Bk.Int(r.Postponed) + " postponed")" />
+                }
+            </Template>
+        </Column>
+        <Column TItem="Row" Title="Frequency" Value="r => r.Schedule" />
+        <Column TItem="Row" Title="Last occurrence" Value="@(r => r.Last is { } d ? Money.Date(d) : "never")" SortBy="r => r.Last ?? DateOnly.MinValue" />
+        <Column TItem="Row" Title="Next occurrence" Value="@(r => r.Next is { } d ? Money.Date(d) : "none")" SortBy="r => r.Next ?? DateOnly.MaxValue" />
+        <Column TItem="Row" Title="Ends" Value="r => r.Ends" />
+        <Column TItem="Row" Title="Creation" Value="r => r.Mode" />
+        <Column TItem="Row" Title="Created" Numeric Value="r => Bk.Int(r.Created)" SortBy="r => r.Created" />
+        <Column TItem="Row" Title="Actions" Sortable="false">
+            <Template Context="r">
+                <a class="btn btn-sm" href="@($"{AreaNav.Scheduled}/{r.Id}")"><Icon Name="edit" /> Edit</a>
+                <button type="button" class="btn btn-sm" disabled="@(!CanEdit)" @onclick="() => Toggle(r)">@(r.Enabled ? "Disable" : "Enable")</button>
+                <button type="button" class="btn btn-sm btn-danger" disabled="@(!CanEdit)" @onclick="() => _delete = r"><Icon Name="trash" /> Delete</button>
+            </Template>
+        </Column>
+    </DataTable>
+</RequireBook>
+
+<ConfirmDialog Visible="_delete is not null" Title="Delete scheduled transaction" Danger ConfirmText="Delete"
+               Message="@($"Delete '{_delete?.Name}'? Its {Bk.Int(_delete?.Created ?? 0)} already created transaction(s) stay in the book.")"
+               OnConfirm="Delete" OnCancel="() => _delete = null" />
+
+<Modal Visible="_defaults" Title="Defaults for new scheduled transactions" Size="sm" OnClose="() => _defaults = false">
+    <ChildContent>
+        <form class="form" id="sx-defaults" @onsubmit="SaveDefaults" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <label class="checkbox"><input type="checkbox" @bind="_dAuto" /> Create automatically when due</label>
+            <label class="checkbox"><input type="checkbox" @bind="_dNotify" disabled="@(!_dAuto)" /> Notify me about automatically created transactions</label>
+            <FormField Label="Create this many days in advance" For="sx-d-create">
+                <input id="sx-d-create" type="number" min="0" max="365" class="input bk-narrow" @bind="_dCreate" />
+            </FormField>
+            <FormField Label="Remind this many days in advance" For="sx-d-remind">
+                <input id="sx-d-remind" type="number" min="0" max="365" class="input bk-narrow" @bind="_dRemind" />
+            </FormField>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _defaults = false">Cancel</button>
+        <button type="submit" form="sx-defaults" class="btn btn-primary">Save</button>
+    </Footer>
+</Modal>
+
+<Modal Visible="_fromTxn" Title="Schedule an existing transaction" Size="lg" OnClose="() => _fromTxn = false">
+    <ChildContent>
+        <form class="form" id="sx-from" @onsubmit="CreateFromTxn" @onsubmit:preventDefault novalidate>
+            <FormError Message="@_dialogError" />
+            <FormField Label="Account of the transaction" For="sx-from-account" Required>
+                <AccountPicker Id="sx-from-account" Value="_fromAccount" ValueChanged="LoadTransactions" />
+            </FormField>
+            @if (_fromAccount is not null)
+            {
+                <FormField Label="Transaction (the most recent 100 of the account)" For="sx-from-txn" Required>
+                    <select id="sx-from-txn" class="input" size="8" @bind="_fromTxnId">
+                        @foreach (var t in _txns)
+                        {
+                            <option value="@t.Id">@Money.Date(t.Date) | @t.Description | @t.Amount</option>
+                        }
+                    </select>
+                </FormField>
+            }
+            <div class="form-grid">
+                <FormField Label="Name" For="sx-from-name" Hint="Empty: the description of the transaction.">
+                    <input id="sx-from-name" class="input" maxlength="120" @bind="_fromName" />
+                </FormField>
+                <FormField Label="Frequency" For="sx-from-freq">
+                    <select id="sx-from-freq" class="input" @bind="_fromFreq">
+                        @foreach (var f in Enum.GetValues<QuickFrequency>())
+                        {
+                            <option value="@f">@Bk.Words(f.ToString())</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="First occurrence" For="sx-from-start" Required>
+                    <DateInput Id="sx-from-start" @bind-Value="_fromStart" />
+                </FormField>
+                <FormField Label="Ends" For="sx-from-end">
+                    <select id="sx-from-end" class="input" @bind="_fromEnd">
+                        <option value="Never">Never</option>
+                        <option value="OnDate">On a date</option>
+                        <option value="AfterOccurrences">After a number of occurrences</option>
+                    </select>
+                </FormField>
+                @if (_fromEnd == SxEndType.OnDate)
+                {
+                    <FormField Label="End date" For="sx-from-enddate" Required>
+                        <DateInput Id="sx-from-enddate" @bind-Value="_fromEndDate" />
+                    </FormField>
+                }
+                else if (_fromEnd == SxEndType.AfterOccurrences)
+                {
+                    <FormField Label="Occurrences" For="sx-from-occ" Required>
+                        <input id="sx-from-occ" type="number" min="1" max="9999" class="input bk-narrow" @bind="_fromOcc" />
+                    </FormField>
+                }
+            </div>
+        </form>
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn" @onclick="() => _fromTxn = false">Cancel</button>
+        <button type="submit" form="sx-from" class="btn btn-primary">Create and open</button>
+    </Footer>
+</Modal>
+
+@code {
+    private sealed record Row(Guid Id, string Name, bool Enabled, string Schedule, DateOnly? Last, DateOnly? Next, string Ends, string Mode, int Created, int Postponed);
+    private sealed record TxnVm(Guid Id, DateOnly Date, string Description, string Amount);
+
+    private List<Row> _rows = new();
+    private Row? _delete;
+    private string? _dialogError;
+
+    private bool _defaults, _dAuto, _dNotify;
+    private int _dCreate, _dRemind;
+
+    private bool _fromTxn;
+    private Guid? _fromAccount;
+    private List<TxnVm> _txns = new();
+    private Guid _fromTxnId;
+    private string _fromName = "";
+    private QuickFrequency _fromFreq = QuickFrequency.Monthly;
+    private DateOnly? _fromStart, _fromEndDate;
+    private SxEndType _fromEnd = SxEndType.Never;
+    private int _fromOcc = 12;
+
+    protected override void OnBookChanged()
+    {
+        _rows = ReadOr(new List<Row>(), book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            var counts = book.Transactions
+                .Select(t => t.Slots.TryGet<Guid>(WellKnownSlots.ScheduledTransactionId, out var id) ? id : (Guid?)null)
+                .Where(id => id is not null).GroupBy(id => id!.Value).ToDictionary(g => g.Key, g => g.Count());
+            return service.All.Select(s => new Row(s.Id, s.Name, s.Enabled, s.ScheduleSummary, s.LastOccurrence, s.GetNextInstance(),
+                s.EndType switch
+                {
+                    SxEndType.OnDate => "on " + Money.Date(s.EndDate!.Value),
+                    SxEndType.AfterOccurrences => $"{Bk.Int(s.RemainingOccurrences)} of {Bk.Int(s.TotalOccurrences)} left",
+                    _ => "never",
+                },
+                s.AutoCreate ? (s.AutoCreateNotify ? "automatic, notify" : "automatic") : "review first",
+                counts.GetValueOrDefault(s.Id), s.Deferred.Count)).ToList();
+        });
+    }
+
+    private void Toggle(Row row)
+    {
+        Try(book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            var sx = service.Find(row.Id) ?? throw new AccountingException(ErrorCode.NotFound, "The scheduled transaction no longer exists.");
+            sx.Enabled = !sx.Enabled;
+            service.Update(sx);
+        }, row.Enabled ? $"'{row.Name}' disabled." : $"'{row.Name}' enabled.");
+    }
+
+    private void Delete()
+    {
+        if (_delete is not { } row) return;
+        _delete = null;
+        Try(book =>
+        {
+            var service = new ScheduledTransactionService(book);
+            if (service.Find(row.Id) is { } sx) service.Delete(sx);
+        }, $"'{row.Name}' deleted.");
+    }
+
+    private void OpenDefaults()
+    {
+        var d = ReadOr(new SxDefaults(), book => new ScheduledTransactionService(book).Defaults);
+        (_dAuto, _dNotify, _dCreate, _dRemind) = (d.AutoCreate, d.Notify, d.AdvanceCreateDays, d.AdvanceRemindDays);
+        _dialogError = null;
+        _defaults = true;
+    }
+
+    private void SaveDefaults()
+    {
+        if (_dCreate < 0 || _dRemind < 0 || _dCreate > 365 || _dRemind > 365) { _dialogError = "The days must be between 0 and 365."; return; }
+        var d = new SxDefaults { AutoCreate = _dAuto, Notify = _dAuto && _dNotify, AdvanceCreateDays = _dCreate, AdvanceRemindDays = _dRemind };
+        _dialogError = Exec(book => new ScheduledTransactionService(book).Defaults = d);
+        if (_dialogError is null) { _defaults = false; Toasts.Success("Defaults saved."); }
+    }
+
+    private void OpenFromTxn()
+    {
+        _dialogError = null;
+        _fromAccount = null;
+        _txns = new();
+        _fromTxnId = Guid.Empty;
+        _fromName = "";
+        _fromStart = ReadOr<DateOnly?>(null, book => book.Clock.Today());
+        _fromEnd = SxEndType.Never;
+        _fromEndDate = null;
+        _fromTxn = true;
+    }
+
+    private void LoadTransactions(Guid? accountId)
+    {
+        _fromAccount = accountId;
+        _fromTxnId = Guid.Empty;
+        _txns = accountId is not { } id ? new() : ReadOr(new List<TxnVm>(), book =>
+        {
+            var account = book.FindAccount(id);
+            if (account is null) return new List<TxnVm>();
+            return account.Splits.OrderByDescending(s => s.Transaction.PostedDate).Take(100)
+                .GroupBy(s => s.Transaction.Id).Select(g => g.First())
+                .Select(s => new TxnVm(s.Transaction.Id, s.Transaction.PostedDate, s.Transaction.Description, Money.Format(account.ToDisplaySign(s.Amount), account.Commodity))).ToList();
+        });
+        if (_txns.Count > 0) _fromTxnId = _txns[0].Id;
+    }
+
+    private void CreateFromTxn()
+    {
+        if (_fromTxnId == Guid.Empty) { _dialogError = "Choose an account and a transaction."; return; }
+        if (_fromStart is not { } start) { _dialogError = "Enter the date of the first occurrence."; return; }
+        if (_fromEnd == SxEndType.OnDate && _fromEndDate is null) { _dialogError = "Enter the end date."; return; }
+        if (_fromEnd == SxEndType.AfterOccurrences && _fromOcc < 1) { _dialogError = "Enter the number of occurrences."; return; }
+        Guid txnId = _fromTxnId, created = Guid.Empty;
+        _dialogError = Exec(book =>
+        {
+            var txn = book.FindTransaction(txnId) ?? throw new AccountingException(ErrorCode.NotFound, "The transaction no longer exists.");
+            created = new ScheduledTransactionService(book).CreateFromTransaction(txn, _fromFreq, start, _fromEnd, _fromEndDate, _fromOcc, _fromName.Trim()).Id;
+        });
+        if (_dialogError is not null) return;
+        _fromTxn = false;
+        Toasts.Success("Scheduled transaction created.");
+        Nav.NavigateTo($"{AreaNav.Scheduled}/{created}");
+    }
+}

@@ -1,0 +1,18 @@
+@* The thirteen steps as a compact rail; the current step is marked. *@
+<nav class="au-rail no-print" aria-label="Audit steps">
+    @foreach (var d in AuditWorkflow.Steps)
+    {
+        var s = Ctx.E.Step(d.Step);
+        string cls = s.Status == StepStatus.Completed ? "done" : s.Status == StepStatus.NotApplicable ? "na" : s.Status == StepStatus.InProgress ? "active" : "";
+        <a href="@Ctx.StepHref(d.Step)" class="@(d.Step == Current ? "current" : "")" title="@($"{AuditWorkflow.PhaseTitle(d.Phase)} - {d.Title}: {L.Of(s.Status)}")"
+           aria-current="@(d.Step == Current ? "step" : null)">
+            <span class="au-num @cls">@((int)d.Step)</span>
+            @if (d.Step == Current) { <span>@d.Title</span> }
+        </a>
+    }
+</nav>
+
+@code {
+    [CascadingParameter] public AuditContext Ctx { get; set; } = default!;
+    [Parameter] public AuditStepId Current { get; set; }
+}

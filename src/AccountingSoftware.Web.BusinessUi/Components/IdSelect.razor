@@ -1,0 +1,25 @@
+@* Select over id / name pairs (tax tables, billing terms) bound to Guid?. *@
+<select id="@Id" class="input input-select @Class" value="@Biz.Guid(Value)" disabled="@Disabled" aria-label="@AriaLabel" @onchange="OnChange">
+    @if (AllowEmpty)
+    {
+        <option value="">@EmptyText</option>
+    }
+    @foreach (var o in Options)
+    {
+        <option value="@Biz.Guid(o.Id)">@o.Name</option>
+    }
+</select>
+
+@code {
+    [Parameter] public Guid? Value { get; set; }
+    [Parameter] public EventCallback<Guid?> ValueChanged { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<NamedId> Options { get; set; } = Array.Empty<NamedId>();
+    [Parameter] public bool AllowEmpty { get; set; } = true;
+    [Parameter] public string EmptyText { get; set; } = "(none)";
+    [Parameter] public string? Id { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private Task OnChange(ChangeEventArgs e) => ValueChanged.InvokeAsync(Biz.ParseGuid(e.Value?.ToString()));
+}
